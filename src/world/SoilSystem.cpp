@@ -1,0 +1,199 @@
+#include "world/SoilSystem.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace voxel {
+
+namespace {
+
+constexpr f32 kMinPh = 3.5f;
+constexpr f32 kMaxPh = 9.5f;
+constexpr f32 kPhStep = 0.025f;
+
+struct SoilBaseline {
+    f32 n;
+    f32 p;
+    f32 k;
+    f32 ph;
+};
+
+[[nodiscard]] constexpr SoilBaseline baselineForBlock(BlockId rawId) noexcept {
+    switch (baseBlock(rawId)) {
+        case BlockId::ForestLitter: return {78.0f, 56.0f, 62.0f, 5.8f};
+        case BlockId::Mud:          return {74.0f, 68.0f, 72.0f, 6.6f};
+        case BlockId::Grass:        return {64.0f, 54.0f, 58.0f, 6.5f};
+        case BlockId::Dirt:         return {60.0f, 52.0f, 56.0f, 6.5f};
+        case BlockId::Clay:         return {42.0f, 52.0f, 78.0f, 7.3f};
+        case BlockId::Podzol:       return {48.0f, 34.0f, 40.0f, 4.6f};
+        case BlockId::HeatherGrass: return {40.0f, 28.0f, 35.0f, 4.5f};
+        case BlockId::Subsoil:      return {24.0f, 58.0f, 66.0f, 6.9f};
+        case BlockId::DryDirt:      return {22.0f, 34.0f, 48.0f, 7.8f};
+        case BlockId::Sand:         return {10.0f, 16.0f, 22.0f, 8.0f};
+        case BlockId::RedSand:      return {12.0f, 20.0f, 26.0f, 7.7f};
+        default:                    return {50.0f, 50.0f, 50.0f, 6.5f};
+    }
+}
+
+[[nodiscard]] inline u32 hashCoord(i32 x, i32 y, i32 z, u32 salt) noexcept {
+    u32 h = static_cast<u32>(x) * 374761393U +
+            static_cast<u32>(y) * 668265263U +
+            static_cast<u32>(z) * 2147483647U +
+            salt * 1274126177U;
+    h = (h ^ (h >> 13U)) * 1274126177U;
+    return h ^ (h >> 16U);
+}
+
+[[nodiscard]] inline f32 signedUnitNoise(i32 x, i32 y, i32 z, u32 salt) noexcept {
+    const f32 u = static_cast<f32>(hashCoord(x, y, z, salt) & 0xFFFFU) / 65535.0f;
+    return u * 2.0f - 1.0f; // [-1 .. +1]
+}
+
+} // namespace
+
+CompactSoilData SoilSystem::encode(f32 n, f32 p, f32 k, f32 ph) noexcept {
+    const f32 cN = std::clamp(n, 0.0f, 100.0f);
+    const f32 cP = std::clamp(p, 0.0f, 100.0f);
+    const f32 cK = std::clamp(k, 0.0f, 100.0f);
+    const f32 cPh = std::clamp(ph, kMinPh, kMaxPh);
+    const f32 phUnits = std::clamp(std::round((cPh - kMinPh) / kPhStep), 0.0f, 240.0f);
+    return CompactSoilData{
+        static_cast<u8>(std::lround(cN)),
+        static_cast<u8>(std::lround(cP)),
+        static_cast<u8>(std::lround(cK)),
+        static_cast<u8>(phUnits),
+    };
+}
+
+SoilData SoilSystem::decode(const CompactSoilData& compact, bool modified) noexcept {
+    const f32 n = static_cast<f32>(std::min<u8>(compact.n, 100U));
+    const f32 p = static_cast<f32>(std::min<u8>(compact.p, 100U));
+    const f32 k = static_cast<f32>(std::min<u8>(compact.k, 100U));
+    const f32 ph = std::clamp(kMinPh + static_cast<f32>(compact.phEncoded) * kPhStep, kMinPh, kMaxPh);
+    return SoilData{
+        n,
+        p,
+        k,
+        ph,
+        modified,
+        fertilityLabelFor(n, p, k),
+        phLabelFor(ph),
+    };
+}
+
+const char* SoilSystem::fertilityLabelFor(f32 n, f32 p, f32 k) noexcept {
+    const f32 avg = (n + p + k) / 3.0f;
+    if (avg >= 72.0f) return "RICH";
+    if (avg >= 52.0f) return "FERTILE";
+    if (avg >= 30.0f) return "MODERATE";
+    return "POOR";
+}
+
+const char* SoilSystem::phLabelFor(f32 ph) noexcept {
+    if (ph < 5.5f) return "ACIDIC";
+    if (ph > 7.5f) return "ALKALINE";
+    return "NEUTRAL";
+}
+
+SoilData SoilSystem::sampleNaturalSoil(
+    i32 wx,
+    i32 wy,
+    i32 wz,
+    BlockId blockId,
+    BiomeId biome,
+    bool nearWater) noexcept {
+    const SoilBaseline base = baselineForBlock(blockId);
+
+    f32 n = base.n;
+    f32 p = base.p;
+    f32 k = base.k;
+    f32 ph = base.ph;
+
+    // Regional biome ecological shift
+    switch (biome) {
+        case BiomeId::FlowerValley:
+            n += 8.0f; p += 7.0f; k += 5.0f;
+            break;
+        case BiomeId::Swamp:
+            n += 10.0f; p += 5.0f; ph -= 0.4f;
+            break;
+        case BiomeId::RedwoodForest:
+        case BiomeId::Taiga:
+            ph -= 0.35f;
+            break;
+        case BiomeId::Desert:
+        case BiomeId::Badlands:
+            n -= 8.0f; p -= 4.0f; ph += 0.45f;
+            break;
+        case BiomeId::Savanna:
+            n -= 5.0f; ph += 0.25f;
+            break;
+        case BiomeId::HighlandMoor:
+        case BiomeId::AlpineTundra:
+            n -= 6.0f; ph -= 0.45f;
+            break;
+        default:
+            break;
+    }
+
+    // Alluvial riverbank / lakeshore fertility bonus
+    if (nearWater) {
+        n += 9.0f;
+        p += 8.0f;
+        k += 6.0f;
+    }
+
+    // Coarse 8-block patch + fine per-block micro variation for natural soil heterogeneity
+    const i32 px = floorDiv(wx, 8);
+    const i32 pz = floorDiv(wz, 8);
+    n += signedUnitNoise(px, 0, pz, 1U) * 7.0f + signedUnitNoise(wx, wy, wz, 5U) * 3.0f;
+    p += signedUnitNoise(px, 0, pz, 2U) * 7.0f + signedUnitNoise(wx, wy, wz, 6U) * 3.0f;
+    k += signedUnitNoise(px, 0, pz, 3U) * 7.0f + signedUnitNoise(wx, wy, wz, 7U) * 3.0f;
+    ph += signedUnitNoise(px, 0, pz, 4U) * 0.30f + signedUnitNoise(wx, wy, wz, 8U) * 0.12f;
+
+    const CompactSoilData encoded = encode(n, p, k, ph);
+    return decode(encoded, false);
+}
+
+SoilData SoilSystem::getSoil(
+    i32 wx,
+    i32 wy,
+    i32 wz,
+    BlockId blockId,
+    BiomeId biome,
+    bool nearWater) const noexcept {
+    const glm::ivec3 pos{wx, wy, wz};
+    if (const auto it = overrides_.find(pos); it != overrides_.end()) {
+        return decode(it->second, true);
+    }
+    return sampleNaturalSoil(wx, wy, wz, blockId, biome, nearWater);
+}
+
+void SoilSystem::setSoil(const glm::ivec3& pos, f32 n, f32 p, f32 k, f32 ph) {
+    overrides_[pos] = encode(n, p, k, ph);
+}
+
+SoilData SoilSystem::applyAmendment(
+    const glm::ivec3& pos,
+    BlockId blockId,
+    BiomeId biome,
+    bool nearWater,
+    f32 deltaN,
+    f32 deltaP,
+    f32 deltaK,
+    f32 deltaPh) {
+    const SoilData cur = getSoil(pos.x, pos.y, pos.z, blockId, biome, nearWater);
+    const CompactSoilData next = encode(
+        cur.nitrogen + deltaN,
+        cur.phosphorus + deltaP,
+        cur.potassium + deltaK,
+        cur.ph + deltaPh);
+    overrides_[pos] = next;
+    return decode(next, true);
+}
+
+void SoilSystem::clearSoilAt(const glm::ivec3& pos) noexcept {
+    overrides_.erase(pos);
+}
+
+} // namespace voxel

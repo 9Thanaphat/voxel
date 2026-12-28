@@ -1,0 +1,120 @@
+#pragma once
+
+#include "core/Types.hpp"
+
+#include <glm/vec2.hpp>
+#include <glm/vec3.hpp>
+
+#include <algorithm>
+#include <array>
+
+namespace voxel {
+
+/// Lightweight 2D surface/biome/geomorphology cache for one 16x16 world column (cx, cz).
+/// Lets Pure 3D Cubic Chunks at any vertical `cy` know surface height, slope, curvature,
+/// soil horizon depth, continuous climate tint, and hydrology without loading chunks above!
+struct SurfaceColumn {
+    ColumnCoord coord{};
+    i32 minSurfaceY = 0;
+    i32 maxSurfaceY = 0;
+    f32 maxSlope = 0.0f;
+    u8 hasOverhangZone = 0U; // Fast-path flag: 1 if this column has steep cliffs/Badlands/Fjords for 3D overhangs!
+
+    std::array<i32, static_cast<std::size_t>(kChunkArea)> surfaceY{};
+    std::array<f32, static_cast<std::size_t>(kChunkArea)> surfaceFloatY{};
+    std::array<u8, static_cast<std::size_t>(kChunkArea)> surfaceIsSlab{};
+    std::array<f32, static_cast<std::size_t>(kChunkArea)> slope{};
+    std::array<f32, static_cast<std::size_t>(kChunkArea)> curvature{}; // >0 convex crest, <0 concave hollow/gully
+    std::array<f32, static_cast<std::size_t>(kChunkArea)> aspectZ{};   // >0 sunlit south-facing, <0 shaded north-facing
+    std::array<f32, static_cast<std::size_t>(kChunkArea)> temperature{};
+    std::array<f32, static_cast<std::size_t>(kChunkArea)> moisture{};
+    std::array<f32, static_cast<std::size_t>(kChunkArea)> weirdness{};
+    std::array<f32, static_cast<std::size_t>(kChunkArea)> forestDensity{};
+    std::array<BiomeId, static_cast<std::size_t>(kChunkArea)> biome{};
+
+    // Hydrology & flowing water state per (lx, lz) column cell
+    static constexpr i32 kWaterPadDim = kChunkSize + 2;
+    std::array<u8, static_cast<std::size_t>(kChunkArea)> hasWater{};
+    std::array<u8, static_cast<std::size_t>(kChunkArea)> isRiverBed{};
+    std::array<f32, static_cast<std::size_t>(kChunkArea)> waterSurfaceY{};
+    std::array<f32, static_cast<std::size_t>(kChunkArea)> waterDepth{};
+    std::array<f32, static_cast<std::size_t>(kChunkArea)> waterFoam{};
+    std::array<glm::vec2, static_cast<std::size_t>(kChunkArea)> waterFlowXZ{};
+
+    // 1-cell padded [-1..kChunkSize] water heights/flags so WaterMesher has zero chunk-boundary seams
+    std::array<u8, static_cast<std::size_t>(kWaterPadDim * kWaterPadDim)> paddedHasWater{};
+    std::array<f32, static_cast<std::size_t>(kWaterPadDim * kWaterPadDim)> paddedWaterY{};
+
+    [[nodiscard]] static constexpr std::size_t indexOf(i32 lx, i32 lz) noexcept {
+        return static_cast<std::size_t>(lx + lz * kChunkSize);
+    }
+
+    [[nodiscard]] static constexpr std::size_t paddedIndexOf(i32 lx, i32 lz) noexcept {
+        return static_cast<std::size_t>((lx + 1) + (lz + 1) * kWaterPadDim);
+    }
+
+    [[nodiscard]] static inline f32 smooth01(f32 e0, f32 e1, f32 x) noexcept {
+        const f32 t = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
+        return t * t * (3.0f - 2.0f * t);
+    }
+
+    /// Continuous Climate-Space Watercolor Grass Tinting (ZERO hard discrete biome seams!).
+    [[nodiscard]] static inline glm::vec3 computeContinuousGrassTint(
+        f32 temp,
+        f32 moist,
+        f32 weirdnessVal,
+        f32 forestDens,
+        f32 elevY) noexcept {
+        const f32 t = std::clamp(temp, 0.0f, 1.0f);
+        const f32 m = std::clamp(moist, 0.0f, 1.0f);
+        const f32 f = std::clamp(forestDens, 0.0f, 1.0f);
+
+        // 4 continuous climate corners (no discrete jumps!)
+        const glm::vec3 alpineOlive{0.44f, 0.48f, 0.31f};  // Cold + Dry (Tundra / Moor)
+        const glm::vec3 borealMoss{0.25f, 0.40f, 0.25f};   // Cold + Wet (Taiga / Redwood)
+        const glm::vec3 savannaGold{0.74f, 0.63f, 0.31f};  // Warm + Dry (Savanna / Steppe)
+        const glm::vec3 lushMeadow{0.34f, 0.52f, 0.25f};   // Warm + Wet (Temperate / Meadow)
+
+        const glm::vec3 dry = alpineOlive + (savannaGold - alpineOlive) * t;
+        const glm::vec3 wet = borealMoss + (lushMeadow - borealMoss) * t;
+        glm::vec3 col = dry + (wet - dry) * m;
+
+        // Smooth wetland marsh olive shift near low elevation + high moisture (Swamp)
+        const f32 marshW = (1.0f - smooth01(4.0f, 16.0f, elevY)) * smooth01(0.60f, 0.78f, m) * smooth01(0.24f, 0.44f, t);
+        col = col + (glm::vec3{0.27f, 0.36f, 0.21f} - col) * (marshW * 0.62f);
+
+        // Smooth highland moor olive-ochre blend on mid-high dry plateaus (HighlandMoor)
+        const f32 moorW = smooth01(42.0f, 82.0f, elevY) * (1.0f - smooth01(0.32f, 0.56f, m)) * (1.0f - smooth01(0.38f, 0.62f, f));
+        col = col + (glm::vec3{0.50f, 0.49f, 0.30f} - col) * (moorW * 0.56f);
+
+        // Smooth warm golden-amber grass shift in Autumn Forest zones (negative weirdness, cool-temperate)
+        const f32 autumnW = smooth01(-0.12f, -0.45f, weirdnessVal) *
+                            smooth01(0.28f, 0.48f, t) * (1.0f - smooth01(0.56f, 0.72f, t)) *
+                            smooth01(0.38f, 0.62f, m);
+        col = col + (glm::vec3{0.56f, 0.48f, 0.25f} - col) * (autumnW * 0.52f);
+
+        // Smooth vibrant spring-meadow bloom in Flower Valley zones (positive weirdness, temperate)
+        const f32 flowerW = smooth01(0.24f, 0.56f, weirdnessVal) *
+                            smooth01(0.34f, 0.52f, t) * (1.0f - smooth01(0.60f, 0.76f, t)) *
+                            smooth01(0.42f, 0.64f, m);
+        col = col + (glm::vec3{0.38f, 0.58f, 0.26f} - col) * (flowerW * 0.45f);
+
+        // Under dense forest canopy, shift smoothly toward cooler, deeper woodland moss
+        const glm::vec3 forestFloor{0.25f, 0.38f, 0.22f};
+        return col + (forestFloor - col) * (f * 0.36f);
+    }
+
+    [[nodiscard]] glm::vec3 grassTintAt(i32 lx, i32 lz) const noexcept {
+        const std::size_t idx = indexOf(
+            std::clamp(lx, 0, kChunkSize - 1),
+            std::clamp(lz, 0, kChunkSize - 1));
+        return computeContinuousGrassTint(
+            temperature[idx],
+            moisture[idx],
+            weirdness[idx],
+            forestDensity[idx],
+            surfaceFloatY[idx]);
+    }
+};
+
+} // namespace voxel

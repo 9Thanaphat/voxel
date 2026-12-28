@@ -1,0 +1,50 @@
+#version 460 core
+
+layout(location = 0) in vec3 a_Pos;   // x in [-0.5..0.5], y = 0, z in [-0.5..0.5]
+layout(location = 1) in vec2 a_Uv;
+
+layout(location = 2) in vec4 a_PosScale;     // xyz = water surface pos, w = pad size
+layout(location = 3) in vec4 a_HeightYawVar; // x = unused, y = yawRad, z = texLayer (0..1), w = bobPhase
+layout(location = 4) in vec4 a_TintShade;    // rgb = slight green tint variation, a = shade
+
+uniform mat4 u_ViewProj;
+uniform float u_TimeSec;
+uniform vec3 u_CameraPos;
+uniform float u_FadeStart;
+uniform float u_FadeEnd;
+
+out vec3 v_WorldPos;
+out vec2 v_Uv;
+out vec3 v_Tint;
+out float v_Shade;
+out float v_Layer;
+
+void main() {
+    vec3 basePos = a_PosScale.xyz;
+    float padScale = a_PosScale.w;
+    float yaw = a_HeightYawVar.y;
+    float layer = a_HeightYawVar.z;
+    float phase = a_HeightYawVar.w * 6.2831853;
+
+    float camDist = length(basePos - u_CameraPos);
+    float distScale = 1.0 - smoothstep(u_FadeStart, u_FadeEnd, camDist);
+
+    float c = cos(yaw);
+    float s = sin(yaw);
+    vec3 local = vec3(
+        (c * a_Pos.x + s * a_Pos.z) * padScale * distScale,
+        0.0,
+        (-s * a_Pos.x + c * a_Pos.z) * padScale * distScale);
+
+    // Gentle floating bob on calm water ripples
+    float bob = sin(u_TimeSec * 1.9 + basePos.x * 0.45 + basePos.z * 0.38 + phase) * 0.018;
+    vec3 worldPos = basePos + local + vec3(0.0, bob, 0.0);
+
+    v_WorldPos = worldPos;
+    v_Uv = a_Uv;
+    v_Tint = a_TintShade.rgb;
+    v_Shade = a_TintShade.a;
+    v_Layer = layer;
+
+    gl_Position = u_ViewProj * vec4(worldPos, 1.0);
+}

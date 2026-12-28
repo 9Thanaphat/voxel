@@ -1,0 +1,42 @@
+#include "core/App.hpp"
+
+#include <cstdio>
+#include <exception>
+#include <string_view>
+
+namespace {
+
+void printUsage(const char* program) {
+    std::fprintf(stderr, "Usage: %s [--smoke-test] [--help]\n", program);
+}
+
+} // namespace
+
+int main(int argc, char* argv[]) {
+    try {
+        voxel::AppConfig config{};
+        for (int i = 1; i < argc; ++i) {
+            const std::string_view arg(argv[i]);
+            if (arg == "--smoke-test") {
+                config.smokeTest = true;
+            } else if (arg == "--help" || arg == "-h") {
+                printUsage(argv[0]);
+                return 0;
+            } else {
+                std::fprintf(stderr, "Unknown argument: '%.*s'\n",
+                             static_cast<int>(arg.size()), arg.data());
+                printUsage(argv[0]);
+                return 1;
+            }
+        }
+
+        voxel::App app(config);
+        return app.run();
+    } catch (const std::exception& ex) {
+        std::fprintf(stderr, "Fatal error: %s\n", ex.what());
+        return 1;
+    } catch (...) {
+        std::fprintf(stderr, "Fatal error: unknown exception\n");
+        return 1;
+    }
+}
