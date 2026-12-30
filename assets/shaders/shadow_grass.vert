@@ -12,6 +12,7 @@ uniform float u_TimeSec;
 uniform vec3 u_CameraPos;
 uniform float u_GrassFadeStart;
 uniform float u_GrassFadeEnd;
+uniform vec4 u_PlayerBendPos;
 
 out vec2 v_Uv;
 out float v_Layer;
@@ -41,6 +42,23 @@ void main() {
     local.x += sin(wavePhase) * swayAmp;
     local.z += cos(wavePhase * 0.83) * swayAmp * 0.72;
     local.y -= abs(sin(wavePhase)) * swayAmp * 0.16;
+
+    float bendRad = u_PlayerBendPos.w;
+    if (bendRad > 0.01) {
+        vec2 awayXZ = basePos.xz - u_PlayerBendPos.xz;
+        float distXZ = length(awayXZ);
+        float dy = basePos.y - (u_PlayerBendPos.y - 0.85);
+        float vertMask = smoothstep(-1.4, -0.3, dy) * (1.0 - smoothstep(1.2, 2.2, dy));
+        float pushFactor = (1.0 - smoothstep(0.16, bendRad, distXZ)) * vertMask * distScale;
+        if (pushFactor > 0.001) {
+            vec2 pushDir = (distXZ > 1e-4) ? (awayXZ / distXZ) : vec2(c, s);
+            float stalkW = a_Pos.y * (0.42 + 0.58 * a_Pos.y);
+            float pushMag = pushFactor * min(0.92, 0.44 + height * 0.34);
+            local.x += pushDir.x * pushMag * stalkW;
+            local.z += pushDir.y * pushMag * stalkW;
+            local.y -= pushFactor * pushFactor * 0.42 * height * stalkW;
+        }
+    }
 
     vec3 worldPos = basePos + local;
     v_Uv = a_Uv;

@@ -9,7 +9,7 @@ namespace voxel {
 
 namespace {
 
-constexpr f32 kAtlasMaterials = 32.0f;
+constexpr f32 kAtlasMaterials = 44.0f;
 constexpr i32 kVariantGrid = 3; // 3x3 = 9 seamless 16x16 tile variants per material
 constexpr f32 kVariantU = 1.0f / (kAtlasMaterials * static_cast<f32>(kVariantGrid));
 constexpr f32 kVariantV = 1.0f / static_cast<f32>(kVariantGrid);
@@ -29,7 +29,151 @@ struct FaceUvInfo {
 }
 
 [[nodiscard]] constexpr bool isOpaqueFull(BlockId id) noexcept {
-    return isFullBlock(id) && !isLeafBlock(id);
+    return isFullBlock(id) && !isLeafBlock(id) && !isTilledFarmland(id) && !isScaffold(id);
+}
+
+/// Returns true when face `f` of voxel box `a` sits flush on the voxel boundary
+/// AND neighbor box `b` completely covers `a`'s 2D footprint on that boundary.
+[[nodiscard]] constexpr bool isFaceOccludedByNeighbor(
+    const BlockLocalBounds& a,
+    const BlockLocalBounds& b,
+    i32 faceDir) noexcept {
+    constexpr f32 kEps = 1e-3f;
+    switch (faceDir) {
+        case 0: // +Y
+            return a.maxY >= 1.0f - kEps && b.minY <= kEps &&
+                   b.minX <= a.minX + kEps && b.maxX >= a.maxX - kEps &&
+                   b.minZ <= a.minZ + kEps && b.maxZ >= a.maxZ - kEps;
+        case 1: // -Y
+            return a.minY <= kEps && b.maxY >= 1.0f - kEps &&
+                   b.minX <= a.minX + kEps && b.maxX >= a.maxX - kEps &&
+                   b.minZ <= a.minZ + kEps && b.maxZ >= a.maxZ - kEps;
+        case 2: // +Z
+            return a.maxZ >= 1.0f - kEps && b.minZ <= kEps &&
+                   b.minX <= a.minX + kEps && b.maxX >= a.maxX - kEps &&
+                   b.minY <= a.minY + kEps && b.maxY >= a.maxY - kEps;
+        case 3: // -Z
+            return a.minZ <= kEps && b.maxZ >= 1.0f - kEps &&
+                   b.minX <= a.minX + kEps && b.maxX >= a.maxX - kEps &&
+                   b.minY <= a.minY + kEps && b.maxY >= a.maxY - kEps;
+        case 4: // +X
+            return a.maxX >= 1.0f - kEps && b.minX <= kEps &&
+                   b.minY <= a.minY + kEps && b.maxY >= a.maxY - kEps &&
+                   b.minZ <= a.minZ + kEps && b.maxZ >= a.maxZ - kEps;
+        case 5: // -X
+            return a.minX <= kEps && b.maxX >= 1.0f - kEps &&
+                   b.minY <= a.minY + kEps && b.maxY >= a.maxY - kEps &&
+                   b.minZ <= a.minZ + kEps && b.maxZ >= a.maxZ - kEps;
+        default:
+            return false;
+    }
+}
+
+/// Returns true when internal face `f` of sub-box `a` is completely covered by sibling sub-box `b` in the SAME voxel.
+[[nodiscard]] constexpr bool isFaceOccludedBySibling(
+    const BlockLocalBounds& a,
+    const BlockLocalBounds& b,
+    i32 faceDir) noexcept {
+    constexpr f32 kEps = 1e-3f;
+    switch (faceDir) {
+        case 0: // +Y
+            return std::abs(a.maxY - b.minY) <= kEps &&
+                   b.minX <= a.minX + kEps && b.maxX >= a.maxX - kEps &&
+                   b.minZ <= a.minZ + kEps && b.maxZ >= a.maxZ - kEps;
+        case 1: // -Y
+            return std::abs(a.minY - b.maxY) <= kEps &&
+                   b.minX <= a.minX + kEps && b.maxX >= a.maxX - kEps &&
+                   b.minZ <= a.minZ + kEps && b.maxZ >= a.maxZ - kEps;
+        case 2: // +Z
+            return std::abs(a.maxZ - b.minZ) <= kEps &&
+                   b.minX <= a.minX + kEps && b.maxX >= a.maxX - kEps &&
+                   b.minY <= a.minY + kEps && b.maxY >= a.maxY - kEps;
+        case 3: // -Z
+            return std::abs(a.minZ - b.maxZ) <= kEps &&
+                   b.minX <= a.minX + kEps && b.maxX >= a.maxX - kEps &&
+                   b.minY <= a.minY + kEps && b.maxY >= a.maxY - kEps;
+        case 4: // +X
+            return std::abs(a.maxX - b.minX) <= kEps &&
+                   b.minY <= a.minY + kEps && b.maxY >= a.maxY - kEps &&
+                   b.minZ <= a.minZ + kEps && b.maxZ >= a.maxZ - kEps;
+        case 5: // -X
+            return std::abs(a.minX - b.maxX) <= kEps &&
+                   b.minY <= a.minY + kEps && b.maxY >= a.maxY - kEps &&
+                   b.minZ <= a.minZ + kEps && b.maxZ >= a.maxZ - kEps;
+        default:
+            return false;
+    }
+}
+
+struct MeshBoxList {
+    std::array<BlockLocalBounds, 8> boxes{};
+    u8 count = 0U;
+
+    constexpr void push(const BlockLocalBounds& b) noexcept {
+        if (count < 8U) {
+            boxes[count++] = b;
+        }
+    }
+};
+
+/// Builds exact non-overlapping sub-boxes for Stair meshing so every internal interface matches 1:1 and culls cleanly.
+[[nodiscard]] constexpr MeshBoxList buildStairMeshBoxes(BlockId id, CornerKind corner) noexcept {
+    MeshBoxList out{};
+    const BlockShape sh = blockShape(id);
+    const bool inv = isTopStair(id);
+    const f32 baseY0 = inv ? 0.5f : 0.0f;
+    const f32 baseY1 = inv ? 1.0f : 0.5f;
+    const f32 stepY0 = inv ? 0.0f : 0.5f;
+    const f32 stepY1 = inv ? 0.5f : 1.0f;
+
+    if (corner == CornerKind::Straight) {
+        out.push(directionalBoxToLocal(sh, 0.0f, 1.0f, baseY0, baseY1, 0.5f, 1.0f));
+        out.push(directionalBoxToLocal(sh, 0.0f, 1.0f, baseY0, baseY1, 0.0f, 0.5f));
+        out.push(directionalBoxToLocal(sh, 0.0f, 1.0f, stepY0, stepY1, 0.0f, 0.5f));
+        return out;
+    }
+
+    constexpr std::array<std::array<f32, 4>, 4> kQuads{{
+        {0.0f, 0.5f, 0.0f, 0.5f}, // 0: Back-Left
+        {0.5f, 1.0f, 0.0f, 0.5f}, // 1: Back-Right
+        {0.0f, 0.5f, 0.5f, 1.0f}, // 2: Front-Left
+        {0.5f, 1.0f, 0.5f, 1.0f}, // 3: Front-Right
+    }};
+    for (std::size_t q = 0; q < 4U; ++q) {
+        const auto& qr = kQuads[q];
+        out.push(directionalBoxToLocal(sh, qr[0], qr[1], baseY0, baseY1, qr[2], qr[3]));
+        bool hasStep = false;
+        if (corner == CornerKind::OuterLeft)  hasStep = (q == 0U);
+        if (corner == CornerKind::OuterRight) hasStep = (q == 1U);
+        if (corner == CornerKind::InnerLeft)  hasStep = (q == 0U || q == 1U || q == 2U);
+        if (corner == CornerKind::InnerRight) hasStep = (q == 0U || q == 1U || q == 3U);
+        if (hasStep) {
+            out.push(directionalBoxToLocal(sh, qr[0], qr[1], stepY0, stepY1, qr[2], qr[3]));
+        }
+    }
+    return out;
+}
+
+[[nodiscard]] constexpr glm::vec3 rotateDirectionalNormal(BlockShape shape, f32 nu, f32 ny, f32 nv) noexcept {
+    switch (shape) {
+        case BlockShape::RoofNorth: return { nu, ny,  nv};
+        case BlockShape::RoofSouth: return {-nu, ny, -nv};
+        case BlockShape::RoofEast:  return {-nv, ny,  nu};
+        case BlockShape::RoofWest:  return { nv, ny, -nu};
+        default:                    return { nu, ny,  nv};
+    }
+}
+
+[[nodiscard]] constexpr bool isBiomeTintedSoil(BlockId id) noexcept {
+    const BlockId b = baseBlock(id);
+    return b == BlockId::Dirt ||
+           b == BlockId::Subsoil ||
+           b == BlockId::Mud ||
+           b == BlockId::DryDirt ||
+           b == BlockId::Clay ||
+           b == BlockId::Podzol ||
+           b == BlockId::ForestLitter ||
+           b == BlockId::Gravel;
 }
 
 [[nodiscard]] constexpr FaceUvInfo faceAppearance(BlockId id, i32 faceDir) noexcept {
@@ -75,6 +219,21 @@ struct FaceUvInfo {
             if (faceDir == 0) return {31, 0.0f}; // Rich olive-moss & heather top
             if (faceDir == 1) return {3, 0.0f};  // Dirt bottom
             return {1, 2.0f};                    // Dirt side + grass overhang tinted by moorland color
+        case BlockId::StoneBrick:        return {32, 0.0f};
+        case BlockId::CrackedStoneBrick: return {33, 0.0f};
+        case BlockId::Farmland:
+            if (faceDir == 0) return {34, 0.0f}; // Dark plowed farmland furrows on top
+            return {3, 0.0f};                    // Rich dirt sides & bottom
+        case BlockId::OakPlanks:         return {35, 0.0f};
+        case BlockId::PinePlanks:        return {36, 0.0f};
+        case BlockId::MapleLog:          return {37, 0.0f};
+        case BlockId::SakuraLog:         return {38, 0.0f};
+        case BlockId::AcaciaLog:         return {39, 0.0f};
+        case BlockId::WillowLog:         return {40, 0.0f};
+        case BlockId::RedwoodLog:        return {41, 0.0f};
+        case BlockId::CypressLog:        return {42, 0.0f};
+        case BlockId::DeadwoodLog:       return {43, 0.0f};
+        case BlockId::Scaffold:          return {35, 0.0f};
         case BlockId::Air:             break;
     }
     return {3, 0.0f};
@@ -148,7 +307,11 @@ constexpr std::array<FaceDesc, 6> kFaces{{
     i32 worldBaseY,
     i32 x,
     i32 y,
-    i32 z) noexcept {
+    i32 z,
+    const glm::ivec3* skipLocal = nullptr) noexcept {
+    if (skipLocal != nullptr && x == skipLocal->x && y == skipLocal->y && z == skipLocal->z) {
+        return BlockId::Air;
+    }
     if (Chunk::inBounds(x, y, z)) {
         return center.get(x, y, z);
     }
@@ -202,7 +365,8 @@ ChunkMeshData buildChunkMesh(
     const Chunk& chunk,
     ChunkCoord chunkCoord,
     const ChunkNeighbors& neighbors,
-    const SurfaceColumn* column) {
+    const SurfaceColumn* column,
+    std::optional<glm::ivec3> skipWorldBlock) {
     ChunkMeshData mesh{};
     if (chunk.isAllAir()) {
         return mesh;
@@ -216,19 +380,22 @@ ChunkMeshData buildChunkMesh(
     const i32 worldBaseX = chunkCoord.x * kChunkSize;
     const i32 worldBaseY = chunkCoord.y * kChunkSize;
     const i32 worldBaseZ = chunkCoord.z * kChunkSize;
+    const bool hasSkip = skipWorldBlock.has_value();
+    const glm::ivec3 skipLocal = hasSkip
+        ? (*skipWorldBlock - glm::ivec3{worldBaseX, worldBaseY, worldBaseZ})
+        : glm::ivec3{0};
+    const glm::ivec3* skipPtr = hasSkip ? &skipLocal : nullptr;
 
     for (i32 y = 0; y < kChunkSize; ++y) {
         for (i32 z = 0; z < kChunkSize; ++z) {
             for (i32 x = 0; x < kChunkSize; ++x) {
+                if (hasSkip && x == skipLocal.x && y == skipLocal.y && z == skipLocal.z) {
+                    continue;
+                }
                 const BlockId id = chunk.get(x, y, z);
                 if (!isSolidBlock(id)) {
                     continue;
                 }
-                const bool slab = isSlab(id);
-                const bool topSlab = isTopSlab(id);
-                const bool botSlab = isBottomSlab(id);
-                const f32 minH = blockMinHeight(id);
-                const f32 topH = blockTopHeight(id);
 
                 const i32 wx = worldBaseX + x;
                 const i32 wy = worldBaseY + y;
@@ -248,13 +415,20 @@ ChunkMeshData buildChunkMesh(
                     std::clamp(baseBiome.g * jitter, 0.05f, 1.0f),
                     std::clamp(baseBiome.b * jitter - warmShift * 0.5f, 0.05f, 1.0f),
                 };
+                const glm::vec3 baseSoil = column ? column->soilTintAt(x, z) : glm::vec3{1.0f};
+                const glm::vec3 soilCol{
+                    std::clamp(baseSoil.r * jitter, 0.55f, 1.25f),
+                    std::clamp(baseSoil.g * jitter, 0.55f, 1.25f),
+                    std::clamp(baseSoil.b * jitter, 0.55f, 1.25f),
+                };
+                const bool useSoilTint = isBiomeTintedSoil(id);
 
                 // Fluffy crossed-X foliage cards for exposed voxel leaf blocks (drawn in Pass 1B after Early-Z opaque terrain!)
                 if (isLeafBlock(id)) {
                     bool exposed = false;
                     for (i32 f = 0; f < 6; ++f) {
                         const FaceDesc& fd = kFaces[static_cast<std::size_t>(f)];
-                        const BlockId nb = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x + fd.normal.x, y + fd.normal.y, z + fd.normal.z);
+                        const BlockId nb = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x + fd.normal.x, y + fd.normal.y, z + fd.normal.z, skipPtr);
                         if (!isLeafBlock(nb) && !isOpaqueFull(nb)) {
                             exposed = true;
                             break;
@@ -316,110 +490,953 @@ ChunkMeshData buildChunkMesh(
                     continue;
                 }
 
-                for (i32 f = 0; f < 6; ++f) {
-                    const FaceDesc& fd = kFaces[static_cast<std::size_t>(f)];
-                    const i32 nx = x + fd.normal.x;
-                    const i32 ny = y + fd.normal.y;
-                    const i32 nz = z + fd.normal.z;
-                    const BlockId nb = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, nx, ny, nz);
+                // ---------------------------------------------------------------
+                // 45-degree Pitched Roof (Straight + Auto Hip / Valley Corners!)
+                // ---------------------------------------------------------------
+                if (isRoof(id)) {
+                    const BlockShape rShape = blockShape(id);
+                    const BlockId nbN = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x, y, z - 1);
+                    const BlockId nbS = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x, y, z + 1);
+                    const BlockId nbW = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x - 1, y, z);
+                    const BlockId nbE = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x + 1, y, z);
+                    const BlockId nbD = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x, y - 1, z);
+                    const CornerKind corner = resolveDirectionalCorner(id, nbN, nbS, nbW, nbE);
 
-                    // Slab-aware face culling supporting Full, BottomSlab [0..0.5], and TopSlab [0.5..1.0]
-                    bool culled = false;
-                    if (botSlab) {
-                        if (f == 0) {
-                            culled = false;
-                        } else if (f == 1) {
-                            culled = isOpaqueFull(nb) || (isTopSlab(nb) && isOpaqueSolid(nb));
-                        } else {
-                            culled = isOpaqueFull(nb) || (isBottomSlab(nb) && isOpaqueSolid(nb));
+                    i32 fx = 0, fz = -1;
+                    directionalFacingXZ(rShape, fx, fz);
+                    const i32 rx = -fz, rz = fx;
+                    const i32 lx =  fz, lz = -fx;
+                    auto roofNbAt = [&](i32 dx, i32 dz) noexcept -> BlockId {
+                        if (dz == -1) return nbN;
+                        if (dz ==  1) return nbS;
+                        if (dx == -1) return nbW;
+                        return nbE;
+                    };
+                    const BlockId nbBack  = roofNbAt(fx, fz);
+                    const BlockId nbFront = roofNbAt(-fx, -fz);
+                    const BlockId nbLeft  = roofNbAt(lx, lz);
+                    const BlockId nbRight = roofNbAt(rx, rz);
+
+                    auto roofPt = [&](f32 u, f32 py, f32 v) noexcept -> glm::vec3 {
+                        f32 tx = 0.0f, tz = 0.0f;
+                        directionalUvToLocalXZ(rShape, u, v, tx, tz);
+                        return basePos + glm::vec3{tx, py, tz};
+                    };
+
+                    auto emitTri = [&](
+                        const glm::vec3& p0, const glm::vec3& p1, const glm::vec3& p2,
+                        const glm::vec2& uv0, const glm::vec2& uv1, const glm::vec2& uv2,
+                        const glm::vec3& nrm, i32 appearanceFace, f32 ao0, f32 ao1, f32 ao2) {
+                        const FaceUvInfo uvInfo = faceAppearance(id, appearanceFace);
+                        const bool faceUsesSoil = useSoilTint || (baseBlock(id) == BlockId::Grass && appearanceFace == 1);
+                        const glm::vec3 faceTintCol = faceUsesSoil ? soilCol : biomeCol;
+                        const f32 faceTintMode = faceUsesSoil ? 1.0f : uvInfo.tintMode;
+                        const u32 variant = hashBlock3D(wx, wy, wz, appearanceFace + 1) % 9U;
+                        const i32 vx = static_cast<i32>(variant % 3U);
+                        const i32 vy = static_cast<i32>(variant / 3U);
+                        const f32 uBase = static_cast<f32>(uvInfo.tileIndex * kVariantGrid + vx) * kVariantU;
+                        const f32 vBase = static_cast<f32>(vy) * kVariantV;
+                        const auto toAtlas = [&](const glm::vec2& lu) noexcept -> glm::vec2 {
+                            return {
+                                std::clamp(uBase + lu.x * kVariantU, 0.0f, 1.0f),
+                                std::clamp(vBase + lu.y * kVariantV, 0.0f, 1.0f),
+                            };
+                        };
+                        const u32 bv = static_cast<u32>(mesh.vertices.size());
+                        mesh.vertices.push_back(ChunkVertex{p0, nrm, toAtlas(uv0), faceTintCol, faceTintMode, ao0});
+                        mesh.vertices.push_back(ChunkVertex{p1, nrm, toAtlas(uv1), faceTintCol, faceTintMode, ao1});
+                        mesh.vertices.push_back(ChunkVertex{p2, nrm, toAtlas(uv2), faceTintCol, faceTintMode, ao2});
+                        mesh.indices.push_back(bv + 0U);
+                        mesh.indices.push_back(bv + 1U);
+                        mesh.indices.push_back(bv + 2U);
+                    };
+
+                    auto emitQuad = [&](
+                        const glm::vec3& p0, const glm::vec3& p1, const glm::vec3& p2, const glm::vec3& p3,
+                        const glm::vec2& uv0, const glm::vec2& uv1, const glm::vec2& uv2, const glm::vec2& uv3,
+                        const glm::vec3& nrm, i32 appearanceFace, f32 aoBot, f32 aoTop) {
+                        emitTri(p0, p1, p2, uv0, uv1, uv2, nrm, appearanceFace, aoBot, aoBot, aoTop);
+                        emitTri(p0, p2, p3, uv0, uv2, uv3, nrm, appearanceFace, aoBot, aoTop, aoTop);
+                    };
+
+                    constexpr f32 kInvSqrt2 = 0.70710678f;
+                    const glm::vec3 nDown{0.0f, -1.0f, 0.0f};
+                    const glm::vec3 nBack  = rotateDirectionalNormal(rShape, 0.0f, 0.0f, -1.0f);
+                    const glm::vec3 nFront = rotateDirectionalNormal(rShape, 0.0f, 0.0f,  1.0f);
+                    const glm::vec3 nLeft  = rotateDirectionalNormal(rShape, -1.0f, 0.0f, 0.0f);
+                    const glm::vec3 nRight = rotateDirectionalNormal(rShape,  1.0f, 0.0f, 0.0f);
+                    const glm::vec3 nSlopeFront = rotateDirectionalNormal(rShape, 0.0f, kInvSqrt2, kInvSqrt2);
+                    const glm::vec3 nSlopeRight = rotateDirectionalNormal(rShape, kInvSqrt2, kInvSqrt2, 0.0f);
+                    const glm::vec3 nSlopeLeft  = rotateDirectionalNormal(rShape, -kInvSqrt2, kInvSqrt2, 0.0f);
+
+                    if (!isOpaqueFull(nbD) && !(isTopSlab(nbD) && isOpaqueSolid(nbD)) && !(isTopStair(nbD) && isOpaqueSolid(nbD))) {
+                        emitQuad(
+                            roofPt(0, 0, 0), roofPt(1, 0, 0), roofPt(1, 0, 1), roofPt(0, 0, 1),
+                            {0, 1}, {1, 1}, {1, 0}, {0, 0},
+                            nDown, 1, 0.85f, 0.85f);
+                    }
+
+                    if (corner == CornerKind::Straight) {
+                        emitQuad(
+                            roofPt(0, 0, 1), roofPt(1, 0, 1), roofPt(1, 1, 0), roofPt(0, 1, 0),
+                            {0, 1}, {1, 1}, {1, 0}, {0, 0},
+                            nSlopeFront, 0, 0.88f, 1.0f);
+                        if (!isOpaqueFull(nbBack)) {
+                            emitQuad(
+                                roofPt(1, 0, 0), roofPt(0, 0, 0), roofPt(0, 1, 0), roofPt(1, 1, 0),
+                                {0, 1}, {1, 1}, {1, 0}, {0, 0},
+                                nBack, 2, 0.84f, 0.98f);
                         }
-                    } else if (topSlab) {
-                        if (f == 0) {
-                            culled = isOpaqueFull(nb) || (isBottomSlab(nb) && isOpaqueSolid(nb));
-                        } else if (f == 1) {
-                            culled = false;
-                        } else {
-                            culled = isOpaqueFull(nb) || (isTopSlab(nb) && isOpaqueSolid(nb));
+                        if (!isOpaqueFull(nbRight) && !(isRoof(nbRight) && blockShape(nbRight) == rShape)) {
+                            emitTri(
+                                roofPt(1, 0, 1), roofPt(1, 0, 0), roofPt(1, 1, 0),
+                                {0, 1}, {1, 1}, {1, 0},
+                                nRight, 2, 0.84f, 0.84f, 0.98f);
                         }
-                    } else {
-                        if (f == 0) {
-                            culled = isOpaqueFull(nb) || (isBottomSlab(nb) && isOpaqueSolid(nb));
-                        } else if (f == 1) {
-                            culled = isOpaqueFull(nb) || (isTopSlab(nb) && isOpaqueSolid(nb));
-                        } else {
-                            culled = isOpaqueFull(nb);
+                        if (!isOpaqueFull(nbLeft) && !(isRoof(nbLeft) && blockShape(nbLeft) == rShape)) {
+                            emitTri(
+                                roofPt(0, 0, 0), roofPt(0, 0, 1), roofPt(0, 1, 0),
+                                {0, 1}, {1, 1}, {0, 0},
+                                nLeft, 2, 0.84f, 0.84f, 0.98f);
+                        }
+                    } else if (corner == CornerKind::OuterLeft) {
+                        emitTri(roofPt(0, 0, 1), roofPt(1, 0, 1), roofPt(0, 1, 0), {0, 1}, {1, 1}, {0, 0}, nSlopeFront, 0, 0.88f, 0.88f, 1.0f);
+                        emitTri(roofPt(1, 0, 1), roofPt(1, 0, 0), roofPt(0, 1, 0), {0, 1}, {1, 1}, {1, 0}, nSlopeRight, 0, 0.88f, 0.88f, 1.0f);
+                        if (!isOpaqueFull(nbBack) && !isRoof(nbBack)) {
+                            emitTri(roofPt(1, 0, 0), roofPt(0, 0, 0), roofPt(0, 1, 0), {0, 1}, {1, 1}, {1, 0}, nBack, 2, 0.84f, 0.84f, 0.98f);
+                        }
+                        if (!isOpaqueFull(nbLeft) && !isRoof(nbLeft)) {
+                            emitTri(roofPt(0, 0, 0), roofPt(0, 0, 1), roofPt(0, 1, 0), {0, 1}, {1, 1}, {0, 0}, nLeft, 2, 0.84f, 0.84f, 0.98f);
+                        }
+                    } else if (corner == CornerKind::OuterRight) {
+                        emitTri(roofPt(0, 0, 1), roofPt(1, 0, 1), roofPt(1, 1, 0), {0, 1}, {1, 1}, {1, 0}, nSlopeFront, 0, 0.88f, 0.88f, 1.0f);
+                        emitTri(roofPt(0, 0, 0), roofPt(0, 0, 1), roofPt(1, 1, 0), {0, 1}, {1, 1}, {0, 0}, nSlopeLeft,  0, 0.88f, 0.88f, 1.0f);
+                        if (!isOpaqueFull(nbBack) && !isRoof(nbBack)) {
+                            emitTri(roofPt(1, 0, 0), roofPt(0, 0, 0), roofPt(1, 1, 0), {0, 1}, {1, 1}, {0, 0}, nBack, 2, 0.84f, 0.84f, 0.98f);
+                        }
+                        if (!isOpaqueFull(nbRight) && !isRoof(nbRight)) {
+                            emitTri(roofPt(1, 0, 1), roofPt(1, 0, 0), roofPt(1, 1, 0), {0, 1}, {1, 1}, {1, 0}, nRight, 2, 0.84f, 0.84f, 0.98f);
+                        }
+                    } else if (corner == CornerKind::InnerLeft) {
+                        emitTri(roofPt(1, 0, 1), roofPt(1, 1, 0), roofPt(0, 1, 0), {1, 1}, {1, 0}, {0, 0}, nSlopeFront, 0, 0.86f, 1.0f, 1.0f);
+                        emitTri(roofPt(0, 1, 1), roofPt(1, 0, 1), roofPt(0, 1, 0), {0, 1}, {1, 1}, {0, 0}, nSlopeRight, 0, 1.0f, 0.86f, 1.0f);
+                        if (!isOpaqueFull(nbBack)) {
+                            emitQuad(roofPt(1, 0, 0), roofPt(0, 0, 0), roofPt(0, 1, 0), roofPt(1, 1, 0), {0, 1}, {1, 1}, {1, 0}, {0, 0}, nBack, 2, 0.84f, 0.98f);
+                        }
+                        if (!isOpaqueFull(nbLeft)) {
+                            emitQuad(roofPt(0, 0, 0), roofPt(0, 0, 1), roofPt(0, 1, 1), roofPt(0, 1, 0), {0, 1}, {1, 1}, {1, 0}, {0, 0}, nLeft, 2, 0.84f, 0.98f);
+                        }
+                        if (!isOpaqueFull(nbFront) && !isRoof(nbFront)) {
+                            emitTri(roofPt(0, 0, 1), roofPt(1, 0, 1), roofPt(0, 1, 1), {0, 1}, {1, 1}, {0, 0}, nFront, 2, 0.84f, 0.84f, 0.98f);
+                        }
+                        if (!isOpaqueFull(nbRight) && !isRoof(nbRight)) {
+                            emitTri(roofPt(1, 0, 1), roofPt(1, 0, 0), roofPt(1, 1, 0), {0, 1}, {1, 1}, {1, 0}, nRight, 2, 0.84f, 0.84f, 0.98f);
+                        }
+                    } else if (corner == CornerKind::InnerRight) {
+                        emitTri(roofPt(0, 0, 1), roofPt(1, 1, 0), roofPt(0, 1, 0), {0, 1}, {1, 0}, {0, 0}, nSlopeFront, 0, 0.86f, 1.0f, 1.0f);
+                        emitTri(roofPt(0, 0, 1), roofPt(1, 1, 1), roofPt(1, 1, 0), {0, 1}, {1, 1}, {1, 0}, nSlopeLeft,  0, 0.86f, 1.0f, 1.0f);
+                        if (!isOpaqueFull(nbBack)) {
+                            emitQuad(roofPt(1, 0, 0), roofPt(0, 0, 0), roofPt(0, 1, 0), roofPt(1, 1, 0), {0, 1}, {1, 1}, {1, 0}, {0, 0}, nBack, 2, 0.84f, 0.98f);
+                        }
+                        if (!isOpaqueFull(nbRight)) {
+                            emitQuad(roofPt(1, 0, 1), roofPt(1, 0, 0), roofPt(1, 1, 0), roofPt(1, 1, 1), {0, 1}, {1, 1}, {1, 0}, {0, 0}, nRight, 2, 0.84f, 0.98f);
+                        }
+                        if (!isOpaqueFull(nbFront) && !isRoof(nbFront)) {
+                            emitTri(roofPt(0, 0, 1), roofPt(1, 0, 1), roofPt(1, 1, 1), {0, 1}, {1, 1}, {1, 0}, nFront, 2, 0.84f, 0.84f, 0.98f);
+                        }
+                        if (!isOpaqueFull(nbLeft) && !isRoof(nbLeft)) {
+                            emitTri(roofPt(0, 0, 0), roofPt(0, 0, 1), roofPt(0, 1, 0), {0, 1}, {1, 1}, {0, 0}, nLeft, 2, 0.84f, 0.84f, 0.98f);
                         }
                     }
-                    if (culled) {
+                    continue;
+                }
+
+                // ---------------------------------------------------------------
+                // Sculpted 3D Plowed Farmland (Recessed Bed + 4 Undulating Ridges + Soil Clods!)
+                // ---------------------------------------------------------------
+                if (isTilledFarmland(id)) {
+                    constexpr f32 kTroughY = 0.840f;
+                    constexpr f32 kCrestBaseY = 0.954f;
+
+                    const BlockId nbU = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x, y + 1, z, skipPtr);
+                    const BlockId nbD = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x, y - 1, z, skipPtr);
+                    const BlockId nbS = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x, y, z + 1, skipPtr);
+                    const BlockId nbN = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x, y, z - 1, skipPtr);
+                    const BlockId nbE = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x + 1, y, z, skipPtr);
+                    const BlockId nbW = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x - 1, y, z, skipPtr);
+
+                    const u32 topVariant = hashBlock3D(wx, wy, wz, 1) % 9U;
+                    const f32 topUBase = static_cast<f32>(34 * kVariantGrid + static_cast<i32>(topVariant % 3U)) * kVariantU;
+                    const f32 topVBase = static_cast<f32>(static_cast<i32>(topVariant / 3U)) * kVariantV;
+                    const auto toTopUv = [&](f32 lu, f32 lv) noexcept -> glm::vec2 {
+                        return {
+                            std::clamp(topUBase + lu * kVariantU, 0.0f, 1.0f),
+                            std::clamp(topVBase + lv * kVariantV, 0.0f, 1.0f),
+                        };
+                    };
+
+                    const u32 dirtVariant = hashBlock3D(wx, wy, wz, 3) % 9U;
+                    const f32 dirtUBase = static_cast<f32>(3 * kVariantGrid + static_cast<i32>(dirtVariant % 3U)) * kVariantU;
+                    const f32 dirtVBase = static_cast<f32>(static_cast<i32>(dirtVariant / 3U)) * kVariantV;
+                    const auto toDirtUv = [&](f32 lu, f32 lv) noexcept -> glm::vec2 {
+                        return {
+                            std::clamp(dirtUBase + lu * kVariantU, 0.0f, 1.0f),
+                            std::clamp(dirtVBase + lv * kVariantV, 0.0f, 1.0f),
+                        };
+                    };
+
+                    auto emitFarmQuad = [&](
+                        const glm::vec3& p0, const glm::vec3& p1, const glm::vec3& p2, const glm::vec3& p3,
+                        const glm::vec2& uv0, const glm::vec2& uv1, const glm::vec2& uv2, const glm::vec2& uv3,
+                        const glm::vec3& nrm,
+                        const glm::vec3& c0, const glm::vec3& c1, const glm::vec3& c2, const glm::vec3& c3,
+                        f32 ao0, f32 ao1, f32 ao2, f32 ao3) {
+                        const u32 bv = static_cast<u32>(mesh.vertices.size());
+                        mesh.vertices.push_back(ChunkVertex{p0, nrm, uv0, c0, 1.0f, ao0});
+                        mesh.vertices.push_back(ChunkVertex{p1, nrm, uv1, c1, 1.0f, ao1});
+                        mesh.vertices.push_back(ChunkVertex{p2, nrm, uv2, c2, 1.0f, ao2});
+                        mesh.vertices.push_back(ChunkVertex{p3, nrm, uv3, c3, 1.0f, ao3});
+                        if (ao0 + ao2 > ao1 + ao3) {
+                            mesh.indices.push_back(bv + 0U);
+                            mesh.indices.push_back(bv + 1U);
+                            mesh.indices.push_back(bv + 2U);
+                            mesh.indices.push_back(bv + 0U);
+                            mesh.indices.push_back(bv + 2U);
+                            mesh.indices.push_back(bv + 3U);
+                        } else {
+                            mesh.indices.push_back(bv + 1U);
+                            mesh.indices.push_back(bv + 2U);
+                            mesh.indices.push_back(bv + 3U);
+                            mesh.indices.push_back(bv + 1U);
+                            mesh.indices.push_back(bv + 3U);
+                            mesh.indices.push_back(bv + 0U);
+                        }
+                    };
+
+                    // 1) Solid Lower Earth Base [0..1, 0..kTroughY, 0..1] (-Y, +Z, -Z, +X, -X)
+                    const glm::vec3 dirtSideTint{
+                        std::clamp(0.95f * jitter, 0.78f, 1.08f),
+                        std::clamp(0.93f * jitter, 0.76f, 1.06f),
+                        std::clamp(0.90f * jitter, 0.74f, 1.04f),
+                    };
+                    const auto sideOccluded = [&](BlockId nb) noexcept -> bool {
+                        if (!isOpaqueSolid(nb)) return false;
+                        if (isOpaqueFull(nb) || isTilledFarmland(nb)) return true;
+                        const BlockLocalBounds b = blockLocalBounds(nb);
+                        return b.minY <= 1e-3f && b.maxY >= kTroughY - 1e-3f &&
+                               b.minX <= 1e-3f && b.maxX >= 1.0f - 1e-3f &&
+                               b.minZ <= 1e-3f && b.maxZ >= 1.0f - 1e-3f;
+                    };
+                    if (!isOpaqueFull(nbD) && !isTilledFarmland(nbD) &&
+                        !(isTopSlab(nbD) && isOpaqueSolid(nbD)) && !(isTopStair(nbD) && isOpaqueSolid(nbD))) {
+                        emitFarmQuad(
+                            basePos + glm::vec3{0.0f, 0.0f, 0.0f},
+                            basePos + glm::vec3{1.0f, 0.0f, 0.0f},
+                            basePos + glm::vec3{1.0f, 0.0f, 1.0f},
+                            basePos + glm::vec3{0.0f, 0.0f, 1.0f},
+                            toDirtUv(0.0f, 1.0f), toDirtUv(1.0f, 1.0f), toDirtUv(1.0f, 0.0f), toDirtUv(0.0f, 0.0f),
+                            {0.0f, -1.0f, 0.0f},
+                            dirtSideTint, dirtSideTint, dirtSideTint, dirtSideTint,
+                            0.82f, 0.82f, 0.82f, 0.82f);
+                    }
+                    if (!sideOccluded(nbS)) {
+                        emitFarmQuad(
+                            basePos + glm::vec3{0.0f, 0.0f, 1.0f},
+                            basePos + glm::vec3{1.0f, 0.0f, 1.0f},
+                            basePos + glm::vec3{1.0f, kTroughY, 1.0f},
+                            basePos + glm::vec3{0.0f, kTroughY, 1.0f},
+                            toDirtUv(0.0f, kTroughY), toDirtUv(1.0f, kTroughY), toDirtUv(1.0f, 0.0f), toDirtUv(0.0f, 0.0f),
+                            {0.0f, 0.0f, 1.0f},
+                            dirtSideTint, dirtSideTint, dirtSideTint, dirtSideTint,
+                            0.86f, 0.86f, 0.96f, 0.96f);
+                    }
+                    if (!sideOccluded(nbN)) {
+                        emitFarmQuad(
+                            basePos + glm::vec3{1.0f, 0.0f, 0.0f},
+                            basePos + glm::vec3{0.0f, 0.0f, 0.0f},
+                            basePos + glm::vec3{0.0f, kTroughY, 0.0f},
+                            basePos + glm::vec3{1.0f, kTroughY, 0.0f},
+                            toDirtUv(0.0f, kTroughY), toDirtUv(1.0f, kTroughY), toDirtUv(1.0f, 0.0f), toDirtUv(0.0f, 0.0f),
+                            {0.0f, 0.0f, -1.0f},
+                            dirtSideTint, dirtSideTint, dirtSideTint, dirtSideTint,
+                            0.86f, 0.86f, 0.96f, 0.96f);
+                    }
+                    if (!sideOccluded(nbE)) {
+                        emitFarmQuad(
+                            basePos + glm::vec3{1.0f, 0.0f, 1.0f},
+                            basePos + glm::vec3{1.0f, 0.0f, 0.0f},
+                            basePos + glm::vec3{1.0f, kTroughY, 0.0f},
+                            basePos + glm::vec3{1.0f, kTroughY, 1.0f},
+                            toDirtUv(0.0f, kTroughY), toDirtUv(1.0f, kTroughY), toDirtUv(1.0f, 0.0f), toDirtUv(0.0f, 0.0f),
+                            {1.0f, 0.0f, 0.0f},
+                            dirtSideTint, dirtSideTint, dirtSideTint, dirtSideTint,
+                            0.86f, 0.86f, 0.96f, 0.96f);
+                    }
+                    if (!sideOccluded(nbW)) {
+                        emitFarmQuad(
+                            basePos + glm::vec3{0.0f, 0.0f, 0.0f},
+                            basePos + glm::vec3{0.0f, 0.0f, 1.0f},
+                            basePos + glm::vec3{0.0f, kTroughY, 1.0f},
+                            basePos + glm::vec3{0.0f, kTroughY, 0.0f},
+                            toDirtUv(0.0f, kTroughY), toDirtUv(1.0f, kTroughY), toDirtUv(1.0f, 0.0f), toDirtUv(0.0f, 0.0f),
+                            {-1.0f, 0.0f, 0.0f},
+                            dirtSideTint, dirtSideTint, dirtSideTint, dirtSideTint,
+                            0.86f, 0.86f, 0.96f, 0.96f);
+                    }
+
+                    // 2) Sculpted 4-Ridge Plowed Top Surface (aligned 1:1 with Tile 34's 4px furrow rows!)
+                    if (isOpaqueFull(nbU)) {
+                        // Covered by a full solid block above: simple flat cap at trough floor
+                        emitFarmQuad(
+                            basePos + glm::vec3{0.0f, kTroughY, 1.0f},
+                            basePos + glm::vec3{1.0f, kTroughY, 1.0f},
+                            basePos + glm::vec3{1.0f, kTroughY, 0.0f},
+                            basePos + glm::vec3{0.0f, kTroughY, 0.0f},
+                            toTopUv(0.0f, 1.0f), toTopUv(1.0f, 1.0f), toTopUv(1.0f, 0.0f), toTopUv(0.0f, 0.0f),
+                            {0.0f, 1.0f, 0.0f},
+                            dirtSideTint, dirtSideTint, dirtSideTint, dirtSideTint,
+                            0.60f, 0.60f, 0.60f, 0.60f);
                         continue;
                     }
 
-                    const FaceUvInfo uvInfo = faceAppearance(id, f);
-                    const glm::vec3 nrm{
-                        static_cast<f32>(fd.normal.x),
-                        static_cast<f32>(fd.normal.y),
-                        static_cast<f32>(fd.normal.z),
+                    // Border contact AO against taller adjacent blocks (Grass/Sand/Dirt/Stone rim!)
+                    const auto isTallerWall = [](BlockId nb) noexcept -> bool {
+                        return isSolidBlock(nb) && !isLeafBlock(nb) && blockLocalBounds(nb).maxY > 0.96f;
                     };
-                    // Pick 1 of 9 seamless 16x16 variants (3x3 sheet) deterministically without rotation
-                    const u32 variant = hashBlock3D(wx, wy, wz, f + 1) % 9U;
-                    const i32 vx = static_cast<i32>(variant % 3U);
-                    const i32 vy = static_cast<i32>(variant / 3U);
-                    const f32 uBase = static_cast<f32>(uvInfo.tileIndex * kVariantGrid + vx) * kVariantU;
-                    const f32 vBase = static_cast<f32>(vy) * kVariantV;
+                    const bool wallW = isTallerWall(nbW) || isSolidBlock(sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x - 1, y + 1, z, skipPtr));
+                    const bool wallE = isTallerWall(nbE) || isSolidBlock(sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x + 1, y + 1, z, skipPtr));
+                    const bool wallN = isTallerWall(nbN) || isSolidBlock(sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x, y + 1, z - 1, skipPtr));
+                    const bool wallS = isTallerWall(nbS) || isSolidBlock(sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x, y + 1, z + 1, skipPtr));
 
-                    // Internal slab faces (bottom-slab +Y or top-slab -Y) sample AO from same-level neighbors
-                    const bool internalSlabFace = (botSlab && f == 0) || (topSlab && f == 1);
-                    const glm::ivec3 aoBase = internalSlabFace ? glm::ivec3{x, y, z} : glm::ivec3{nx, ny, nz};
+                    auto borderAo = [&](f32 lx, f32 lz) noexcept -> f32 {
+                        f32 ao = 1.0f;
+                        if (wallW && lx < 0.25f) ao *= (0.76f + 0.24f * (lx / 0.25f));
+                        if (wallE && lx > 0.75f) ao *= (0.76f + 0.24f * ((1.0f - lx) / 0.25f));
+                        if (wallN && lz < 0.20f) ao *= (0.74f + 0.26f * (lz / 0.20f));
+                        if (wallS && lz > 0.80f) ao *= (0.74f + 0.26f * ((1.0f - lz) / 0.20f));
+                        return ao;
+                    };
 
-                    const u32 baseVert = static_cast<u32>(mesh.vertices.size());
-                    std::array<f32, 4> aoVals{};
-                    for (std::size_t c = 0; c < 4U; ++c) {
-                        const glm::ivec2 s = fd.aoSigns[c];
-                        const glm::ivec3 p1 = aoBase + fd.tangentU * s.x;
-                        const glm::ivec3 p2 = aoBase + fd.tangentV * s.y;
-                        const glm::ivec3 pc = aoBase + fd.tangentU * s.x + fd.tangentV * s.y;
-                        const auto occludesAo = [&](const glm::ivec3& p) noexcept -> bool {
-                            const BlockId b = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, p.x, p.y, p.z);
-                            if (botSlab && f == 0) return isFullBlock(b) || isTopSlab(b);
-                            if (topSlab && f == 1) return isFullBlock(b) || isBottomSlab(b);
-                            return isSolidBlock(b);
-                        };
-                        aoVals[c] = vertexAo(occludesAo(p1), occludesAo(p2), occludesAo(pc));
+                    // Moisture & sun-warmth gradient: dark damp furrow troughs vs warm crumbly ridge tops
+                    const glm::vec3 colTrough = glm::vec3{0.80f, 0.76f, 0.73f} * jitter;
+                    const glm::vec3 colCrest  = glm::vec3{1.08f, 1.05f, 1.01f} * jitter;
 
-                        glm::vec3 cornerPos = fd.corners[c];
-                        glm::vec2 luv = fd.localUvs[c];
-                        if (slab) {
-                            cornerPos.y = minH + cornerPos.y * (topH - minH);
-                            if (f >= 2) {
-                                // Keep top half of side texture (v in [0.0 .. 0.5]) so grass overhang stays crisp & unstretched!
-                                luv.y *= 0.5f;
-                            }
+                    // World-grid-locked crest height so ridges undulate organically yet weld 100% seamlessly across blocks!
+                    auto crestAt = [&](i32 gx2, i32 r) noexcept -> f32 {
+                        const u32 h = hashBlock3D(gx2, wy, wz * 4 + r, 71);
+                        const f32 d = (static_cast<f32>(h & 0xFFU) / 255.0f - 0.5f) * 0.022f;
+                        return kCrestBaseY + d;
+                    };
+
+                    constexpr std::array<f32, 3> kXs{{0.0f, 0.5f, 1.0f}};
+                    const bool capE = !isOpaqueFull(nbE) && !isTilledFarmland(nbE);
+                    const bool capW = !isOpaqueFull(nbW) && !isTilledFarmland(nbW);
+
+                    for (i32 r = 0; r < 4; ++r) {
+                        const f32 z0 = static_cast<f32>(r) * 0.25f;
+                        const f32 z1 = z0 + 0.0625f; // Trough end / rising slope start
+                        const f32 z2 = z0 + 0.1250f; // Ridge crest start
+                        const f32 z3 = z0 + 0.1875f; // Ridge crest end
+                        const f32 z4 = z0 + 0.2500f; // Descending slope end
+
+                        const std::array<f32, 3> ys{{
+                            crestAt(wx * 2 + 0, r),
+                            crestAt(wx * 2 + 1, r),
+                            crestAt(wx * 2 + 2, r),
+                        }};
+
+                        // Emit 2 organic segments along X (x=0..0.5 and x=0.5..1.0)
+                        for (std::size_t sx = 0; sx < 2U; ++sx) {
+                            const f32 x0 = kXs[sx];
+                            const f32 x1 = kXs[sx + 1U];
+                            const f32 yc0 = ys[sx];
+                            const f32 yc1 = ys[sx + 1U];
+
+                            auto emitStrip = [&](
+                                f32 za, f32 zb,
+                                f32 ya0, f32 ya1, f32 yb0, f32 yb1,
+                                const glm::vec3& ca, const glm::vec3& cb,
+                                f32 baseAoA, f32 baseAoB) {
+                                const glm::vec3 p0 = basePos + glm::vec3{x0, yb0, zb};
+                                const glm::vec3 p1 = basePos + glm::vec3{x1, yb1, zb};
+                                const glm::vec3 p2 = basePos + glm::vec3{x1, ya1, za};
+                                const glm::vec3 p3 = basePos + glm::vec3{x0, ya0, za};
+                                const glm::vec3 n1 = glm::cross(p1 - p0, p2 - p0);
+                                const glm::vec3 n2 = glm::cross(p2 - p0, p3 - p0);
+                                const glm::vec3 nSum = n1 + n2;
+                                const glm::vec3 nrm = (glm::dot(nSum, nSum) > 1e-8f)
+                                    ? glm::normalize(nSum)
+                                    : glm::vec3{0.0f, 1.0f, 0.0f};
+                                emitFarmQuad(
+                                    p0, p1, p2, p3,
+                                    toTopUv(x0, zb), toTopUv(x1, zb), toTopUv(x1, za), toTopUv(x0, za),
+                                    nrm,
+                                    cb, cb, ca, ca,
+                                    baseAoB * borderAo(x0, zb),
+                                    baseAoB * borderAo(x1, zb),
+                                    baseAoA * borderAo(x1, za),
+                                    baseAoA * borderAo(x0, za));
+                            };
+
+                            // Strip 0: Deep damp furrow trough (ry == 0)
+                            emitStrip(z0, z1, kTroughY, kTroughY, kTroughY, kTroughY, colTrough, colTrough, 0.62f, 0.65f);
+                            // Strip 1: Rising furrow slope (ry == 1, catches angled light!)
+                            emitStrip(z1, z2, kTroughY, kTroughY, yc0, yc1, colTrough, colCrest, 0.66f, 0.99f);
+                            // Strip 2: Sunlit crumbly ridge crest (ry == 2)
+                            emitStrip(z2, z3, yc0, yc1, yc0, yc1, colCrest, colCrest, 1.00f, 1.00f);
+                            // Strip 3: Descending furrow slope (ry == 3, opposite shadow flank!)
+                            emitStrip(z3, z4, yc0, yc1, kTroughY, kTroughY, colCrest, colTrough, 0.99f, 0.66f);
                         }
 
-                        mesh.vertices.push_back(ChunkVertex{
-                            basePos + cornerPos,
-                            nrm,
-                            glm::vec2{uBase + luv.x * kVariantU, vBase + luv.y * kVariantV},
-                            biomeCol,
-                            uvInfo.tintMode,
-                            aoVals[c],
-                        });
+                        // Watertight trapezoidal ridge end-caps when +X or -X edge is exposed
+                        if (capE) {
+                            const f32 yEnd = ys[2];
+                            emitFarmQuad(
+                                basePos + glm::vec3{1.0f, kTroughY, z4},
+                                basePos + glm::vec3{1.0f, kTroughY, z1},
+                                basePos + glm::vec3{1.0f, yEnd,     z2},
+                                basePos + glm::vec3{1.0f, yEnd,     z3},
+                                toDirtUv(1.0f - z4, 0.14f), toDirtUv(1.0f - z1, 0.14f),
+                                toDirtUv(1.0f - z2, 0.02f), toDirtUv(1.0f - z3, 0.02f),
+                                {1.0f, 0.0f, 0.0f},
+                                colTrough, colTrough, colCrest, colCrest,
+                                0.84f, 0.84f, 0.98f, 0.98f);
+                        }
+                        if (capW) {
+                            const f32 yEnd = ys[0];
+                            emitFarmQuad(
+                                basePos + glm::vec3{0.0f, kTroughY, z1},
+                                basePos + glm::vec3{0.0f, kTroughY, z4},
+                                basePos + glm::vec3{0.0f, yEnd,     z3},
+                                basePos + glm::vec3{0.0f, yEnd,     z2},
+                                toDirtUv(z1, 0.14f), toDirtUv(z4, 0.14f),
+                                toDirtUv(z3, 0.02f), toDirtUv(z2, 0.02f),
+                                {-1.0f, 0.0f, 0.0f},
+                                colTrough, colTrough, colCrest, colCrest,
+                                0.84f, 0.84f, 0.98f, 0.98f);
+                        }
                     }
 
-                    if (aoVals[0] + aoVals[2] > aoVals[1] + aoVals[3]) {
-                        mesh.indices.push_back(baseVert + 0U);
-                        mesh.indices.push_back(baseVert + 1U);
-                        mesh.indices.push_back(baseVert + 2U);
-                        mesh.indices.push_back(baseVert + 0U);
-                        mesh.indices.push_back(baseVert + 2U);
-                        mesh.indices.push_back(baseVert + 3U);
+                    // 3) Tiny 3D Sculpted Soil Clods resting on ridge crests for tactile close-up relief!
+                    const i32 clodCount = 2 + static_cast<i32>(blockHash & 1U);
+                    for (i32 ci = 0; ci < clodCount; ++ci) {
+                        const u32 ch = hashBlock3D(wx, wy, wz, 130 + ci);
+                        const i32 cr = static_cast<i32>(ch % 4U);
+                        const f32 cx = 0.14f + static_cast<f32>((ch >> 3U) & 0x3FU) / 63.0f * 0.72f;
+                        const f32 cz = static_cast<f32>(cr) * 0.25f + 0.156f +
+                                       (static_cast<f32>((ch >> 9U) & 0x1FU) / 31.0f - 0.5f) * 0.045f;
+                        const f32 hw = 0.028f + static_cast<f32>((ch >> 14U) & 0x0FU) / 15.0f * 0.020f;
+                        const f32 hd = 0.024f + static_cast<f32>((ch >> 18U) & 0x0FU) / 15.0f * 0.016f;
+                        const f32 chH = 0.022f + static_cast<f32>((ch >> 22U) & 0x0FU) / 15.0f * 0.016f;
+                        const f32 yBase = kCrestBaseY - 0.022f;
+                        const f32 yTop = kCrestBaseY + chH;
+                        const f32 tw = hw * 0.72f;
+                        const f32 td = hd * 0.72f;
+                        const f32 clodTone = 0.92f + static_cast<f32>((ch >> 26U) & 0x0FU) / 15.0f * 0.22f;
+                        const glm::vec3 ccTop = colCrest * clodTone;
+                        const glm::vec3 ccSide = dirtSideTint * (clodTone * 0.92f);
+                        const f32 u0 = std::clamp(cx - hw, 0.0f, 1.0f);
+                        const f32 u1 = std::clamp(cx + hw, 0.0f, 1.0f);
+                        const f32 v0 = std::clamp(cz - hd, 0.0f, 1.0f);
+                        const f32 v1 = std::clamp(cz + hd, 0.0f, 1.0f);
+
+                        // Clod Top (+Y)
+                        emitFarmQuad(
+                            basePos + glm::vec3{cx - tw, yTop, cz + td},
+                            basePos + glm::vec3{cx + tw, yTop, cz + td},
+                            basePos + glm::vec3{cx + tw, yTop, cz - td},
+                            basePos + glm::vec3{cx - tw, yTop, cz - td},
+                            toDirtUv(u0, v1), toDirtUv(u1, v1), toDirtUv(u1, v0), toDirtUv(u0, v0),
+                            {0.0f, 1.0f, 0.0f}, ccTop, ccTop, ccTop, ccTop, 1.0f, 1.0f, 1.0f, 1.0f);
+                        // Clod +Z sloped side
+                        emitFarmQuad(
+                            basePos + glm::vec3{cx - hw, yBase, cz + hd},
+                            basePos + glm::vec3{cx + hw, yBase, cz + hd},
+                            basePos + glm::vec3{cx + tw, yTop,  cz + td},
+                            basePos + glm::vec3{cx - tw, yTop,  cz + td},
+                            toDirtUv(u0, v1), toDirtUv(u1, v1), toDirtUv(u1, v0), toDirtUv(u0, v0),
+                            glm::normalize(glm::vec3{0.0f, 0.35f, 0.94f}),
+                            ccSide, ccSide, ccTop, ccTop, 0.80f, 0.80f, 0.96f, 0.96f);
+                        // Clod -Z sloped side
+                        emitFarmQuad(
+                            basePos + glm::vec3{cx + hw, yBase, cz - hd},
+                            basePos + glm::vec3{cx - hw, yBase, cz - hd},
+                            basePos + glm::vec3{cx - tw, yTop,  cz - td},
+                            basePos + glm::vec3{cx + tw, yTop,  cz - td},
+                            toDirtUv(u0, v1), toDirtUv(u1, v1), toDirtUv(u1, v0), toDirtUv(u0, v0),
+                            glm::normalize(glm::vec3{0.0f, 0.35f, -0.94f}),
+                            ccSide, ccSide, ccTop, ccTop, 0.80f, 0.80f, 0.96f, 0.96f);
+                        // Clod +X sloped side
+                        emitFarmQuad(
+                            basePos + glm::vec3{cx + hw, yBase, cz + hd},
+                            basePos + glm::vec3{cx + hw, yBase, cz - hd},
+                            basePos + glm::vec3{cx + tw, yTop,  cz - td},
+                            basePos + glm::vec3{cx + tw, yTop,  cz + td},
+                            toDirtUv(u0, v1), toDirtUv(u1, v1), toDirtUv(u1, v0), toDirtUv(u0, v0),
+                            glm::normalize(glm::vec3{0.94f, 0.35f, 0.0f}),
+                            ccSide, ccSide, ccTop, ccTop, 0.80f, 0.80f, 0.96f, 0.96f);
+                        // Clod -X sloped side
+                        emitFarmQuad(
+                            basePos + glm::vec3{cx - hw, yBase, cz - hd},
+                            basePos + glm::vec3{cx - hw, yBase, cz + hd},
+                            basePos + glm::vec3{cx - tw, yTop,  cz + td},
+                            basePos + glm::vec3{cx - tw, yTop,  cz - td},
+                            toDirtUv(u0, v1), toDirtUv(u1, v1), toDirtUv(u1, v0), toDirtUv(u0, v0),
+                            glm::normalize(glm::vec3{-0.94f, 0.35f, 0.0f}),
+                            ccSide, ccSide, ccTop, ccTop, 0.80f, 0.80f, 0.96f, 0.96f);
+                    }
+                    continue;
+                }
+
+                // ---------------------------------------------------------------
+                // Modular Medieval Rope-Lashed Timber Scaffolding (17-Part Blockbench Model!)
+                // Dynamically merges posts, opens bays, strips internal X-braces, builds 2m stories,
+                // and sprouts outer wooden safety guardrails on elevated/connected walkways!
+                // ---------------------------------------------------------------
+                if (isScaffold(id)) {
+                    const BlockId nbN  = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x,     y,     z - 1, skipPtr);
+                    const BlockId nbS  = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x,     y,     z + 1, skipPtr);
+                    const BlockId nbW  = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x - 1, y,     z,     skipPtr);
+                    const BlockId nbE  = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x + 1, y,     z,     skipPtr);
+                    const BlockId nbU  = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x,     y + 1, z,     skipPtr);
+                    const BlockId nbD  = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x,     y - 1, z,     skipPtr);
+                    const BlockId nbNW = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x - 1, y,     z - 1, skipPtr);
+
+                    const bool hasN  = isScaffold(nbN);
+                    const bool hasS  = isScaffold(nbS);
+                    const bool hasW  = isScaffold(nbW);
+                    const bool hasE  = isScaffold(nbE);
+                    const bool hasU  = isScaffold(nbU);
+                    const bool hasD  = isScaffold(nbD);
+                    const bool hasNW = isScaffold(nbNW);
+                    const bool anyHoriz = hasN || hasS || hasW || hasE;
+                    const bool supportedBelow = hasD || isSolidBlock(nbD);
+                    const bool isCantilever = !supportedBelow && anyHoriz;
+                    const bool extendAlongX = (hasW || hasE) && !hasN && !hasS;
+
+                    // Slatted DIY stick deck renders on every top floor (!hasU) AND every 2m story on tall towers!
+                    const bool showDeck = !hasU || ((wy & 1) == 0);
+                    // Safety single-stick handrail sprouts on open-air drop-off edges of walkways & elevated towers!
+                    const bool allowGuard = !hasU && (anyHoriz || hasD || !isSolidBlock(nbD));
+
+                    const u32 varIdx = hashBlock3D(wx, wy, wz, 5) % 9U;
+                    const i32 vx = static_cast<i32>(varIdx % 3U);
+                    const i32 vy = static_cast<i32>(varIdx / 3U);
+
+                    auto emitBbCube = [&](
+                        const glm::vec3& bbFrom,
+                        const glm::vec3& bbTo,
+                        const glm::vec3& bbOrigin,
+                        const glm::vec3& rotDeg,
+                        i32 tileIdx,
+                        const glm::vec3& tint,
+                        f32 baseAo) {
+                        const f32 uBase = static_cast<f32>(tileIdx * kVariantGrid + vx) * kVariantU;
+                        const f32 vBase = static_cast<f32>(vy) * kVariantV;
+                        const auto toUv = [&](f32 lu, f32 lv) noexcept -> glm::vec2 {
+                            return {
+                                std::clamp(uBase + std::clamp(lu, 0.0f, 1.0f) * kVariantU, 0.0f, 1.0f),
+                                std::clamp(vBase + std::clamp(lv, 0.0f, 1.0f) * kVariantV, 0.0f, 1.0f),
+                            };
+                        };
+
+                        constexpr f32 kDeg2Rad = 0.0174532925f;
+                        const f32 rx = rotDeg.x * kDeg2Rad;
+                        const f32 ry = rotDeg.y * kDeg2Rad;
+                        const f32 rz = rotDeg.z * kDeg2Rad;
+                        const f32 cx = std::cos(rx), sx = std::sin(rx);
+                        const f32 cy = std::cos(ry), sy = std::sin(ry);
+                        const f32 cz = std::cos(rz), sz = std::sin(rz);
+
+                        auto rotVec = [&](glm::vec3 v) noexcept -> glm::vec3 {
+                            // Euler X -> Y -> Z (matches Blockbench cube rotation!)
+                            if (std::abs(rotDeg.x) > 1e-4f) {
+                                const f32 ny = v.y * cx - v.z * sx;
+                                const f32 nz = v.y * sx + v.z * cx;
+                                v.y = ny; v.z = nz;
+                            }
+                            if (std::abs(rotDeg.y) > 1e-4f) {
+                                const f32 nx = v.x * cy + v.z * sy;
+                                const f32 nz = -v.x * sy + v.z * cy;
+                                v.x = nx; v.z = nz;
+                            }
+                            if (std::abs(rotDeg.z) > 1e-4f) {
+                                const f32 nx = v.x * cz - v.y * sz;
+                                const f32 ny = v.x * sz + v.y * cz;
+                                v.x = nx; v.y = ny;
+                            }
+                            return v;
+                        };
+
+                        auto xformPt = [&](f32 px, f32 py, f32 pz) noexcept -> glm::vec3 {
+                            const glm::vec3 p = rotVec(glm::vec3{px, py, pz} - bbOrigin) + bbOrigin;
+                            return basePos + glm::vec3{(p.x + 8.0f) * (1.0f / 16.0f), p.y * (1.0f / 16.0f), (p.z + 8.0f) * (1.0f / 16.0f)};
+                        };
+
+                        const glm::vec3 szPx = bbTo - bbFrom;
+                        const f32 uX = std::clamp(szPx.x / 16.0f, 0.08f, 1.0f);
+                        const f32 uY = std::clamp(szPx.y / 16.0f, 0.08f, 1.0f);
+                        const f32 uZ = std::clamp(szPx.z / 16.0f, 0.08f, 1.0f);
+
+                        for (i32 f = 0; f < 6; ++f) {
+                            const FaceDesc& fd = kFaces[static_cast<std::size_t>(f)];
+                            const glm::vec3 nrm = glm::normalize(rotVec(glm::vec3{
+                                static_cast<f32>(fd.normal.x),
+                                static_cast<f32>(fd.normal.y),
+                                static_cast<f32>(fd.normal.z),
+                            }));
+                            const f32 faceAo = (f == 1) ? (baseAo * 0.80f) : ((f == 0) ? baseAo : (baseAo * 0.92f));
+                            const f32 spanU = (f == 0 || f == 1 || f == 2 || f == 3) ? uX : uZ;
+                            const f32 spanV = (f == 0 || f == 1) ? uZ : uY;
+
+                            const u32 bv = static_cast<u32>(mesh.vertices.size());
+                            for (std::size_t c = 0; c < 4U; ++c) {
+                                const f32 px = bbFrom.x + fd.corners[c].x * szPx.x;
+                                const f32 py = bbFrom.y + fd.corners[c].y * szPx.y;
+                                const f32 pz = bbFrom.z + fd.corners[c].z * szPx.z;
+                                const glm::vec2 lu = fd.localUvs[c];
+                                mesh.vertices.push_back(ChunkVertex{
+                                    xformPt(px, py, pz),
+                                    nrm,
+                                    toUv(lu.x * spanU, lu.y * spanV),
+                                    tint,
+                                    1.0f,
+                                    faceAo,
+                                });
+                            }
+                            mesh.indices.push_back(bv + 0U);
+                            mesh.indices.push_back(bv + 1U);
+                            mesh.indices.push_back(bv + 2U);
+                            mesh.indices.push_back(bv + 0U);
+                            mesh.indices.push_back(bv + 2U);
+                            mesh.indices.push_back(bv + 3U);
+                        }
+                    };
+
+                    const glm::vec3 colPost  = glm::vec3{0.90f, 0.87f, 0.84f} * jitter; // Weathered dark oak poles
+                    const glm::vec3 colRail  = glm::vec3{1.06f, 1.02f, 0.97f} * jitter; // Mid weathered rails & braces
+                    const glm::vec3 colPlank = glm::vec3{1.04f, 1.01f, 0.95f} * jitter; // Warm slatted walkway planks
+                    const glm::vec3 colRope  = glm::vec3{1.04f, 0.98f, 0.84f} * jitter; // Braided straw-hemp rope lashings
+
+                    // 1) 4 Slender DIY Corner Sticks + Hemp Twine Knots
+                    //    - Stacked vertically (hasU): continuous 0..16px tall vertical poles!
+                    //    - Cantilevered overhang (!supportedBelow && anyHoriz): trim dangling legs cleanly to short deck pegs!
+                    const f32 postBotY = isCantilever ? 11.8f : 0.0f;
+                    const f32 postTopY = hasU ? 16.0f : 16.8f;
+                    auto emitCornerPost = [&](f32 cx, f32 cz) {
+                        emitBbCube({cx - 0.62f, postBotY, cz - 0.62f}, {cx + 0.62f, postTopY, cz + 0.62f}, {cx, 0.0f, cz}, {0, 0, 0}, 22, colPost, 0.95f);
+                        emitBbCube({cx - 0.88f, 12.6f, cz - 0.88f}, {cx + 0.88f, 13.9f, cz + 0.88f}, {cx, 13.25f, cz}, {0, 0, 0}, 16, colRope, 0.94f);
+                    };
+                    if (!(hasW && hasN && hasNW)) emitCornerPost(-7.0f, -7.0f); // post_nw
+                    if (!hasE)                    emitCornerPost( 7.0f, -7.0f); // post_ne
+                    if (!hasS)                    emitCornerPost(-7.0f,  7.0f); // post_sw
+                    if (!hasE && !hasS)           emitCornerPost( 7.0f,  7.0f); // post_se
+
+                    // 2) Rustic DIY Tied-Stick Deck (auto-orients & extends seamlessly -8..+8 along BOTH X and Z!)
+                    if (showDeck) {
+                        constexpr std::array<std::pair<f32, f32>, 4> kSticks{{
+                            {-6.4f, -4.6f}, {-2.9f, -1.1f}, {1.1f, 2.9f}, {4.6f, 6.4f}
+                        }};
+                        if (extendAlongX) {
+                            // East-West walkway: 4 long top sticks run continuously along X (-8..+8) on 2 Z cross-sticks!
+                            emitBbCube({-4.3f, 12.9f, -7.4f}, {-3.3f, 13.9f, 7.4f}, {-3.8f, 13.4f, 0.0f}, {0, 0, 0}, 22, colPost, 0.90f);
+                            emitBbCube({ 3.3f, 12.9f, -7.4f}, { 4.3f, 13.9f, 7.4f}, { 3.8f, 13.4f, 0.0f}, {0, 0, 0}, 22, colPost, 0.90f);
+                            for (std::size_t pi = 0; pi < kSticks.size(); ++pi) {
+                                const f32 pTop = (pi % 2U == 1U) ? 14.85f : 14.80f;
+                                emitBbCube({-8.0f, 13.8f, kSticks[pi].first}, {8.0f, pTop, kSticks[pi].second}, {0, 14.3f, 0}, {0, 0, 0}, 35, colPlank, 1.0f);
+                            }
+                            emitBbCube({-4.45f, 13.5f, -6.55f}, {-3.15f, 14.9f, -4.45f}, {-3.8f, 14.2f, -5.5f}, {0, 0, 0}, 16, colRope, 0.94f);
+                            emitBbCube({ 3.15f, 13.5f,  4.45f}, { 4.45f, 14.9f,  6.55f}, { 3.8f, 14.2f,  5.5f}, {0, 0, 0}, 16, colRope, 0.94f);
+                        } else {
+                            // North-South walkway / 2x2+ platform / solo: 4 top sticks run continuously along Z (-8..+8),
+                            // and X cross-sticks extend all the way to -8/+8 on connected W/E edges!
+                            const f32 cx0 = hasW ? -8.0f : -7.4f;
+                            const f32 cx1 = hasE ?  8.0f :  7.4f;
+                            emitBbCube({cx0, 12.9f, -4.3f}, {cx1, 13.9f, -3.3f}, {0, 13.4f, -3.8f}, {0, 0, 0}, 22, colPost, 0.90f);
+                            emitBbCube({cx0, 12.9f,  3.3f}, {cx1, 13.9f,  4.3f}, {0, 13.4f,  3.8f}, {0, 0, 0}, 22, colPost, 0.90f);
+                            for (std::size_t pi = 0; pi < kSticks.size(); ++pi) {
+                                const f32 pTop = (pi % 2U == 1U) ? 14.85f : 14.80f;
+                                emitBbCube({kSticks[pi].first, 13.8f, -8.0f}, {kSticks[pi].second, pTop, 8.0f}, {0, 14.3f, 0}, {0, 0, 0}, 35, colPlank, 1.0f);
+                            }
+                            emitBbCube({-6.55f, 13.5f, -4.45f}, {-4.45f, 14.9f, -3.15f}, {-5.5f, 14.2f, -3.8f}, {0, 0, 0}, 16, colRope, 0.94f);
+                            emitBbCube({ 4.45f, 13.5f,  3.15f}, { 6.55f, 14.9f,  4.45f}, { 5.5f, 14.2f,  3.8f}, {0, 0, 0}, 16, colRope, 0.94f);
+                        }
+                    }
+
+                    // 3) Continuous Horizontal Perimeter Tie-Sticks on EVERY vertical story (extends -8..+8 seamlessly!)
+                    {
+                        const f32 rx0 = hasW ? -8.0f : -6.6f;
+                        const f32 rx1 = hasE ?  8.0f :  6.6f;
+                        const f32 rz0 = hasN ? -8.0f : -6.6f;
+                        const f32 rz1 = hasS ?  8.0f :  6.6f;
+                        if (!hasN) emitBbCube({rx0, 12.8f, -7.5f}, {rx1, 13.85f, -6.5f}, {0, 13.3f, -7.0f}, {0, 0, 0}, 36, colRail, 0.92f);
+                        if (!hasS) emitBbCube({rx0, 12.8f,  6.5f}, {rx1, 13.85f,  7.5f}, {0, 13.3f,  7.0f}, {0, 0, 0}, 36, colRail, 0.92f);
+                        if (!hasW) emitBbCube({-7.5f, 12.8f, rz0}, {-6.5f, 13.85f, rz1}, {-7.0f, 13.3f, 0}, {0, 0, 0}, 36, colRail, 0.92f);
+                        if (!hasE) emitBbCube({ 6.5f, 12.8f, rz0}, { 7.5f, 13.85f, rz1}, { 7.0f, 13.3f, 0}, {0, 0, 0}, 36, colRail, 0.92f);
+                    }
+
+                    // 4) Diagonal Brace Sticks:
+                    //    - Supported bays & stacked towers: alternating / and \ single brace sticks on exposed outer sides!
+                    //    - Cantilevered overhang bridges: angled DIY knee-brace sticks bracing back into the supporting scaffold!
+                    if (isCantilever) {
+                        if (hasW) {
+                            emitBbCube({-8.2f, 8.6f, -7.42f}, {1.6f, 9.5f, -6.58f}, {-3.3f, 9.05f, -7.0f}, {0, 0,  36.0f}, 36, colRail, 0.90f);
+                            emitBbCube({-8.2f, 8.6f,  6.58f}, {1.6f, 9.5f,  7.42f}, {-3.3f, 9.05f,  7.0f}, {0, 0,  36.0f}, 36, colRail, 0.90f);
+                        }
+                        if (hasE) {
+                            emitBbCube({-1.6f, 8.6f, -7.42f}, {8.2f, 9.5f, -6.58f}, { 3.3f, 9.05f, -7.0f}, {0, 0, -36.0f}, 36, colRail, 0.90f);
+                            emitBbCube({-1.6f, 8.6f,  6.58f}, {8.2f, 9.5f,  7.42f}, { 3.3f, 9.05f,  7.0f}, {0, 0, -36.0f}, 36, colRail, 0.90f);
+                        }
+                        if (hasN) {
+                            emitBbCube({-7.42f, 8.6f, -8.2f}, {-6.58f, 9.5f, 1.6f}, {-7.0f, 9.05f, -3.3f}, {-36.0f, 0, 0}, 36, colRail, 0.90f);
+                            emitBbCube({ 6.58f, 8.6f, -8.2f}, { 7.42f, 9.5f, 1.6f}, { 7.0f, 9.05f, -3.3f}, {-36.0f, 0, 0}, 36, colRail, 0.90f);
+                        }
+                        if (hasS) {
+                            emitBbCube({-7.42f, 8.6f, -1.6f}, {-6.58f, 9.5f, 8.2f}, {-7.0f, 9.05f,  3.3f}, { 36.0f, 0, 0}, 36, colRail, 0.90f);
+                            emitBbCube({ 6.58f, 8.6f, -1.6f}, { 7.42f, 9.5f, 8.2f}, { 7.0f, 9.05f,  3.3f}, { 36.0f, 0, 0}, 36, colRail, 0.90f);
+                        }
                     } else {
-                        mesh.indices.push_back(baseVert + 1U);
-                        mesh.indices.push_back(baseVert + 2U);
-                        mesh.indices.push_back(baseVert + 3U);
-                        mesh.indices.push_back(baseVert + 1U);
-                        mesh.indices.push_back(baseVert + 3U);
-                        mesh.indices.push_back(baseVert + 0U);
+                        const f32 braceSign = (((wx + wy + wz) & 1) == 0) ? 1.0f : -1.0f;
+                        if (!hasN) {
+                            emitBbCube({-8.1f, 6.55f, -7.42f}, {8.1f, 7.45f, -6.58f}, {0, 7.0f, -7.0f}, {0, 0,  41.0f * braceSign}, 36, colRail, 0.90f);
+                        }
+                        if (!hasS) {
+                            emitBbCube({-8.1f, 6.55f,  6.58f}, {8.1f, 7.45f,  7.42f}, {0, 7.0f,  7.0f}, {0, 0, -41.0f * braceSign}, 36, colRail, 0.90f);
+                        }
+                        if (!hasW) {
+                            emitBbCube({-7.42f, 6.55f, -8.1f}, {-6.58f, 7.45f, 8.1f}, {-7.0f, 7.0f, 0}, { 41.0f * braceSign, 0, 0}, 36, colRail, 0.90f);
+                        }
+                        if (!hasE) {
+                            emitBbCube({ 6.58f, 6.55f, -8.1f}, { 7.42f, 7.45f, 8.1f}, { 7.0f, 7.0f, 0}, {-41.0f * braceSign, 0, 0}, 36, colRail, 0.90f);
+                        }
+                    }
+
+                    // 5) Minimal DIY Single-Stick Handrail on exposed open-air edges of walkways & elevated towers!
+                    if (allowGuard) {
+                        if (!hasN && !isSolidBlock(nbN)) {
+                            emitBbCube({-7.55f, 16.4f, -7.55f}, {-6.45f, 22.5f, -6.45f}, {-7.0f, 19.5f, -7.0f}, {0, 0, 0}, 22, colPost, 0.98f);
+                            emitBbCube({-7.72f, 20.7f, -7.72f}, {-6.28f, 22.05f, -6.28f}, {-7.0f, 21.4f, -7.0f}, {0, 0, 0}, 16, colRope, 0.96f);
+                            if (!hasE) emitBbCube({6.45f, 16.4f, -7.55f}, {7.55f, 22.5f, -6.45f}, {7.0f, 19.5f, -7.0f}, {0, 0, 0}, 22, colPost, 0.98f);
+                            emitBbCube({-8.0f, 20.9f, -7.45f}, {8.0f, 21.85f, -6.55f}, {0, 21.4f, -7.0f}, {0, 0, 0}, 36, colRail, 1.0f);
+                        }
+                        if (!hasS && !isSolidBlock(nbS)) {
+                            emitBbCube({-7.55f, 16.4f, 6.45f}, {-6.45f, 22.5f, 7.55f}, {-7.0f, 19.5f, 7.0f}, {0, 0, 0}, 22, colPost, 0.98f);
+                            if (!hasE) {
+                                emitBbCube({6.45f, 16.4f, 6.45f}, {7.55f, 22.5f, 7.55f}, {7.0f, 19.5f, 7.0f}, {0, 0, 0}, 22, colPost, 0.98f);
+                                emitBbCube({6.28f, 20.7f, 6.28f}, {7.72f, 22.05f, 7.72f}, {7.0f, 21.4f, 7.0f}, {0, 0, 0}, 16, colRope, 0.96f);
+                            }
+                            emitBbCube({-8.0f, 20.9f, 6.55f}, {8.0f, 21.85f, 7.45f}, {0, 21.4f, 7.0f}, {0, 0, 0}, 36, colRail, 1.0f);
+                        }
+                        if (!hasW && !isSolidBlock(nbW)) {
+                            if (hasN || isSolidBlock(nbN)) {
+                                emitBbCube({-7.55f, 16.4f, -7.55f}, {-6.45f, 22.5f, -6.45f}, {-7.0f, 19.5f, -7.0f}, {0, 0, 0}, 22, colPost, 0.98f);
+                            }
+                            if (hasS || isSolidBlock(nbS)) {
+                                emitBbCube({-7.55f, 16.4f, 6.45f}, {-6.45f, 22.5f, 7.55f}, {-7.0f, 19.5f, 7.0f}, {0, 0, 0}, 22, colPost, 0.98f);
+                            }
+                            emitBbCube({-7.45f, 20.9f, -8.0f}, {-6.55f, 21.85f, 8.0f}, {-7.0f, 21.4f, 0}, {0, 0, 0}, 36, colRail, 1.0f);
+                        }
+                        if (!hasE && !isSolidBlock(nbE)) {
+                            if (hasN || isSolidBlock(nbN)) {
+                                emitBbCube({6.45f, 16.4f, -7.55f}, {7.55f, 22.5f, -6.45f}, {7.0f, 19.5f, -7.0f}, {0, 0, 0}, 22, colPost, 0.98f);
+                            }
+                            if (hasS || isSolidBlock(nbS)) {
+                                emitBbCube({6.45f, 16.4f, 6.45f}, {7.55f, 22.5f, 7.55f}, {7.0f, 19.5f, 7.0f}, {0, 0, 0}, 22, colPost, 0.98f);
+                            }
+                            emitBbCube({6.55f, 20.9f, -8.0f}, {7.45f, 21.85f, 8.0f}, {7.0f, 21.4f, 0}, {0, 0, 0}, 36, colRail, 1.0f);
+                        }
+                    }
+                    continue;
+                }
+
+                // ---------------------------------------------------------------
+                // Axis-Aligned Sub-Box Meshing: Full, Slab, Wall (Auto-Corner!), VertSlab, Stair (Auto-Corner!)
+                // ---------------------------------------------------------------
+                auto resolveBoxesAt = [&](i32 sx, i32 sy, i32 sz, BlockId bid) noexcept -> MeshBoxList {
+                    MeshBoxList list{};
+                    if (isWall(bid)) {
+                        const BlockId bN = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, sx, sy, sz - 1);
+                        const BlockId bS = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, sx, sy, sz + 1);
+                        const BlockId bW = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, sx - 1, sy, sz);
+                        const BlockId bE = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, sx + 1, sy, sz);
+                        const BlockBoxList wb = resolveWallBoxes(bid, bN, bS, bW, bE);
+                        for (u8 i = 0; i < wb.count; ++i) {
+                            list.push(wb.boxes[i]);
+                        }
+                    } else if (isPillar(bid)) {
+                        const BlockId bN = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, sx, sy, sz - 1);
+                        const BlockId bS = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, sx, sy, sz + 1);
+                        const BlockId bW = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, sx - 1, sy, sz);
+                        const BlockId bE = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, sx + 1, sy, sz);
+                        const BlockBoxList pb = resolvePillarBoxes(bN, bS, bW, bE);
+                        for (u8 i = 0; i < pb.count; ++i) {
+                            list.push(pb.boxes[i]);
+                        }
+                    } else if (isStair(bid)) {
+                        const BlockId bN = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, sx, sy, sz - 1);
+                        const BlockId bS = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, sx, sy, sz + 1);
+                        const BlockId bW = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, sx - 1, sy, sz);
+                        const BlockId bE = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, sx + 1, sy, sz);
+                        return buildStairMeshBoxes(bid, resolveDirectionalCorner(bid, bN, bS, bW, bE));
+                    } else if (isTilledFarmland(bid)) {
+                        list.push(BlockLocalBounds{0.0f, 0.0f, 0.0f, 1.0f, 0.840f, 1.0f});
+                    } else if (isScaffold(bid)) {
+                        // Open-frame medieval scaffolding never occludes neighboring block faces!
+                    } else {
+                        list.push(blockLocalBounds(bid));
+                    }
+                    return list;
+                };
+
+                const MeshBoxList myBoxes = resolveBoxesAt(x, y, z, id);
+
+                for (u8 bi = 0U; bi < myBoxes.count; ++bi) {
+                    const BlockLocalBounds sb = myBoxes.boxes[bi];
+                    for (i32 f = 0; f < 6; ++f) {
+                        // 1) Cull internal faces shared cleanly with sibling sub-boxes in the SAME voxel
+                        bool culledBySibling = false;
+                        for (u8 bj = 0U; bj < myBoxes.count; ++bj) {
+                            if (bj != bi && isFaceOccludedBySibling(sb, myBoxes.boxes[bj], f)) {
+                                culledBySibling = true;
+                                break;
+                            }
+                        }
+                        if (culledBySibling) {
+                            continue;
+                        }
+
+                        const FaceDesc& fd = kFaces[static_cast<std::size_t>(f)];
+                        const i32 nx = x + fd.normal.x;
+                        const i32 ny = y + fd.normal.y;
+                        const i32 nz = z + fd.normal.z;
+                        const BlockId nb = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, nx, ny, nz, skipPtr);
+
+                        // 2) Shape-aware culling against neighbor voxel
+                        bool culled = false;
+                        if (isOpaqueSolid(nb)) {
+                            if (isOpaqueFull(nb)) {
+                                culled = isFaceOccludedByNeighbor(sb, BlockLocalBounds{0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f}, f);
+                            } else if (isRoof(nb)) {
+                                if (f == 0) {
+                                    culled = isFaceOccludedByNeighbor(sb, BlockLocalBounds{0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f}, 0);
+                                }
+                            } else if (((isWall(id) && (isWall(nb) || isPillar(nb))) ||
+                                        (isPillar(id) && isWall(nb))) && f >= 2) {
+                                culled = isFaceOccludedByNeighbor(sb, BlockLocalBounds{0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f}, f);
+                            } else {
+                                const MeshBoxList nbBoxes = resolveBoxesAt(nx, ny, nz, nb);
+                                for (u8 nbi = 0U; nbi < nbBoxes.count; ++nbi) {
+                                    if (isFaceOccludedByNeighbor(sb, nbBoxes.boxes[nbi], f)) {
+                                        culled = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if (culled) {
+                            continue;
+                        }
+
+                        const FaceUvInfo uvInfo = faceAppearance(id, f);
+                        const bool faceUsesSoil = useSoilTint || (baseBlock(id) == BlockId::Grass && f == 1);
+                        const glm::vec3 faceTintCol = faceUsesSoil ? soilCol : biomeCol;
+                        const f32 faceTintMode = faceUsesSoil ? 1.0f : uvInfo.tintMode;
+                        const glm::vec3 nrm{
+                            static_cast<f32>(fd.normal.x),
+                            static_cast<f32>(fd.normal.y),
+                            static_cast<f32>(fd.normal.z),
+                        };
+                        // Pick 1 of 9 seamless 16x16 variants (3x3 sheet) deterministically without rotation
+                        const u32 variant = hashBlock3D(wx, wy, wz, f + 1) % 9U;
+                        const i32 vx = static_cast<i32>(variant % 3U);
+                        const i32 vy = static_cast<i32>(variant / 3U);
+                        const f32 uBase = static_cast<f32>(uvInfo.tileIndex * kVariantGrid + vx) * kVariantU;
+                        const f32 vBase = static_cast<f32>(vy) * kVariantV;
+
+                        // Internal faces (recessed inside the voxel) sample AO from same-level neighbors protruding past this plane
+                        const bool isBoundaryFace =
+                            (f == 0 && sb.maxY >= 0.999f) ||
+                            (f == 1 && sb.minY <= 0.001f) ||
+                            (f == 2 && sb.maxZ >= 0.999f) ||
+                            (f == 3 && sb.minZ <= 0.001f) ||
+                            (f == 4 && sb.maxX >= 0.999f) ||
+                            (f == 5 && sb.minX <= 0.001f);
+                        const glm::ivec3 aoBase = isBoundaryFace ? glm::ivec3{nx, ny, nz} : glm::ivec3{x, y, z};
+
+                        const u32 baseVert = static_cast<u32>(mesh.vertices.size());
+                        std::array<f32, 4> aoVals{};
+                        for (std::size_t c = 0; c < 4U; ++c) {
+                            const glm::ivec2 s = fd.aoSigns[c];
+                            const glm::ivec3 p1 = aoBase + fd.tangentU * s.x;
+                            const glm::ivec3 p2 = aoBase + fd.tangentV * s.y;
+                            const glm::ivec3 pc = aoBase + fd.tangentU * s.x + fd.tangentV * s.y;
+                            const auto occludesAo = [&](const glm::ivec3& p) noexcept -> bool {
+                                const BlockId nbBlock = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, p.x, p.y, p.z);
+                                if (!isSolidBlock(nbBlock)) {
+                                    return false;
+                                }
+                                if (isBoundaryFace) {
+                                    return isFullBlock(nbBlock) ||
+                                           ((isWall(id) || isPillar(id)) && (isWall(nbBlock) || isPillar(nbBlock)));
+                                }
+                                const BlockLocalBounds nbB = blockLocalBounds(nbBlock);
+                                switch (f) {
+                                    case 0: return nbB.maxY > sb.maxY + 0.05f;
+                                    case 1: return nbB.minY < sb.minY - 0.05f;
+                                    case 2: return nbB.maxZ > sb.maxZ + 0.05f;
+                                    case 3: return nbB.minZ < sb.minZ - 0.05f;
+                                    case 4: return nbB.maxX > sb.maxX + 0.05f;
+                                    case 5: return nbB.minX < sb.minX - 0.05f;
+                                    default: return true;
+                                }
+                            };
+                            aoVals[c] = vertexAo(occludesAo(p1), occludesAo(p2), occludesAo(pc));
+
+                            const glm::vec3 cornerPos{
+                                sb.minX + fd.corners[c].x * (sb.maxX - sb.minX),
+                                sb.minY + fd.corners[c].y * (sb.maxY - sb.minY),
+                                sb.minZ + fd.corners[c].z * (sb.maxZ - sb.minZ),
+                            };
+                            // Crop UVs cleanly to match sub-voxel dimensions so textures stay crisp & unstretched!
+                            glm::vec2 luv{};
+                            switch (f) {
+                                case 0: luv = {cornerPos.x, cornerPos.z}; break;
+                                case 1: luv = {cornerPos.x, 1.0f - cornerPos.z}; break;
+                                case 2: luv = {cornerPos.x, sb.maxY - cornerPos.y}; break;
+                                case 3: luv = {1.0f - cornerPos.x, sb.maxY - cornerPos.y}; break;
+                                case 4: luv = {1.0f - cornerPos.z, sb.maxY - cornerPos.y}; break;
+                                case 5: luv = {cornerPos.z, sb.maxY - cornerPos.y}; break;
+                                default: luv = fd.localUvs[c]; break;
+                            }
+
+                            mesh.vertices.push_back(ChunkVertex{
+                                basePos + cornerPos,
+                                nrm,
+                                glm::vec2{
+                                    std::clamp(uBase + luv.x * kVariantU, 0.0f, 1.0f),
+                                    std::clamp(vBase + luv.y * kVariantV, 0.0f, 1.0f),
+                                },
+                                faceTintCol,
+                                faceTintMode,
+                                aoVals[c],
+                            });
+                        }
+
+                        if (aoVals[0] + aoVals[2] > aoVals[1] + aoVals[3]) {
+                            mesh.indices.push_back(baseVert + 0U);
+                            mesh.indices.push_back(baseVert + 1U);
+                            mesh.indices.push_back(baseVert + 2U);
+                            mesh.indices.push_back(baseVert + 0U);
+                            mesh.indices.push_back(baseVert + 2U);
+                            mesh.indices.push_back(baseVert + 3U);
+                        } else {
+                            mesh.indices.push_back(baseVert + 1U);
+                            mesh.indices.push_back(baseVert + 2U);
+                            mesh.indices.push_back(baseVert + 3U);
+                            mesh.indices.push_back(baseVert + 1U);
+                            mesh.indices.push_back(baseVert + 3U);
+                            mesh.indices.push_back(baseVert + 0U);
+                        }
                     }
                 }
             }

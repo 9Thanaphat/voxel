@@ -1,0 +1,370 @@
+#pragma once
+
+#include "core/Types.hpp"
+
+#include <glm/vec3.hpp>
+
+#include <array>
+#include <string>
+#include <vector>
+
+namespace voxel {
+
+enum class ToolKind : u8 {
+    None = 0,
+    FlintKnife = 1,
+    FlintAxe = 2,
+    MetalAxe = 3,
+    MetalPickaxe = 4,
+    MetalShovel = 5,
+    MetalHoe = 6,
+    MetalSword = 7,
+    Cobblestone = 8,
+    Stick = 9,
+    Flint = 10,
+};
+
+/// Metal / Alloy material enum designed for future smelting & alloy mixing.
+/// All 5 metal tools (Axe, Pickaxe, Shovel, Hoe, Sword) share the exact same
+/// 3D model & icon geometry and are dynamically recolored by `metalMaterialInfo(metal)`.
+enum class MetalType : u8 {
+    Flint = 0,
+    Copper = 1,
+    TinBronze = 2,
+    BismuthBronze = 3,
+    BlackBronze = 4,
+    Iron = 5,
+    MeteoriticIron = 6,
+    Steel = 7,
+};
+
+inline constexpr std::array<MetalType, 7> kAllMetals{{
+    MetalType::Copper,
+    MetalType::TinBronze,
+    MetalType::BismuthBronze,
+    MetalType::BlackBronze,
+    MetalType::Iron,
+    MetalType::MeteoriticIron,
+    MetalType::Steel,
+}};
+
+inline constexpr std::array<ToolKind, 5> kMetalToolKinds{{
+    ToolKind::MetalAxe,
+    ToolKind::MetalPickaxe,
+    ToolKind::MetalShovel,
+    ToolKind::MetalHoe,
+    ToolKind::MetalSword,
+}};
+
+struct MetalMaterialInfo {
+    const char* name = "FLINT";
+    glm::vec3 bladeColor{0.36f, 0.38f, 0.40f};
+    glm::vec3 edgeHighlight{0.62f, 0.64f, 0.66f};
+    u8 tier = 1U;
+    u16 durability = 60U;
+    f32 speedMultiplier = 1.0f;
+};
+
+[[nodiscard]] constexpr MetalMaterialInfo metalMaterialInfo(MetalType metal) noexcept {
+    switch (metal) {
+        case MetalType::Flint:
+            return {"FLINT", {0.34f, 0.36f, 0.39f}, {0.60f, 0.62f, 0.65f}, 1U, 64U, 1.0f};
+        case MetalType::Copper:
+            return {"COPPER", {0.82f, 0.44f, 0.24f}, {0.96f, 0.64f, 0.42f}, 2U, 220U, 1.45f};
+        case MetalType::TinBronze:
+            return {"TIN BRONZE", {0.80f, 0.64f, 0.28f}, {0.95f, 0.82f, 0.46f}, 3U, 420U, 1.85f};
+        case MetalType::BismuthBronze:
+            return {"BISMUTH BRONZE", {0.54f, 0.66f, 0.36f}, {0.74f, 0.84f, 0.54f}, 3U, 460U, 1.80f};
+        case MetalType::BlackBronze:
+            return {"BLACK BRONZE", {0.36f, 0.30f, 0.44f}, {0.58f, 0.48f, 0.66f}, 3U, 520U, 2.00f};
+        case MetalType::Iron:
+            return {"IRON", {0.68f, 0.71f, 0.75f}, {0.88f, 0.90f, 0.94f}, 4U, 880U, 2.40f};
+        case MetalType::MeteoriticIron:
+            return {"METEORITIC IRON", {0.74f, 0.84f, 0.95f}, {0.92f, 0.97f, 1.00f}, 4U, 1100U, 2.65f};
+        case MetalType::Steel:
+            return {"STEEL", {0.44f, 0.52f, 0.62f}, {0.70f, 0.79f, 0.88f}, 5U, 1800U, 3.10f};
+    }
+    return {"FLINT", {0.34f, 0.36f, 0.39f}, {0.60f, 0.62f, 0.65f}, 1U, 64U, 1.0f};
+}
+
+[[nodiscard]] constexpr const char* toolKindName(ToolKind kind) noexcept {
+    switch (kind) {
+        case ToolKind::FlintKnife:   return "KNIFE";
+        case ToolKind::FlintAxe:     return "AXE";
+        case ToolKind::MetalAxe:     return "AXE";
+        case ToolKind::MetalPickaxe: return "PICKAXE";
+        case ToolKind::MetalShovel:  return "SHOVEL";
+        case ToolKind::MetalHoe:     return "HOE";
+        case ToolKind::MetalSword:   return "SWORD";
+        case ToolKind::Cobblestone:  return "COBBLESTONE";
+        case ToolKind::Stick:        return "STICK";
+        case ToolKind::Flint:        return "FLINT";
+        case ToolKind::None:         break;
+    }
+    return "";
+}
+
+[[nodiscard]] constexpr bool isResourceItem(ToolKind kind) noexcept {
+    return kind == ToolKind::Cobblestone || kind == ToolKind::Stick || kind == ToolKind::Flint;
+}
+
+[[nodiscard]] constexpr bool isFlintOnlyTool(ToolKind kind) noexcept {
+    return kind == ToolKind::FlintKnife || kind == ToolKind::FlintAxe;
+}
+
+[[nodiscard]] constexpr bool isMetalTool(ToolKind kind) noexcept {
+    return kind == ToolKind::MetalAxe || kind == ToolKind::MetalPickaxe ||
+           kind == ToolKind::MetalShovel || kind == ToolKind::MetalHoe ||
+           kind == ToolKind::MetalSword;
+}
+
+/// Number of two-handed axe blows required to fell a tree (3-5 hits based on axe material tier!).
+[[nodiscard]] constexpr u8 axeChopsToFell(MetalType metal) noexcept {
+    switch (metal) {
+        case MetalType::Flint:          return 5U; // Flint Axe: 5 chops
+        case MetalType::Copper:
+        case MetalType::TinBronze:
+        case MetalType::BismuthBronze:
+        case MetalType::BlackBronze:    return 4U; // Copper & Bronze Axes: 4 chops
+        case MetalType::Iron:
+        case MetalType::MeteoriticIron:
+        case MetalType::Steel:          return 3U; // Iron & Steel Axes: 3 chops
+    }
+    return 5U;
+}
+
+/// Number of overhead pickaxe blows required to break a hard stone/brick/ice block (3-5 hits by tier!).
+[[nodiscard]] constexpr u8 pickaxeHitsToBreak(MetalType metal) noexcept {
+    switch (metal) {
+        case MetalType::Flint:
+        case MetalType::Copper:         return 5U; // Copper Pickaxe: 5 hits
+        case MetalType::TinBronze:
+        case MetalType::BismuthBronze:
+        case MetalType::BlackBronze:    return 4U; // Bronze Pickaxes: 4 hits
+        case MetalType::Iron:
+        case MetalType::MeteoriticIron:
+        case MetalType::Steel:          return 3U; // Iron / Meteoritic Iron / Steel: 3 hits
+    }
+    return 5U;
+}
+
+/// Number of shovel digs required to break soft earth/sand/gravel/mud/snow blocks (1-3 hits by tier!).
+[[nodiscard]] constexpr u8 shovelHitsToBreak(MetalType metal) noexcept {
+    switch (metal) {
+        case MetalType::Flint:
+        case MetalType::Copper:         return 3U; // Copper Shovel: 3 scoops
+        case MetalType::TinBronze:
+        case MetalType::BismuthBronze:
+        case MetalType::BlackBronze:    return 2U; // Bronze Shovels: 2 scoops
+        case MetalType::Iron:
+        case MetalType::MeteoriticIron:
+        case MetalType::Steel:          return 1U; // Iron / Meteoritic Iron / Steel: 1 crisp scoop
+    }
+    return 3U;
+}
+
+[[nodiscard]] constexpr bool isStoneMaterialBlock(BlockId id) noexcept {
+    switch (baseBlock(id)) {
+        case BlockId::Stone:
+        case BlockId::DeepStone:
+        case BlockId::Granite:
+        case BlockId::Basalt:
+        case BlockId::Limestone:
+        case BlockId::Sandstone:
+        case BlockId::RedSandstone:
+        case BlockId::Terracotta:
+        case BlockId::OchreTerracotta:
+        case BlockId::MossyStone:
+        case BlockId::StoneBrick:
+        case BlockId::CrackedStoneBrick:
+        case BlockId::Ice:
+            return true;
+        default:
+            return false;
+    }
+}
+
+[[nodiscard]] constexpr bool isSoftEarthMaterialBlock(BlockId id) noexcept {
+    switch (baseBlock(id)) {
+        case BlockId::Grass:
+        case BlockId::Dirt:
+        case BlockId::Subsoil:
+        case BlockId::Gravel:
+        case BlockId::Sand:
+        case BlockId::RedSand:
+        case BlockId::Clay:
+        case BlockId::Mud:
+        case BlockId::Snow:
+        case BlockId::Podzol:
+        case BlockId::ForestLitter:
+        case BlockId::DryDirt:
+        case BlockId::HeatherGrass:
+        case BlockId::Farmland:
+            return true;
+        default:
+            return false;
+    }
+}
+
+/// Number of bare-hand hits required to break a block in Survival mode.
+/// Returns 0 when the block CANNOT be mined without a Pickaxe (all Stone/Rock/Brick/Ice blocks).
+[[nodiscard]] constexpr u8 survivalBareHandHitsToBreak(BlockId id) noexcept {
+    if (!isSolidBlock(id) || isStoneMaterialBlock(id)) {
+        return 0U; // Requires Pickaxe in Survival!
+    }
+    const BlockId b = baseBlock(id);
+    if (b == BlockId::OakLeaves || b == BlockId::PineLeaves || b == BlockId::AutumnLeaves) {
+        return 2U;
+    }
+    if (isSoftEarthMaterialBlock(id)) {
+        return 6U; // Diggable by hand, takes noticeable effort (~2.4s) vs 1-3 hits with Shovel!
+    }
+    if (isLogBlock(id) || b == BlockId::OakPlanks || b == BlockId::PinePlanks || b == BlockId::Scaffold) {
+        return 7U;
+    }
+    return 5U;
+}
+
+/// Unified Hotbar / Creative Inventory entry: holds EITHER a Voxel Block/Slab OR a Flint/Metal Tool.
+struct HotbarItem {
+    BlockId block = BlockId::Air;
+    ToolKind tool = ToolKind::None;
+    MetalType metal = MetalType::Flint;
+    u16 count = 0U;
+
+    [[nodiscard]] constexpr bool isTool() const noexcept { return tool != ToolKind::None && !isResourceItem(tool) && count > 0U; }
+    [[nodiscard]] constexpr bool isResource() const noexcept { return isResourceItem(tool) && count > 0U; }
+    [[nodiscard]] constexpr bool isBlock() const noexcept { return tool == ToolKind::None && isSolidBlock(block) && count > 0U; }
+    [[nodiscard]] constexpr bool isEmpty() const noexcept { return !isTool() && !isResource() && !isBlock(); }
+
+    [[nodiscard]] constexpr u16 maxStackSize() const noexcept {
+        return isTool() ? 1U : 64U;
+    }
+
+    [[nodiscard]] constexpr bool sameItemKind(const HotbarItem& o) const noexcept {
+        if (isEmpty() || o.isEmpty()) {
+            return false;
+        }
+        if (isTool() && o.isTool()) {
+            return tool == o.tool && metal == o.metal;
+        }
+        if (isResource() && o.isResource()) {
+            return tool == o.tool;
+        }
+        if (isBlock() && o.isBlock()) {
+            return baseBlock(block) == baseBlock(o.block);
+        }
+        return false;
+    }
+
+    [[nodiscard]] static constexpr HotbarItem fromBlock(BlockId id, u16 qty = 1U) noexcept {
+        if (!isSolidBlock(id) || qty == 0U) {
+            return HotbarItem{};
+        }
+        return HotbarItem{id, ToolKind::None, MetalType::Flint, qty};
+    }
+
+    [[nodiscard]] static constexpr HotbarItem fromTool(ToolKind k, MetalType m) noexcept {
+        if (k == ToolKind::None || isResourceItem(k)) {
+            return HotbarItem{};
+        }
+        return HotbarItem{BlockId::Air, k, isFlintOnlyTool(k) ? MetalType::Flint : m, 1U};
+    }
+
+    [[nodiscard]] static constexpr HotbarItem fromResource(ToolKind k, u16 qty = 1U) noexcept {
+        if (!isResourceItem(k) || qty == 0U) {
+            return HotbarItem{};
+        }
+        return HotbarItem{BlockId::Air, k, MetalType::Flint, qty};
+    }
+
+    [[nodiscard]] std::string displayName() const {
+        if (isResource()) {
+            return toolKindName(tool);
+        }
+        if (isTool()) {
+            const MetalMaterialInfo mi = metalMaterialInfo(isFlintOnlyTool(tool) ? MetalType::Flint : metal);
+            return std::string(mi.name) + " " + toolKindName(tool);
+        }
+        if (isBlock()) {
+            std::string n = blockName(block);
+            if (isTopSlab(block)) n += " TOP SLAB";
+            else if (isBottomSlab(block)) n += " SLAB";
+            else if (isWall(block)) n += " WALL";
+            else if (isPillar(block)) n += " PILLAR";
+            else if (isVertSlab(block)) n += " VERT SLAB";
+            else if (isTopStair(block)) n += " TOP STAIR";
+            else if (isStair(block)) n += " STAIR";
+            else if (isRoof(block)) n += " ROOF";
+            return n;
+        }
+        return "";
+    }
+
+    [[nodiscard]] constexpr bool operator==(const HotbarItem&) const noexcept = default;
+};
+
+/// Returns the complete Creative catalog list: all solid blocks + 2 Flint tools + 5 Metal tools across all metals.
+[[nodiscard]] inline std::vector<HotbarItem> buildAllCreativeItems() {
+    std::vector<HotbarItem> out;
+    out.reserve(static_cast<std::size_t>(kMaxBlockId) + 2U + kMetalToolKinds.size() * kAllMetals.size());
+
+    // 1) Flint Tools & Foraged Natural Materials
+    out.push_back(HotbarItem::fromTool(ToolKind::FlintKnife, MetalType::Flint));
+    out.push_back(HotbarItem::fromTool(ToolKind::FlintAxe, MetalType::Flint));
+    out.push_back(HotbarItem::fromResource(ToolKind::Cobblestone, 1U));
+    out.push_back(HotbarItem::fromResource(ToolKind::Flint, 1U));
+    out.push_back(HotbarItem::fromResource(ToolKind::Stick, 1U));
+
+    // 2) Metal Tools (shared 5 models recolored by MetalType: Copper -> Steel)
+    for (const MetalType m : kAllMetals) {
+        for (const ToolKind tk : kMetalToolKinds) {
+            out.push_back(HotbarItem::fromTool(tk, m));
+        }
+    }
+
+    // 3) All Voxel Blocks
+    for (u8 id = 1U; id <= kMaxBlockId; ++id) {
+        out.push_back(HotbarItem::fromBlock(static_cast<BlockId>(id)));
+    }
+    return out;
+}
+
+/// Smart Auto-Holster assignment mapping up to 2 Hotbar tool slots to the player's back.
+/// Preserves existing shoulder assignments while valid so holstered tools never jump sides.
+struct BackHolsterAssignment {
+    static constexpr std::size_t kNone = static_cast<std::size_t>(-1);
+    std::array<std::size_t, 2> hotbarSlot{{kNone, kNone}};
+};
+
+[[nodiscard]] inline BackHolsterAssignment resolveSmartBackHolsterSlots(
+    const std::array<HotbarItem, 9>& slots,
+    const BackHolsterAssignment& prev) noexcept {
+    BackHolsterAssignment out = prev;
+
+    for (std::size_t b = 0U; b < 2U; ++b) {
+        const std::size_t s = out.hotbarSlot[b];
+        if (s >= slots.size() || !slots[s].isTool()) {
+            out.hotbarSlot[b] = BackHolsterAssignment::kNone;
+        }
+    }
+    if (out.hotbarSlot[0] == out.hotbarSlot[1]) {
+        out.hotbarSlot[1] = BackHolsterAssignment::kNone;
+    }
+
+    for (std::size_t b = 0U; b < 2U; ++b) {
+        if (out.hotbarSlot[b] != BackHolsterAssignment::kNone) {
+            continue;
+        }
+        const std::size_t other = out.hotbarSlot[1U - b];
+        for (std::size_t s = 0U; s < slots.size(); ++s) {
+            if (s != other && slots[s].isTool()) {
+                out.hotbarSlot[b] = s;
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+} // namespace voxel

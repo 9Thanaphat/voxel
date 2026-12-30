@@ -14,6 +14,7 @@ uniform vec3 u_CameraPos;
 uniform vec3 u_SkyStops[4];
 uniform vec4 u_SkyStopPos;
 uniform vec4 u_ValleyFogParams;
+uniform vec4 u_UnderwaterParams;
 uniform vec3 u_SunDir;
 uniform vec3 u_SunColor;
 uniform vec3 u_AmbientGround;
@@ -21,6 +22,10 @@ uniform vec3 u_AmbientSky;
 uniform float u_TimeSec;
 uniform float u_FogStart;
 uniform float u_FogEnd;
+uniform vec4 u_PlayerBendPos; // xyz = player waist world pos, w = bend radius (m)
+uniform int u_PointLightCount;
+uniform vec4 u_PointLightPosRadius[8];
+uniform vec4 u_PointLightColor[8];
 
 out vec4 o_Color;
 
@@ -95,7 +100,49 @@ vec3 filmicTone(vec3 x) {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
 
+vec3 evalPointLightsGrass(vec3 worldPos) {
+    vec3 total = vec3(0.0);
+    int cnt = min(u_PointLightCount, 8);
+    for (int i = 0; i < cnt; ++i) {
+        vec3 toL = u_PointLightPosRadius[i].xyz - worldPos;
+        float dist = length(toL);
+        float radius = max(u_PointLightPosRadius[i].w, 0.1);
+        if (dist < radius) {
+            float falloff = clamp(1.0 - dist / radius, 0.0, 1.0);
+            float att = (falloff * falloff) / (1.0 + 0.14 * dist * dist);
+            total += u_PointLightColor[i].rgb * (0.85 * att);
+        }
+    }
+    return total;
+}
+
 void main() {
+    vec3 viewVec = v_WorldPos - u_CameraPos;
+    float dist = length(viewVec);
+
+    // Camera-proximity & TPS line-of-sight see-through fade when standing inside tall bushes/cattails!
+    float bushOpacity = smoothstep(0.32, 1.45, dist);
+    if (u_PlayerBendPos.w > 0.05) {
+        vec3 targetPos = u_PlayerBendPos.xyz + vec3(0.0, 0.30, 0.0);
+        vec3 camToPlayer = targetPos - u_CameraPos;
+        float camToPlayerDist = length(camToPlayer);
+        if (camToPlayerDist > 1.25 && dist < camToPlayerDist + 0.25) {
+            vec3 segDir = camToPlayer / camToPlayerDist;
+            float proj = dot(viewVec, segDir);
+            if (proj > 0.0 && proj < camToPlayerDist + 0.15) {
+                float perpDist = length(viewVec - segDir * proj);
+                float losOpacity = mix(0.22, 1.0, smoothstep(0.25, 0.90, perpDist));
+                bushOpacity = min(bushOpacity, losOpacity);
+            }
+        }
+    }
+    if (bushOpacity < 0.99) {
+        float ditherThresh = bayer4(ivec2(gl_FragCoord.xy)) + 0.5;
+        if (bushOpacity <= ditherThresh) {
+            discard;
+        }
+    }
+
     ivec2 px = ivec2(floor(v_Uv.x * 16.0), floor((1.0 - v_Uv.y) * 32.0));
     vec2 ps1Uv = vec2((float(px.x) + 0.5) / 16.0, (float(px.y) + 0.5) / 32.0);
     vec4 texel = texture(u_GrassArray, vec3(ps1Uv, v_Layer));
@@ -122,10 +169,9 @@ void main() {
     float sunTerm = clamp(0.45 + 0.55 * max(sunDir.y, 0.0), 0.35, 1.0);
     vec3 ambient = mix(u_AmbientGround, u_AmbientSky, 0.65);
     vec3 sunLight = u_SunColor * (0.98 * sunTerm * directVis);
-    vec3 lit = baseCol * (ambient + sunLight);
+    vec3 pointLight = evalPointLightsGrass(v_WorldPos);
+    vec3 lit = baseCol * (ambient + sunLight + pointLight);
 
-    vec3 viewVec = v_WorldPos - u_CameraPos;
-    float dist = length(viewVec);
     vec3 rayDir = (dist > 0.001) ? (viewVec / dist) : vec3(0.0, 0.0, 1.0);
     if (dist > 0.001) {
         float backlit = pow(max(dot(rayDir, sunDir), 0.0), 3.0) * directVis;
@@ -148,5 +194,15 @@ void main() {
     vec3 withMist = mix(lit, mistCol, valleyFog);
     float fog = clamp((dist - u_FogStart) / max(u_FogEnd - u_FogStart, 1.0), 0.0, 1.0);
     vec3 finalCol = mix(withMist, skyCol, fog * fog);
+    float subDepth = u_UnderwaterParams.x;
+    if (subDepth > 0.005) {
+        float dayFac = clamp(u_SunDir.y * 2.2 + 0.35, 0.08, 1.0);
+        float depthLight = mix(0.045, 1.0, exp(-subDepth * 0.015)) * dayFac;
+        vec3 uwTint = u_UnderwaterParams.yzw;
+        vec3 uwFogCol = uwTint * (0.28 + 1.35 * depthLight) + vec3(0.005, 0.014, 0.028);
+        float uwDensity = mix(0.032, 0.056, smoothstep(10.0, 180.0, subDepth));
+        float uwFog = 1.0 - exp(-dist * uwDensity);
+        finalCol = mix(lit * max(depthLight, 0.06), uwFogCol, clamp(uwFog, 0.0, 0.99));
+    }
     o_Color = vec4(finalCol, 1.0);
 }

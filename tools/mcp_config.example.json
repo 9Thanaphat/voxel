@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "voxel-engine": {
+      "command": "python",
+      "args": [
+        "c:/Users/tangc/OneDrive/Desktop/voxel/tools/voxel_mcp_server.py"
+      ],
+      "env": {
+        "VOXEL_MCP_PORT": "25580"
+      }
+    }
+  }
+}

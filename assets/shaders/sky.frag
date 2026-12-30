@@ -19,7 +19,8 @@ uniform float u_SunDiskStrength;
 uniform float u_SunDiskSharpness;
 uniform float u_NightVis;
 uniform float u_TimeSec;
-uniform vec3 u_WindDirAndSpeed;
+uniform vec2 u_CloudDriftXZ;
+uniform vec4 u_UnderwaterParams;
 
 out vec4 o_Color;
 
@@ -114,10 +115,7 @@ float cloudFbm(vec2 p) {
 }
 
 float sampleCumulusField(vec2 worldXZ) {
-    vec2 windDir = (length(u_WindDirAndSpeed.xy) > 1e-4) ? normalize(u_WindDirAndSpeed.xy) : vec2(0.82, 0.57);
-    float cloudDriftSpeed = 4.5 + clamp(u_WindDirAndSpeed.z, 1.0, 30.0) * 0.72;
-    vec2 wind = windDir * (u_TimeSec * cloudDriftSpeed);
-    vec2 p = (worldXZ - wind) * 0.00095;
+    vec2 p = (worldXZ - u_CloudDriftXZ) * 0.00095;
 
     // Gentle organic domain warp so clouds billow into natural non-repeating shapes
     vec2 warp = vec2(
@@ -210,6 +208,18 @@ void main() {
     // Blend volumetric-style clouds naturally in front of sun/stars/aurora!
     vec4 clouds = evalClouds(viewDir, skyBase);
     finalColor = mix(finalColor, clouds.rgb, clouds.a);
+
+    // When camera is submerged underwater, replace distant sky with deep underwater gradient!
+    float subDepth = u_UnderwaterParams.x;
+    if (subDepth > 0.005) {
+        float dayFac = clamp(u_SunDir.y * 2.2 + 0.35, 0.08, 1.0);
+        float depthLight = mix(0.045, 1.0, exp(-subDepth * 0.015)) * dayFac;
+        vec3 uwTint = u_UnderwaterParams.yzw;
+        vec3 uwDeep = uwTint * (0.16 + 0.75 * depthLight) + vec3(0.003, 0.010, 0.022);
+        vec3 uwUp = uwTint * (0.48 + 1.65 * depthLight) + vec3(0.01, 0.03, 0.05);
+        float upGrad = smoothstep(-0.35, 0.85, viewDir.y);
+        finalColor = mix(uwDeep, uwUp, upGrad);
+    }
 
     o_Color = vec4(clamp(finalColor, 0.0, 1.0), 1.0);
 }

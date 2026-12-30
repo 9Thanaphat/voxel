@@ -3,12 +3,15 @@
 #include "ecs/Components.hpp"
 
 #include <glad/gl.h>
+#include <glm/gtc/matrix_transform.hpp>
 #include <SDL3/SDL.h>
 
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
+#include <sstream>
 #include <stdexcept>
 #include <vector>
 
@@ -51,6 +54,324 @@ void GLAD_API_PTR glDebugCallback(
     return localAssets;
 }
 
+struct ResolvedBlockPlacement {
+    glm::ivec3 targetPos{0};
+    BlockId block = BlockId::Air;
+    bool isMerge = false;
+};
+
+[[nodiscard]] ResolvedBlockPlacement resolveBlockPlacement(
+    const BlockHit& hit,
+    const glm::vec3& eyePos,
+    const glm::vec3& lookDir,
+    BlockId slotId) noexcept {
+    const BlockId baseMat = baseBlock(slotId);
+    const BlockId hitBlock = hit.block;
+    const bool sameMat = (baseBlock(hitBlock) == baseMat);
+
+    // 1) Horizontal Slab (Top/Bottom + Double-Slab Merge)
+    if (isSlab(slotId)) {
+        const bool mergeBottom = sameMat && isBottomSlab(hitBlock) && hit.faceNormal.y == 1;
+        const bool mergeTop = sameMat && isTopSlab(hitBlock) && hit.faceNormal.y == -1;
+        if (mergeBottom || mergeTop) {
+            return ResolvedBlockPlacement{hit.blockPos, baseMat, true};
+        }
+        BlockId placeId = makeSlab(slotId);
+        if (hit.faceNormal.y == -1) {
+            placeId = makeTopSlab(slotId);
+        } else if (hit.faceNormal.y == 1) {
+            placeId = makeSlab(slotId);
+        } else {
+            const glm::vec3 hitPt = eyePos + lookDir * hit.distance;
+            const f32 fracY = hitPt.y - std::floor(hitPt.y);
+            placeId = (fracY >= 0.5f) ? makeTopSlab(slotId) : makeSlab(slotId);
+        }
+        return ResolvedBlockPlacement{hit.blockPos + hit.faceNormal, placeId, false};
+    }
+
+    // 2) Centered Vertical Wall (WallX or WallZ)
+    if (isWall(slotId)) {
+        BlockShape wallShape = (std::abs(lookDir.x) > std::abs(lookDir.z))
+            ? BlockShape::WallZ
+            : BlockShape::WallX;
+        const BlockShape hitShape = blockShape(hitBlock);
+        if (hit.faceNormal.y != 0 && isWall(hitBlock)) {
+            wallShape = hitShape;
+        } else if (hit.faceNormal.x != 0 && hitShape == BlockShape::WallX) {
+            wallShape = BlockShape::WallX;
+        } else if (hit.faceNormal.z != 0 && hitShape == BlockShape::WallZ) {
+            wallShape = BlockShape::WallZ;
+        }
+        return ResolvedBlockPlacement{
+            hit.blockPos + hit.faceNormal,
+            makeBlockWithShape(baseMat, wallShape),
+            false,
+        };
+    }
+
+    // 2B) Architectural Pillar (0.75m square column that automatically bridges into adjacent Walls!)
+    if (isPillar(slotId)) {
+        return ResolvedBlockPlacement{
+            hit.blockPos + hit.faceNormal,
+            makePillar(baseMat),
+            false,
+        };
+    }
+
+    // 3) Side-Flush Vertical Slab (North/South/West/East + Opposite Double-Merge)
+    if (isVertSlab(slotId)) {
+        const BlockShape hitShape = blockShape(hitBlock);
+        const bool mergeNorth = sameMat && hitShape == BlockShape::VertSlabNorth && hit.faceNormal.z == 1;
+        const bool mergeSouth = sameMat && hitShape == BlockShape::VertSlabSouth && hit.faceNormal.z == -1;
+        const bool mergeWest  = sameMat && hitShape == BlockShape::VertSlabWest  && hit.faceNormal.x == 1;
+        const bool mergeEast  = sameMat && hitShape == BlockShape::VertSlabEast  && hit.faceNormal.x == -1;
+        if (mergeNorth || mergeSouth || mergeWest || mergeEast) {
+            return ResolvedBlockPlacement{hit.blockPos, baseMat, true};
+        }
+
+        BlockShape vsShape = BlockShape::VertSlabNorth;
+        if (hit.faceNormal.y != 0) {
+            if (isVertSlab(hitBlock)) {
+                vsShape = hitShape;
+            } else {
+                const glm::vec3 hitPt = eyePos + lookDir * hit.distance;
+                const f32 fx = hitPt.x - std::floor(hitPt.x);
+                const f32 fz = hitPt.z - std::floor(hitPt.z);
+                const f32 dNorth = fz;
+                const f32 dSouth = 1.0f - fz;
+                const f32 dWest  = fx;
+                const f32 dEast  = 1.0f - fx;
+                const f32 minD = std::min({dNorth, dSouth, dWest, dEast});
+                if (minD == dNorth)      vsShape = BlockShape::VertSlabNorth;
+                else if (minD == dSouth) vsShape = BlockShape::VertSlabSouth;
+                else if (minD == dWest)  vsShape = BlockShape::VertSlabWest;
+                else                     vsShape = BlockShape::VertSlabEast;
+            }
+        } else {
+            const bool extendNS = (hit.faceNormal.x != 0) &&
+                (hitShape == BlockShape::VertSlabNorth || hitShape == BlockShape::VertSlabSouth);
+            const bool extendWE = (hit.faceNormal.z != 0) &&
+                (hitShape == BlockShape::VertSlabWest || hitShape == BlockShape::VertSlabEast);
+            if (extendNS || extendWE) {
+                vsShape = hitShape;
+            } else if (hit.faceNormal.z == 1) {
+                vsShape = BlockShape::VertSlabNorth;
+            } else if (hit.faceNormal.z == -1) {
+                vsShape = BlockShape::VertSlabSouth;
+            } else if (hit.faceNormal.x == 1) {
+                vsShape = BlockShape::VertSlabWest;
+            } else {
+                vsShape = BlockShape::VertSlabEast;
+            }
+        }
+        return ResolvedBlockPlacement{
+            hit.blockPos + hit.faceNormal,
+            makeBlockWithShape(baseMat, vsShape),
+            false,
+        };
+    }
+
+    // 4) 2-Step Stair (Normal & Upside-Down depending on ceiling / upper-half aim)
+    if (isStair(slotId)) {
+        const bool upsideDown = (hit.faceNormal.y == -1) ||
+            (hit.faceNormal.y == 0 &&
+             ((eyePos.y + lookDir.y * hit.distance) - std::floor(eyePos.y + lookDir.y * hit.distance) >= 0.5f));
+        BlockShape stShape = upsideDown ? BlockShape::StairTopNorth : BlockShape::StairNorth;
+        if (std::abs(lookDir.x) > std::abs(lookDir.z)) {
+            if (lookDir.x >= 0.0f) stShape = upsideDown ? BlockShape::StairTopEast : BlockShape::StairEast;
+            else                   stShape = upsideDown ? BlockShape::StairTopWest : BlockShape::StairWest;
+        } else {
+            if (lookDir.z >= 0.0f) stShape = upsideDown ? BlockShape::StairTopSouth : BlockShape::StairSouth;
+            else                   stShape = upsideDown ? BlockShape::StairTopNorth : BlockShape::StairNorth;
+        }
+        return ResolvedBlockPlacement{
+            hit.blockPos + hit.faceNormal,
+            makeBlockWithShape(baseMat, stShape),
+            false,
+        };
+    }
+
+    // 5) 45-degree Pitched Roof (extends seamlessly when clicking side gable of existing Roof!)
+    if (isRoof(slotId)) {
+        BlockShape rfShape = BlockShape::RoofNorth;
+        if (isRoof(hitBlock) && hit.faceNormal.y == 0) {
+            i32 hfx = 0, hfz = -1;
+            directionalFacingXZ(blockShape(hitBlock), hfx, hfz);
+            const bool clickedSideGable = (hit.faceNormal.x * hfx + hit.faceNormal.z * hfz) == 0;
+            if (clickedSideGable) {
+                rfShape = blockShape(hitBlock);
+                return ResolvedBlockPlacement{
+                    hit.blockPos + hit.faceNormal,
+                    makeBlockWithShape(baseMat, rfShape),
+                    false,
+                };
+            }
+        }
+        if (std::abs(lookDir.x) > std::abs(lookDir.z)) {
+            rfShape = (lookDir.x >= 0.0f) ? BlockShape::RoofEast : BlockShape::RoofWest;
+        } else {
+            rfShape = (lookDir.z >= 0.0f) ? BlockShape::RoofSouth : BlockShape::RoofNorth;
+        }
+        return ResolvedBlockPlacement{
+            hit.blockPos + hit.faceNormal,
+            makeBlockWithShape(baseMat, rfShape),
+            false,
+        };
+    }
+
+    return ResolvedBlockPlacement{hit.blockPos + hit.faceNormal, baseMat, false};
+}
+
+[[nodiscard]] constexpr bool isAxeTool(ToolKind kind) noexcept {
+    return kind == ToolKind::FlintAxe || kind == ToolKind::MetalAxe;
+}
+
+[[nodiscard]] constexpr bool isPickaxeTool(ToolKind kind) noexcept {
+    return kind == ToolKind::MetalPickaxe;
+}
+
+[[nodiscard]] constexpr bool isShovelTool(ToolKind kind) noexcept {
+    return kind == ToolKind::MetalShovel;
+}
+
+[[nodiscard]] constexpr bool isHoeTool(ToolKind kind) noexcept {
+    return kind == ToolKind::MetalHoe;
+}
+
+[[nodiscard]] constexpr bool isKnifeTool(ToolKind kind) noexcept {
+    return kind == ToolKind::FlintKnife;
+}
+
+[[nodiscard]] constexpr bool isDiggableEarthBlock(BlockId id) noexcept {
+    switch (baseBlock(id)) {
+        case BlockId::Grass:
+        case BlockId::Dirt:
+        case BlockId::Subsoil:
+        case BlockId::Gravel:
+        case BlockId::Sand:
+        case BlockId::RedSand:
+        case BlockId::Clay:
+        case BlockId::Mud:
+        case BlockId::Snow:
+        case BlockId::Podzol:
+        case BlockId::ForestLitter:
+        case BlockId::DryDirt:
+        case BlockId::HeatherGrass:
+        case BlockId::Farmland:
+            return true;
+        default:
+            return false;
+    }
+}
+
+[[nodiscard]] constexpr u8 shovelRequiredHitsForBlock(BlockId id, MetalType metal) noexcept {
+    if (isDiggableEarthBlock(id)) {
+        return shovelHitsToBreak(metal); // Copper=3, Bronze=2, Iron/Steel=1
+    }
+    return pickaxeHitsToBreak(metal); // Harder non-earth blocks still take 3-5 hits
+}
+
+[[nodiscard]] constexpr bool isStoneLikeBlock(BlockId id) noexcept {
+    switch (baseBlock(id)) {
+        case BlockId::Stone:
+        case BlockId::DeepStone:
+        case BlockId::Granite:
+        case BlockId::Basalt:
+        case BlockId::Limestone:
+        case BlockId::Sandstone:
+        case BlockId::RedSandstone:
+        case BlockId::Terracotta:
+        case BlockId::OchreTerracotta:
+        case BlockId::MossyStone:
+        case BlockId::StoneBrick:
+        case BlockId::CrackedStoneBrick:
+        case BlockId::Ice:
+            return true;
+        default:
+            return false;
+    }
+}
+
+[[nodiscard]] constexpr bool isWoodBlock(BlockId id) noexcept {
+    if (isLogBlock(id)) {
+        return true;
+    }
+    const BlockId b = baseBlock(id);
+    return b == BlockId::OakPlanks || b == BlockId::PinePlanks || b == BlockId::Scaffold;
+}
+
+/// Required overhead pickaxe hits to shatter `id` (1A hardness tiers):
+/// - Stone / Rock / Masonry / Ice: 3-5 hits by pickaxe metal (Copper=5, Bronze=4, Iron/Steel=3)
+/// - Wood / Logs / Planks: 2-4 hits (axe is still the right tool)
+/// - Soft Earth / Soil / Sand / Gravel / Snow / Leaves: 1-2 hits (Copper=2, Bronze+=1)
+[[nodiscard]] constexpr u8 pickaxeRequiredHitsForBlock(BlockId id, MetalType metal) noexcept {
+    const u8 stoneHits = pickaxeHitsToBreak(metal);
+    if (isStoneLikeBlock(id)) {
+        return stoneHits;
+    }
+    if (isWoodBlock(id)) {
+        return (stoneHits > 2U) ? static_cast<u8>(stoneHits - 1U) : u8{2};
+    }
+    return (metal == MetalType::Copper || metal == MetalType::Flint) ? u8{2} : u8{1};
+}
+
+[[nodiscard]] constexpr std::optional<u8> logSpeciesForBlock(BlockId id) noexcept {
+    switch (baseBlock(id)) {
+        case BlockId::OakLog:      return u8{0};
+        case BlockId::PineLog:     return u8{1};
+        case BlockId::BirchLog:    return u8{2};
+        case BlockId::MapleLog:    return u8{3};
+        case BlockId::SakuraLog:   return u8{4};
+        case BlockId::AcaciaLog:   return u8{5};
+        case BlockId::WillowLog:   return u8{6};
+        case BlockId::RedwoodLog:  return u8{7};
+        case BlockId::CypressLog:  return u8{8};
+        case BlockId::DeadwoodLog: return u8{9};
+        default:                   return std::nullopt;
+    }
+}
+
+[[nodiscard]] constexpr BlockId blockForLogSpecies(u8 sp) noexcept {
+    switch (sp) {
+        case 1U:  return BlockId::PineLog;
+        case 2U:  return BlockId::BirchLog;
+        case 3U:  return BlockId::MapleLog;
+        case 4U:  return BlockId::SakuraLog;
+        case 5U:  return BlockId::AcaciaLog;
+        case 6U:  return BlockId::WillowLog;
+        case 7U:  return BlockId::RedwoodLog;
+        case 8U:  return BlockId::CypressLog;
+        case 9U:  return BlockId::DeadwoodLog;
+        default:  return BlockId::OakLog;
+    }
+}
+
+[[nodiscard]] constexpr const char* logSpeciesUpperName(u8 sp) noexcept {
+    switch (sp) {
+        case 1U:  return "PINE";
+        case 2U:  return "BIRCH";
+        case 3U:  return "MAPLE";
+        case 4U:  return "SAKURA";
+        case 5U:  return "ACACIA";
+        case 6U:  return "WILLOW";
+        case 7U:  return "REDWOOD";
+        case 8U:  return "CYPRESS";
+        case 9U:  return "DEADWOOD";
+        default:  return "OAK";
+    }
+}
+
+[[nodiscard]] i32 radialSectorFromOffset(const glm::vec2& offset) noexcept {
+    constexpr f32 kPi = 3.14159265359f;
+    constexpr f32 kTwoPi = 6.28318530718f;
+    constexpr f32 kStep = kTwoPi / static_cast<f32>(kPlacementModeCount);
+    constexpr f32 kStart = -kPi * 0.5f - kStep * 0.5f;
+    f32 rel = std::atan2(offset.y, offset.x) - kStart;
+    while (rel < 0.0f) rel += kTwoPi;
+    while (rel >= kTwoPi) rel -= kTwoPi;
+    return std::clamp(static_cast<i32>(rel / kStep), 0, kPlacementModeCount - 1);
+}
+
 } // namespace
 
 App::App(const AppConfig& config)
@@ -73,7 +394,7 @@ App::App(const AppConfig& config)
     if (!SDL_GL_MakeCurrent(window_.get(), glContext_.get())) {
         throw std::runtime_error(std::string("SDL_GL_MakeCurrent failed: ") + SDL_GetError());
     }
-    SDL_GL_SetSwapInterval(config_.smokeTest ? 0 : 1);
+    SDL_GL_SetSwapInterval(0); // Uncapped by default (press F4 to toggle VSync OFF / Adaptive / ON)
 
     const int glVer = gladLoadGL(reinterpret_cast<GLADloadfunc>(SDL_GL_GetProcAddress));
     if (glVer == 0) {
@@ -93,7 +414,9 @@ App::App(const AppConfig& config)
         gpuRenderer ? gpuRenderer : "unknown",
         gpuVersion ? gpuVersion : "unknown");
 
-    renderer_ = std::make_unique<Renderer>(resolveAssetsDir());
+    const std::filesystem::path assetsDir = resolveAssetsDir();
+    meleeDb_ = loadMeleeConfigDatabase(assetsDir / "config" / "melee_weapons.json");
+    renderer_ = std::make_unique<Renderer>(assetsDir);
 
     if (config_.smokeTest) {
         // Bypass Main Menu for headless/automated --smoke-test verification
@@ -108,10 +431,21 @@ App::App(const AppConfig& config)
         gameState_ = GameState::MainMenu;
         mouseCaptured_ = false;
         SDL_SetWindowRelativeMouseMode(window_.get(), false);
+
+        u16 mcpPort = 25580U;
+        if (const char* envPort = std::getenv("VOXEL_MCP_PORT"); envPort != nullptr && envPort[0] != '\0') {
+            const long parsed = std::strtol(envPort, nullptr, 10);
+            if (parsed > 0 && parsed <= 65535) {
+                mcpPort = static_cast<u16>(parsed);
+            }
+        }
+        mcpBridge_ = std::make_unique<McpBridge>(mcpPort);
     }
 }
 
 App::~App() noexcept {
+    saveActiveWorld();
+    mcpBridge_.reset();
     if (worldInitThread_.joinable()) {
         worldInitThread_.join();
     }
@@ -141,45 +475,294 @@ void App::unloadWorld() {
     chunkEntities_.clear();
     lodEntities_.clear();
     columnTrees_.clear();
+    felledTreeKeys_.clear();
+    axeImpactTreeEntity_ = entt::null;
+    axePendingImpact_ = false;
+    pickaxePendingImpact_ = false;
+    shovelPendingImpact_ = false;
+    hoePendingImpact_ = false;
+    knifePendingImpact_ = false;
+    activeBlockDamage_.reset();
+    carvedBlockVerts_.clear();
     columnWater_.clear();
     columnGrass_.clear();
+    columnGroundProps_.clear();
+    pickedGroundPropKeys_.clear();
     cameraEntity_ = entt::null;
     lodWorld_.reset();
     world_.reset();
     soilSystem_ = SoilSystem{};
     thermoSystem_ = ThermoSystem{};
+    dynamicWater_.clear();
+    cropSystem_.clear();
+    if (renderer_) {
+        renderer_->updateDynamicWaterMesh(WaterMeshData{});
+    }
     thermoSmoothedInit_ = false;
     debugLines_.clear();
     thermalCubes_.clear();
     campfires_.clear();
     campfireRenderList_.clear();
     logPiles_.clear();
+    droppedLogs_.clear();
     logRenderList_.clear();
     fireParticles_.clear();
+    fractureShards_.clear();
+    fractureRenderVerts_.clear();
+    ghostBlueprints_.clear();
+    ghostRenderList_.clear();
     showWindVectors_ = false;
     showThermalDebug_ = false;
+    schematicMode_ = false;
+    isFlatLandWorld_ = false;
+    topDownMode_ = false;
+    architectWaypoints_.clear();
+    activeNodeDrag_.reset();
+    selectedStrokeIndex_.reset();
+    zoneDragStart_.reset();
+    structureHistory_.clear();
+    evaluatedSettlementRegions_.clear();
+    pendingWorldSettlements_.clear();
+    settlementScanTimerSec_ = 0.0f;
+    schematicNameInput_.clear();
+    schematicPaths_.clear();
+    schematicLabels_.clear();
+    toastMessage_.clear();
+    toastTimerSec_ = 0.0f;
     hotbar_ = HotbarState{};
+    backHolster_ = BackHolsterAssignment{};
+    toolHolstered_ = false;
+    equipAnimPhase_ = EquipAnimPhase::None;
+    equipAnimTimerSec_ = 0.0f;
+    equipVisualHeldItem_ = HotbarItem{};
+    equipVisualHeldSlot_ = BackHolsterAssignment::kNone;
+    equipVisualInHand_ = false;
+    equipHandoffDone_ = false;
+    equipDrawAfterHolster_ = false;
     creativeSearch_.clear();
-    creativeCursorBlock_ = BlockId::Air;
+    creativeCursorItem_ = HotbarItem{};
+    creativeScrollRow_ = 0;
+    activeWorldMeta_.reset();
+    survivalBackpack_ = {};
+    survivalCursorItem_ = HotbarItem{};
+    craftingRecipeIndex_ = -1;
+    craftingHeldSec_ = 0.0f;
+    craftLmbHeld_ = false;
+    craftDoneWaitRelease_ = false;
+    playerHealth_ = 100.0f;
+    playerHunger_ = 100.0f;
+    damageFlashAlpha_ = 0.0f;
+    deathReason_ = "YOU DIED";
+    wasAirborne_ = false;
     SDL_StopTextInput(window_.get());
+}
+
+void App::refreshSavedWorlds() {
+    savedWorlds_ = listSavedWorlds(worldsDir_);
+    if (savedWorlds_.empty()) {
+        selectedWorldIndex_ = -1;
+        worldListScroll_ = 0;
+    } else {
+        if (selectedWorldIndex_ < 0 || static_cast<std::size_t>(selectedWorldIndex_) >= savedWorlds_.size()) {
+            selectedWorldIndex_ = 0;
+        }
+        const i32 maxScroll = std::max(0, static_cast<i32>(savedWorlds_.size()) - static_cast<i32>(SinglePlayerLayout::kMaxVisible));
+        worldListScroll_ = std::clamp(worldListScroll_, 0, maxScroll);
+    }
+    confirmDeleteWorld_ = false;
+}
+
+void App::openSinglePlayerMenu() {
+    SDL_StopTextInput(window_.get());
+    refreshSavedWorlds();
+    gameState_ = GameState::SinglePlayerWorlds;
+    mouseCaptured_ = false;
+    SDL_SetWindowRelativeMouseMode(window_.get(), false);
+}
+
+void App::openCreateWorldMenu() {
+    refreshSavedWorlds();
+    createWorldName_ = "NEW WORLD";
+    for (int n = 2; n <= 99; ++n) {
+        bool dup = false;
+        for (const auto& w : savedWorlds_) {
+            if (w.name == createWorldName_) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) break;
+        createWorldName_ = "NEW WORLD " + std::to_string(n);
+    }
+    createWorldSeed_.clear();
+    createWorldMode_ = GameMode::Survival;
+    createWorldFlat_ = false;
+    createWorldFocusedField_ = 0;
+    gameState_ = GameState::CreateWorld;
+    mouseCaptured_ = false;
+    SDL_SetWindowRelativeMouseMode(window_.get(), false);
+    SDL_StartTextInput(window_.get());
+}
+
+void App::openMultiPlayerMenu() {
+    SDL_StopTextInput(window_.get());
+    gameState_ = GameState::MultiPlayer;
+    mouseCaptured_ = false;
+    SDL_SetWindowRelativeMouseMode(window_.get(), false);
+}
+
+void App::saveActiveWorld() {
+    if (!activeWorldMeta_.has_value() || !world_ || schematicMode_ || config_.smokeTest) {
+        return;
+    }
+    WorldMetadata meta = *activeWorldMeta_;
+    meta.mode = activeGameMode_;
+    meta.flatLand = isFlatLandWorld_;
+    meta.hasSavedPlayer = true;
+    meta.playerPos = playerPos_;
+    meta.yawDeg = playerLookYawDeg_;
+    meta.pitchDeg = playerLookPitchDeg_;
+    meta.timeOfDay01 = skyCycle_.settings().timePercent(skyCycle_.timeSec());
+    meta.health = playerHealth_;
+    meta.hunger = playerHunger_;
+    meta.hotbar = hotbar_.slots;
+    meta.backpack = survivalBackpack_;
+    meta.selectedSlot = hotbar_.selectedSlot;
+
+    WorldEditDelta delta{};
+    delta.blocks = world_->exportBlockEdits();
+    delta.campfires.reserve(campfires_.size());
+    for (const CampfireEntity& cf : campfires_) {
+        delta.campfires.push_back(SavedCampfire{cf.blockPos, cf.worldPos, cf.yawRad, cf.lit, cf.fuel, cf.charAmount});
+    }
+    delta.logPiles.reserve(logPiles_.size());
+    for (const LogPileEntity& lp : logPiles_) {
+        delta.logPiles.push_back(SavedLogPile{lp.blockPos, lp.basePos, lp.species, lp.count, lp.alongX});
+    }
+    delta.crops.reserve(cropSystem_.count());
+    for (const auto& [soilPos, cr] : cropSystem_.crops()) {
+        delta.crops.push_back(SavedCrop{soilPos, cr.stage, cr.stageProgress});
+    }
+    delta.felledTreeKeys.assign(felledTreeKeys_.begin(), felledTreeKeys_.end());
+
+    if (saveWorldState(worldsDir_, meta, delta)) {
+        activeWorldMeta_ = meta;
+    }
+}
+
+void App::respawnSurvivalPlayer() {
+    playerPos_ = worldSpawnPos_;
+    playerLookYawDeg_ = worldSpawnYawDeg_;
+    playerLookPitchDeg_ = -8.0f;
+    playerBodyYawDeg_ = playerLookYawDeg_;
+    playerVel_ = glm::vec3{0.0f};
+    playerOnGround_ = false;
+    playerIsRunning_ = false;
+    playerStance_ = PlayerStance::Standing;
+    playerToggleStance_ = PlayerStance::Standing;
+    playerCurrentHeight_ = 1.78f;
+    playerCurrentEyeHeight_ = 1.62f;
+    playerSneakBlend_ = 0.0f;
+    playerCrouchBlend_ = 0.0f;
+    playerProneBlend_ = 0.0f;
+    playerCombat_ = CombatRuntimeState{};
+    playerCombatPose_ = CombatAnimPose{};
+    if (const ShieldConfig* sh = activePlayerCombatShield()) {
+        playerCombat_.shieldDurability = sh->maxDurability;
+    }
+    wasAirborne_ = false;
+    fallStartY_ = playerPos_.y;
+    playerHealth_ = 100.0f;
+    playerHunger_ = 100.0f;
+    damageFlashAlpha_ = 0.0f;
+    gameState_ = GameState::Playing;
+    mouseCaptured_ = true;
+    SDL_SetWindowRelativeMouseMode(window_.get(), true);
+    syncCameraToPlayer();
+    showToast("RESPAWNED AT WORLD SPAWN", 3.0f);
+}
+
+bool App::addItemToHotbar(const HotbarItem& item) {
+    if (item.isEmpty()) {
+        return false;
+    }
+    if (activeGameMode_ == GameMode::Creative) {
+        // Creative mode keeps 1 representative entry per distinct item/shape (infinite placement!)
+        for (const HotbarItem& s : hotbar_.slots) {
+            if (s.sameItemKind(item) && (!s.isBlock() || s.block == item.block)) {
+                return true;
+            }
+        }
+        if (hotbar_.slots[hotbar_.selectedSlot].isEmpty()) {
+            hotbar_.slots[hotbar_.selectedSlot] = item;
+            return true;
+        }
+        for (HotbarItem& s : hotbar_.slots) {
+            if (s.isEmpty()) {
+                s = item;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Survival mode: stack blocks/resources up to 64 across Hotbar + 27-slot Backpack!
+    return addItemToSurvivalInventory(hotbar_.slots, survivalBackpack_, item, hotbar_.selectedSlot);
+}
+
+void App::consumeActiveHotbarItem() noexcept {
+    if (activeGameMode_ != GameMode::Survival) {
+        return;
+    }
+    HotbarItem& slot = hotbar_.slots[std::min(hotbar_.selectedSlot, hotbar_.slots.size() - 1U)];
+    if ((!slot.isBlock() && !slot.isResource()) || slot.count == 0U) {
+        return;
+    }
+    --slot.count;
+    if (slot.count == 0U) {
+        slot = HotbarItem{};
+    }
+}
+
+void App::applySurvivalDamage(f32 amount, const char* reason) {
+    if (activeGameMode_ != GameMode::Survival || gameState_ != GameState::Playing || amount <= 0.0f) {
+        return;
+    }
+    playerHealth_ = std::max(0.0f, playerHealth_ - amount);
+    if (amount >= 1.5f) {
+        damageFlashAlpha_ = std::min(0.40f, damageFlashAlpha_ + std::clamp(amount * 0.025f, 0.12f, 0.36f));
+    } else {
+        damageFlashAlpha_ = std::max(damageFlashAlpha_, 0.13f + 0.05f * std::sin(elapsedSec_ * 5.0f));
+    }
+    if (amount >= 4.0f) {
+        cameraPunchPitch_ = -3.0f;
+    }
+    if (playerHealth_ <= 0.0f) {
+        deathReason_ = (reason != nullptr) ? reason : "YOU DIED";
+        gameState_ = GameState::DeadRespawn;
+        mouseCaptured_ = false;
+        SDL_SetWindowRelativeMouseMode(window_.get(), false);
+        saveActiveWorld();
+    }
 }
 
 void App::rebuildCreativeFilter() {
     creativeFiltered_.clear();
+    creativeScrollRow_ = 0;
     std::string needle;
     needle.reserve(creativeSearch_.size());
     for (const char ch : creativeSearch_) {
         needle.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(ch))));
     }
-    for (u8 id = 1U; id <= kMaxBlockId; ++id) {
-        const BlockId bid = static_cast<BlockId>(id);
+    const std::vector<HotbarItem> all = buildAllCreativeItems();
+    for (const HotbarItem& item : all) {
         if (needle.empty()) {
-            creativeFiltered_.push_back(bid);
+            creativeFiltered_.push_back(item);
             continue;
         }
-        const std::string_view name = blockName(bid);
-        if (name.find(needle) != std::string_view::npos) {
-            creativeFiltered_.push_back(bid);
+        const std::string name = item.displayName();
+        if (name.find(needle) != std::string::npos) {
+            creativeFiltered_.push_back(item);
         }
     }
 }
@@ -189,7 +772,8 @@ void App::openCreativeInventory() {
     mouseCaptured_ = false;
     SDL_SetWindowRelativeMouseMode(window_.get(), false);
     SDL_StartTextInput(window_.get());
-    creativeCursorBlock_ = BlockId::Air;
+    creativeCursorItem_ = HotbarItem{};
+    creativeScrollRow_ = 0;
     skipInitialEChar_ = true;
     rebuildCreativeFilter();
     f32 mx = 0.0f;
@@ -202,40 +786,1090 @@ void App::openCreativeInventory() {
 
 void App::closeCreativeInventory() {
     SDL_StopTextInput(window_.get());
-    creativeCursorBlock_ = BlockId::Air;
+    creativeCursorItem_ = HotbarItem{};
     gameState_ = GameState::Playing;
     mouseCaptured_ = true;
     SDL_SetWindowRelativeMouseMode(window_.get(), true);
+}
+
+void App::openSurvivalInventory() {
+    gameState_ = GameState::SurvivalInventory;
+    mouseCaptured_ = false;
+    SDL_SetWindowRelativeMouseMode(window_.get(), false);
+    SDL_StopTextInput(window_.get());
+    craftingRecipeIndex_ = -1;
+    craftingHeldSec_ = 0.0f;
+    craftLmbHeld_ = false;
+    craftDoneWaitRelease_ = false;
+    f32 mx = 0.0f;
+    f32 my = 0.0f;
+    SDL_GetMouseState(&mx, &my);
+    const glm::vec2 fbPos = windowToFramebufferPos(mx, my);
+    mouseFbX_ = fbPos.x;
+    mouseFbY_ = fbPos.y;
+}
+
+void App::closeSurvivalInventory() {
+    if (!survivalCursorItem_.isEmpty()) {
+        (void)addItemToSurvivalInventory(hotbar_.slots, survivalBackpack_, survivalCursorItem_, hotbar_.selectedSlot);
+        survivalCursorItem_ = HotbarItem{};
+    }
+    craftingRecipeIndex_ = -1;
+    craftingHeldSec_ = 0.0f;
+    craftLmbHeld_ = false;
+    craftDoneWaitRelease_ = false;
+    gameState_ = GameState::Playing;
+    mouseCaptured_ = true;
+    SDL_SetWindowRelativeMouseMode(window_.get(), true);
+}
+
+void App::openBuildMenu(const glm::ivec3& blockPos, f32 baseY, f32 yawRad, bool alongX) {
+    pendingBuildBlockPos_ = blockPos;
+    pendingBuildBaseY_ = baseY;
+    pendingBuildYawRad_ = yawRad;
+    pendingBuildAlongX_ = alongX;
+    gameState_ = GameState::BuildMenu;
+    mouseCaptured_ = false;
+    SDL_SetWindowRelativeMouseMode(window_.get(), false);
+    f32 mx = 0.0f;
+    f32 my = 0.0f;
+    SDL_GetMouseState(&mx, &my);
+    const glm::vec2 fbPos = windowToFramebufferPos(mx, my);
+    mouseFbX_ = fbPos.x;
+    mouseFbY_ = fbPos.y;
+}
+
+void App::closeBuildMenu() {
+    gameState_ = GameState::Playing;
+    mouseCaptured_ = true;
+    SDL_SetWindowRelativeMouseMode(window_.get(), true);
+}
+
+void App::showToast(std::string msg, f32 durationSec) {
+    for (char& c : msg) {
+        c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    }
+    toastMessage_ = std::move(msg);
+    toastTimerSec_ = durationSec;
+}
+
+void App::openSaveSchematicModal() {
+    gameState_ = GameState::SaveSchematic;
+    mouseCaptured_ = false;
+    SDL_SetWindowRelativeMouseMode(window_.get(), false);
+    SDL_StartTextInput(window_.get());
+    f32 mx = 0.0f, my = 0.0f;
+    SDL_GetMouseState(&mx, &my);
+    const glm::vec2 fbPos = windowToFramebufferPos(mx, my);
+    mouseFbX_ = fbPos.x;
+    mouseFbY_ = fbPos.y;
+}
+
+void App::closeSaveSchematicModal() {
+    SDL_StopTextInput(window_.get());
+    gameState_ = GameState::Playing;
+    mouseCaptured_ = true;
+    SDL_SetWindowRelativeMouseMode(window_.get(), true);
+}
+
+void App::openLoadSchematicModal() {
+    schematicPaths_ = listSchematicFiles(std::filesystem::path("schematics"));
+    schematicLabels_.clear();
+    schematicLabels_.reserve(schematicPaths_.size());
+    for (const auto& p : schematicPaths_) {
+        std::string label = p.stem().string();
+        for (char& c : label) {
+            c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        }
+        schematicLabels_.push_back(std::move(label));
+    }
+    gameState_ = GameState::LoadSchematic;
+    mouseCaptured_ = false;
+    SDL_SetWindowRelativeMouseMode(window_.get(), false);
+    f32 mx = 0.0f, my = 0.0f;
+    SDL_GetMouseState(&mx, &my);
+    const glm::vec2 fbPos = windowToFramebufferPos(mx, my);
+    mouseFbX_ = fbPos.x;
+    mouseFbY_ = fbPos.y;
+}
+
+void App::closeLoadSchematicModal() {
+    gameState_ = GameState::Playing;
+    mouseCaptured_ = true;
+    SDL_SetWindowRelativeMouseMode(window_.get(), true);
+}
+
+void App::saveCurrentSchematic() {
+    if (!world_) {
+        closeSaveSchematicModal();
+        return;
+    }
+    std::string safeName = schematicNameInput_.empty() ? "build_01" : schematicNameInput_;
+    for (char& c : safeName) {
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-') {
+            c = '_';
+        }
+    }
+    const SchematicData data = captureSchematicRegion(
+        glm::ivec3{0, 1, 0},
+        glm::ivec3{23, 24, 23},
+        [this](i32 x, i32 y, i32 z) noexcept { return world_->getBlock(x, y, z); },
+        safeName);
+    if (data.empty()) {
+        showToast("BUILD PAD IS EMPTY - PLACE BLOCKS INSIDE WHITE BOX FIRST");
+        closeSaveSchematicModal();
+        return;
+    }
+    const std::filesystem::path dstPath = std::filesystem::path("schematics") / (safeName + ".vschem");
+    if (saveSchematicFile(dstPath, data)) {
+        char buf[128]{};
+        std::snprintf(buf, sizeof(buf), "SAVED: %s.VSCHEM (%zu BLOCKS)", safeName.c_str(), data.voxels.size());
+        showToast(buf);
+    } else {
+        showToast("FAILED TO SAVE SCHEMATIC FILE");
+    }
+    closeSaveSchematicModal();
+}
+
+void App::pasteSchematicByIndex(std::size_t idx) {
+    if (!world_ || idx >= schematicPaths_.size()) {
+        closeLoadSchematicModal();
+        return;
+    }
+    const auto loaded = loadSchematicFile(schematicPaths_[idx]);
+    if (!loaded.has_value() || loaded->empty()) {
+        showToast("FAILED TO LOAD SCHEMATIC");
+        closeLoadSchematicModal();
+        return;
+    }
+    glm::ivec3 pasteOrigin{0, 1, 0};
+    if (!schematicMode_) {
+        const glm::vec3 eye = playerEyePos();
+        const glm::vec3 dir = playerLookDir();
+        if (const auto hit = world_->raycastBlock(eye, dir, 18.0f); hit.has_value()) {
+            pasteOrigin = hit->blockPos + hit->faceNormal;
+        } else {
+            const glm::vec3 ahead = playerPos_ + glm::normalize(glm::vec3{dir.x, 0.0f, dir.z} + glm::vec3{1e-4f, 0.0f, 0.0f}) * 4.0f;
+            pasteOrigin = glm::ivec3{
+                static_cast<i32>(std::floor(ahead.x)),
+                static_cast<i32>(std::floor(playerPos_.y)),
+                static_cast<i32>(std::floor(ahead.z)),
+            };
+        }
+    }
+
+    std::vector<CompletedChunkMesh> immediate;
+    for (const SchematicVoxel& v : loaded->voxels) {
+        std::vector<CompletedChunkMesh> stepMeshes;
+        const glm::ivec3 wp = pasteOrigin + glm::ivec3{v.x, v.y, v.z};
+        if (world_->setBlock(wp.x, wp.y, wp.z, v.block, stepMeshes)) {
+            for (auto& m : stepMeshes) {
+                immediate.push_back(std::move(m));
+            }
+            clearPlantsInCell(wp, static_cast<f32>(wp.y) - 0.1f, static_cast<f32>(wp.y) + 1.1f);
+        }
+    }
+    applyImmediateChunkMeshes(immediate);
+
+    char buf[128]{};
+    std::snprintf(buf, sizeof(buf), "PASTED: %s (%zu BLOCKS)", loaded->name.c_str(), loaded->voxels.size());
+    showToast(buf);
+    closeLoadSchematicModal();
+}
+
+void App::clearSchematicPad() {
+    if (!world_ || !schematicMode_) {
+        return;
+    }
+    std::vector<CompletedChunkMesh> immediate;
+    for (i32 y = 1; y <= 24; ++y) {
+        for (i32 z = 0; z <= 23; ++z) {
+            for (i32 x = 0; x <= 23; ++x) {
+                if (isSolidBlock(world_->getBlock(x, y, z))) {
+                    std::vector<CompletedChunkMesh> stepMeshes;
+                    if (world_->setBlock(x, y, z, BlockId::Air, stepMeshes)) {
+                        for (auto& m : stepMeshes) {
+                            immediate.push_back(std::move(m));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    applyImmediateChunkMeshes(immediate);
+    structureHistory_.clear();
+    zoneDragStart_.reset();
+    architectWaypoints_.clear();
+    activeNodeDrag_.reset();
+    showToast("CLEARED SCHEMATIC BUILD PAD");
+}
+
+void App::toggleTopDownMode() {
+    if (!world_ || (!schematicMode_ && !isFlatLandWorld_)) {
+        return;
+    }
+    topDownMode_ = !topDownMode_;
+    architectWaypoints_.clear();
+    activeNodeDrag_.reset();
+    if (topDownMode_) {
+        if (schematicMode_) {
+            topDownCenterXZ_ = glm::vec2{12.0f, 12.0f};
+            topDownHeight_ = 28.0f;
+            topDownBaseY_ = 1;
+        } else {
+            topDownCenterXZ_ = glm::vec2{playerPos_.x, playerPos_.z};
+            topDownHeight_ = 42.0f;
+            const i32 px = static_cast<i32>(std::floor(playerPos_.x));
+            const i32 pz = static_cast<i32>(std::floor(playerPos_.z));
+            topDownBaseY_ = world_->sampleSurfaceHeight(px, pz) + 1;
+        }
+        mouseCaptured_ = false;
+        SDL_SetWindowRelativeMouseMode(window_.get(), false);
+        f32 mx = 0.0f, my = 0.0f;
+        SDL_GetMouseState(&mx, &my);
+        const glm::vec2 fb = windowToFramebufferPos(mx, my);
+        mouseFbX_ = fb.x;
+        mouseFbY_ = fb.y;
+        syncCameraToPlayer();
+        showToast("TOP-DOWN ARCHITECT MODE: [1] CASTLE | [2] FARMLAND | [3] VILLAGE | [M] EXIT", 4.5f);
+    } else {
+        mouseCaptured_ = true;
+        SDL_SetWindowRelativeMouseMode(window_.get(), true);
+        syncCameraToPlayer();
+        showToast("EXITED ARCHITECT MODE");
+    }
+}
+
+std::optional<glm::ivec3> App::pickTopDownGridCell() const noexcept {
+    if (!topDownMode_ || cameraEntity_ == entt::null || !registry_.valid(cameraEntity_)) {
+        return std::nullopt;
+    }
+    int fbW = 0, fbH = 0;
+    SDL_GetWindowSizeInPixels(window_.get(), &fbW, &fbH);
+    if (fbW <= 0 || fbH <= 0) {
+        return std::nullopt;
+    }
+    const auto& camT = registry_.get<const Transform>(cameraEntity_);
+    const auto& camC = registry_.get<const Camera>(cameraEntity_);
+    const f32 aspect = static_cast<f32>(fbW) / static_cast<f32>(fbH);
+    const glm::mat4 proj = glm::perspective(glm::radians(camC.fovDeg), aspect, camC.nearPlane, camC.farPlane);
+    const glm::vec3 fwd = camT.forward();
+    const glm::mat4 view = glm::lookAt(camT.position, camT.position + fwd, glm::vec3{0.0f, 1.0f, 0.0f});
+    const glm::mat4 invVP = glm::inverse(proj * view);
+
+    const f32 ndcX = (2.0f * mouseFbX_ / static_cast<f32>(fbW)) - 1.0f;
+    const f32 ndcY = 1.0f - (2.0f * mouseFbY_ / static_cast<f32>(fbH));
+    glm::vec4 nearP = invVP * glm::vec4{ndcX, ndcY, -1.0f, 1.0f};
+    glm::vec4 farP = invVP * glm::vec4{ndcX, ndcY, 1.0f, 1.0f};
+    if (std::abs(nearP.w) < 1e-6f || std::abs(farP.w) < 1e-6f) {
+        return std::nullopt;
+    }
+    const glm::vec3 ro = glm::vec3(nearP) / nearP.w;
+    const glm::vec3 rd = glm::normalize(glm::vec3(farP) / farP.w - ro);
+    if (std::abs(rd.y) < 1e-5f) {
+        return std::nullopt;
+    }
+    const f32 planeY = static_cast<f32>(topDownBaseY_);
+    const f32 t = (planeY - ro.y) / rd.y;
+    if (t <= 0.0f || t > 400.0f) {
+        return std::nullopt;
+    }
+    const glm::vec3 hit = ro + rd * t;
+    return glm::ivec3{
+        static_cast<i32>(std::floor(hit.x)),
+        topDownBaseY_,
+        static_cast<i32>(std::floor(hit.z)),
+    };
+}
+
+void App::applyStructureSideEffects(
+    const std::vector<CropSpawnIntent>& crops,
+    const std::vector<PropSpawnIntent>& props) {
+    for (const CropSpawnIntent& c : crops) {
+        if (world_ && baseBlock(world_->getBlock(c.soilPos.x, c.soilPos.y, c.soilPos.z)) == BlockId::Farmland) {
+            soilSystem_.setSoil(c.soilPos, 70.0f, 58.0f, 62.0f, 6.5f, c.soilMoisture);
+            (void)cropSystem_.plantRice(c.soilPos, c.initialStage);
+        }
+    }
+    for (const PropSpawnIntent& p : props) {
+        const glm::vec3 wp{
+            static_cast<f32>(p.blockPos.x) + 0.5f,
+            static_cast<f32>(p.blockPos.y),
+            static_cast<f32>(p.blockPos.z) + 0.5f,
+        };
+        if (p.kind == PropSpawnIntent::Kind::CampfireLit || p.kind == PropSpawnIntent::Kind::CampfireUnlit) {
+            const bool exists = std::any_of(campfires_.begin(), campfires_.end(), [&](const CampfireEntity& cf) noexcept {
+                return cf.blockPos == p.blockPos;
+            });
+            if (!exists) {
+                const bool lit = (p.kind == PropSpawnIntent::Kind::CampfireLit);
+                campfires_.push_back(CampfireEntity{p.blockPos, wp, 0.0f, lit, 1.0f, 0.0f, 0.0f, 0.0f});
+                if (lit) {
+                    thermoSystem_.addEmitter(HeatEmitter{p.blockPos, 185.0f, 3.0f});
+                }
+            }
+        } else {
+            const bool exists = std::any_of(logPiles_.begin(), logPiles_.end(), [&](const LogPileEntity& lp) noexcept {
+                return lp.blockPos == p.blockPos;
+            });
+            if (!exists) {
+                const u8 sp = (p.kind == PropSpawnIntent::Kind::LogPileBirch) ? 2U : 0U;
+                logPiles_.push_back(LogPileEntity{p.blockPos, wp, sp, 6U, p.alongX});
+            }
+        }
+    }
+}
+
+void App::revertStructureSideEffects(
+    const std::vector<CropSpawnIntent>& crops,
+    const std::vector<PropSpawnIntent>& props) {
+    for (const CropSpawnIntent& c : crops) {
+        (void)cropSystem_.removeAt(c.soilPos);
+        soilSystem_.clearSoilAt(c.soilPos);
+    }
+    for (const PropSpawnIntent& p : props) {
+        if (p.kind == PropSpawnIntent::Kind::CampfireLit || p.kind == PropSpawnIntent::Kind::CampfireUnlit) {
+            std::erase_if(campfires_, [&](const CampfireEntity& cf) noexcept { return cf.blockPos == p.blockPos; });
+            thermoSystem_.removeEmitterAt(p.blockPos);
+        } else {
+            std::erase_if(logPiles_, [&](const LogPileEntity& lp) noexcept { return lp.blockPos == p.blockPos; });
+        }
+    }
+}
+
+std::size_t App::bakeStructureStroke(ZoneStroke stroke) {
+    if (!world_) {
+        return 0U;
+    }
+    if (stroke.strokeId == 0ULL) {
+        stroke.strokeId = nextStrokeId_++;
+    }
+    StructureRuleSet rules{};
+    std::vector<ZoneStroke> existing;
+    existing.reserve(structureHistory_.activeStrokes().size());
+    for (const auto& tx : structureHistory_.activeStrokes()) {
+        existing.push_back(tx.stroke);
+    }
+
+    auto getBlock = [this](i32 x, i32 y, i32 z) noexcept -> BlockId {
+        return world_->getBlock(x, y, z);
+    };
+    const StructureBakeOutput output = structurePipeline_.generateOutput(
+        stroke, rules, static_cast<u64>(config_.world.terrain.seed), getBlock, &existing);
+    if (output.empty()) {
+        if (stroke.kind == StructureKind::MedievalVillage) {
+            showToast("VILLAGE ZONE TOO SMALL - SELECT AT LEAST 14x14 BLOCKS", 3.5f);
+        } else {
+            showToast("ZONE TOO SMALL - SELECT A LARGER AREA", 3.5f);
+        }
+        return 0U;
+    }
+
+    std::unordered_map<ChunkCoord, CompletedChunkMesh, ChunkCoordHash> latestMeshes;
+    auto setBlock = [&](i32 x, i32 y, i32 z, BlockId b) -> bool {
+        std::vector<CompletedChunkMesh> stepMeshes;
+        if (!world_->setBlock(x, y, z, b, stepMeshes)) {
+            return false;
+        }
+        const glm::ivec3 wp{x, y, z};
+        soilSystem_.clearSoilAt(wp);
+        if (isSolidBlock(b)) {
+            clearPlantsInCell(wp, static_cast<f32>(y) - 0.1f, static_cast<f32>(y) + 1.1f);
+        }
+        for (auto& m : stepMeshes) {
+            latestMeshes[m.coord] = std::move(m);
+        }
+        return true;
+    };
+
+    const std::size_t changed = structureHistory_.commitOutput(
+        stroke,
+        output,
+        getBlock,
+        setBlock,
+        [this](const std::vector<CropSpawnIntent>& c, const std::vector<PropSpawnIntent>& p) {
+            applyStructureSideEffects(c, p);
+        });
+    if (!structureHistory_.activeStrokes().empty()) {
+        selectedStrokeIndex_ = structureHistory_.activeStrokes().size() - 1U;
+    }
+
+    std::vector<CompletedChunkMesh> batch;
+    batch.reserve(latestMeshes.size());
+    for (auto& [coord, mesh] : latestMeshes) {
+        batch.push_back(std::move(mesh));
+    }
+    applyImmediateChunkMeshes(batch);
+
+    char buf[144]{};
+    std::snprintf(
+        buf,
+        sizeof(buf),
+        "BUILT %s (%zu BLOCKS, %zu CROPS) - CTRL+Z UNDO",
+        structureKindName(stroke.kind),
+        changed,
+        output.crops.size());
+    showToast(buf, 4.0f);
+    return changed;
+}
+
+std::size_t App::bakeCastlePolyline(
+    const std::vector<glm::ivec3>& waypoints,
+    bool closedLoop,
+    bool addCornerRoofs) {
+    if (!world_ || waypoints.size() < 2U) {
+        showToast("MARK AT LEAST 2 NODES FIRST");
+        return 0U;
+    }
+    ZoneStroke stroke{};
+    stroke.strokeId = nextStrokeId_++;
+    stroke.kind = architectTool_;
+    stroke.waypoints = waypoints;
+    stroke.closedLoop = closedLoop && (waypoints.size() >= 3U);
+    if (addCornerRoofs) {
+        stroke.useCustomRules = true;
+        stroke.rulesOverride.castle.addCornerRoofs = true;
+    }
+    return bakeStructureStroke(std::move(stroke));
+}
+
+std::size_t App::updateBakedStrokeNode(const ActiveNodeDrag& drag) {
+    if (!world_ || drag.strokeIndex >= structureHistory_.activeStrokes().size()) {
+        return 0U;
+    }
+    ZoneStroke updated = structureHistory_.activeStrokes()[drag.strokeIndex].stroke;
+    if (drag.isRectStroke) {
+        if (drag.nodeIndex == 0U) {
+            updated.startCorner.x = drag.currentPos.x;
+            updated.startCorner.z = drag.currentPos.z;
+        } else {
+            updated.endCorner.x = drag.currentPos.x;
+            updated.endCorner.z = drag.currentPos.z;
+        }
+    } else {
+        if (drag.nodeIndex >= updated.waypoints.size()) {
+            return 0U;
+        }
+        updated.waypoints[drag.nodeIndex].x = drag.currentPos.x;
+        updated.waypoints[drag.nodeIndex].z = drag.currentPos.z;
+    }
+
+    StructureRuleSet rules{};
+    std::vector<ZoneStroke> existing;
+    for (std::size_t i = 0; i < structureHistory_.activeStrokes().size(); ++i) {
+        if (i != drag.strokeIndex) {
+            existing.push_back(structureHistory_.activeStrokes()[i].stroke);
+        }
+    }
+    auto getBlock = [this](i32 x, i32 y, i32 z) noexcept -> BlockId {
+        return world_->getBlock(x, y, z);
+    };
+    auto generateOut = [&](const ZoneStroke& st) -> StructureBakeOutput {
+        return structurePipeline_.generateOutput(st, rules, static_cast<u64>(config_.world.terrain.seed), getBlock, &existing);
+    };
+
+    std::unordered_map<ChunkCoord, CompletedChunkMesh, ChunkCoordHash> latestMeshes;
+    auto setBlock = [&](i32 x, i32 y, i32 z, BlockId b) -> bool {
+        std::vector<CompletedChunkMesh> stepMeshes;
+        if (!world_->setBlock(x, y, z, b, stepMeshes)) {
+            return false;
+        }
+        const glm::ivec3 wp{x, y, z};
+        soilSystem_.clearSoilAt(wp);
+        if (isSolidBlock(b)) {
+            clearPlantsInCell(wp, static_cast<f32>(y) - 0.1f, static_cast<f32>(y) + 1.1f);
+        }
+        for (auto& m : stepMeshes) {
+            latestMeshes[m.coord] = std::move(m);
+        }
+        return true;
+    };
+
+    const std::size_t changed = structureHistory_.updateStrokeAt(
+        drag.strokeIndex,
+        updated,
+        generateOut,
+        getBlock,
+        setBlock,
+        [this](const std::vector<CropSpawnIntent>& c, const std::vector<PropSpawnIntent>& p) {
+            applyStructureSideEffects(c, p);
+        },
+        [this](const std::vector<CropSpawnIntent>& c, const std::vector<PropSpawnIntent>& p) {
+            revertStructureSideEffects(c, p);
+        });
+    selectedStrokeIndex_ = drag.strokeIndex;
+
+    std::vector<CompletedChunkMesh> batch;
+    batch.reserve(latestMeshes.size());
+    for (auto& [coord, mesh] : latestMeshes) {
+        batch.push_back(std::move(mesh));
+    }
+    applyImmediateChunkMeshes(batch);
+
+    char buf[128]{};
+    std::snprintf(buf, sizeof(buf), "ADJUSTED %s NODE -> (%d, %d) (%zu BLOCKS)", structureKindName(updated.kind), drag.currentPos.x, drag.currentPos.z, changed);
+    showToast(buf, 3.0f);
+    return changed;
+}
+
+std::size_t App::rerollSelectedStroke() {
+    if (!world_ || structureHistory_.activeStrokes().empty()) {
+        showToast("NO ZONE SELECTED TO REROLL");
+        return 0U;
+    }
+    const std::size_t idx = (selectedStrokeIndex_.has_value() && *selectedStrokeIndex_ < structureHistory_.activeStrokes().size())
+        ? *selectedStrokeIndex_
+        : (structureHistory_.activeStrokes().size() - 1U);
+    ZoneStroke updated = structureHistory_.activeStrokes()[idx].stroke;
+    ++updated.seedOffset;
+
+    StructureRuleSet rules{};
+    auto getBlock = [this](i32 x, i32 y, i32 z) noexcept -> BlockId {
+        return world_->getBlock(x, y, z);
+    };
+    auto generateOut = [&](const ZoneStroke& st) -> StructureBakeOutput {
+        return structurePipeline_.generateOutput(st, rules, static_cast<u64>(config_.world.terrain.seed), getBlock);
+    };
+    std::unordered_map<ChunkCoord, CompletedChunkMesh, ChunkCoordHash> latestMeshes;
+    auto setBlock = [&](i32 x, i32 y, i32 z, BlockId b) -> bool {
+        std::vector<CompletedChunkMesh> stepMeshes;
+        if (!world_->setBlock(x, y, z, b, stepMeshes)) return false;
+        for (auto& m : stepMeshes) latestMeshes[m.coord] = std::move(m);
+        return true;
+    };
+
+    const std::size_t changed = structureHistory_.updateStrokeAt(
+        idx,
+        updated,
+        generateOut,
+        getBlock,
+        setBlock,
+        [this](const std::vector<CropSpawnIntent>& c, const std::vector<PropSpawnIntent>& p) { applyStructureSideEffects(c, p); },
+        [this](const std::vector<CropSpawnIntent>& c, const std::vector<PropSpawnIntent>& p) { revertStructureSideEffects(c, p); });
+
+    std::vector<CompletedChunkMesh> batch;
+    batch.reserve(latestMeshes.size());
+    for (auto& [coord, mesh] : latestMeshes) batch.push_back(std::move(mesh));
+    applyImmediateChunkMeshes(batch);
+
+    char buf[128]{};
+    std::snprintf(buf, sizeof(buf), "REROLLED %s SEED #%llu (%zu BLOCKS)",
+                  structureKindName(updated.kind),
+                  static_cast<unsigned long long>(updated.seedOffset),
+                  changed);
+    showToast(buf, 3.0f);
+    return changed;
+}
+
+std::size_t App::deleteSelectedStroke() {
+    if (!world_ || structureHistory_.activeStrokes().empty()) {
+        showToast("NO ZONE SELECTED TO DELETE");
+        return 0U;
+    }
+    const std::size_t idx = (selectedStrokeIndex_.has_value() && *selectedStrokeIndex_ < structureHistory_.activeStrokes().size())
+        ? *selectedStrokeIndex_
+        : (structureHistory_.activeStrokes().size() - 1U);
+    std::unordered_map<ChunkCoord, CompletedChunkMesh, ChunkCoordHash> latestMeshes;
+    const std::size_t reverted = structureHistory_.removeStrokeAt(
+        idx,
+        [&](i32 x, i32 y, i32 z, BlockId b) -> bool {
+            std::vector<CompletedChunkMesh> stepMeshes;
+            if (!world_->setBlock(x, y, z, b, stepMeshes)) return false;
+            for (auto& m : stepMeshes) latestMeshes[m.coord] = std::move(m);
+            return true;
+        },
+        [this](const std::vector<CropSpawnIntent>& c, const std::vector<PropSpawnIntent>& p) {
+            revertStructureSideEffects(c, p);
+        });
+    if (structureHistory_.activeStrokes().empty()) {
+        selectedStrokeIndex_.reset();
+    } else {
+        selectedStrokeIndex_ = structureHistory_.activeStrokes().size() - 1U;
+    }
+    std::vector<CompletedChunkMesh> batch;
+    batch.reserve(latestMeshes.size());
+    for (auto& [coord, mesh] : latestMeshes) batch.push_back(std::move(mesh));
+    applyImmediateChunkMeshes(batch);
+    char buf[96]{};
+    std::snprintf(buf, sizeof(buf), "DELETED ZONE (%zu BLOCKS RESTORED - CTRL+Y REDO)", reverted);
+    showToast(buf, 3.2f);
+    return reverted;
+}
+
+void App::updateAutoWorldSettlements() {
+    if (!enableAutoWorldSettlements_ || !world_ || schematicMode_ || isFlatLandWorld_ || config_.smokeTest) {
+        return;
+    }
+    const i32 pRegX = floorDiv(static_cast<i32>(std::floor(playerPos_.x)), kSettlementRegionSize);
+    const i32 pRegZ = floorDiv(static_cast<i32>(std::floor(playerPos_.z)), kSettlementRegionSize);
+
+    for (i32 dz = -1; dz <= 1; ++dz) {
+        for (i32 dx = -1; dx <= 1; ++dx) {
+            const RegionCoord rc{pRegX + dx, pRegZ + dz};
+            if (evaluatedSettlementRegions_.contains(rc)) {
+                continue;
+            }
+            evaluatedSettlementRegions_.emplace(rc, true);
+            auto planned = planWorldSettlementsInRegion(
+                rc.x,
+                rc.z,
+                static_cast<u64>(config_.world.terrain.seed),
+                [this](i32 wx, i32 wz) noexcept { return world_->sampleSurfaceHeight(wx, wz); },
+                [this](f32 wx, f32 wz) { return world_->sampleBiomeAt(wx, wz); },
+                [this](f32 wx, f32 wz) { return world_->sampleWaterForce(wx, wz).hasWater; });
+            for (auto& s : planned) {
+                pendingWorldSettlements_.push_back(std::move(s));
+            }
+        }
+    }
+
+    // Bake at most 1 nearby planned settlement when its center & boundary chunks are loaded
+    for (auto it = pendingWorldSettlements_.begin(); it != pendingWorldSettlements_.end(); ++it) {
+        const glm::vec2 d{
+            static_cast<f32>(it->anchorPos.x) - playerPos_.x,
+            static_cast<f32>(it->anchorPos.z) - playerPos_.z,
+        };
+        if (d.x * d.x + d.y * d.y > 140.0f * 140.0f) {
+            continue;
+        }
+        const ChunkCoord centerCc = worldToChunkCoord(
+            static_cast<f32>(it->anchorPos.x),
+            static_cast<f32>(it->anchorPos.y),
+            static_cast<f32>(it->anchorPos.z));
+        bool chunksReady = true;
+        for (i32 cz = -1; cz <= 1 && chunksReady; ++cz) {
+            for (i32 cx = -1; cx <= 1; ++cx) {
+                if (!chunkEntities_.contains(ChunkCoord{centerCc.x + cx, centerCc.y, centerCc.z + cz})) {
+                    chunksReady = false;
+                    break;
+                }
+            }
+        }
+        if (!chunksReady) {
+            continue;
+        }
+
+        const PlannedWorldSettlement ready = std::move(*it);
+        pendingWorldSettlements_.erase(it);
+
+        for (ZoneStroke st : ready.strokes) {
+            (void)bakeStructureStroke(std::move(st));
+        }
+        char buf[128]{};
+        std::snprintf(
+            buf,
+            sizeof(buf),
+            "DISCOVERED %s AT (%d, %d)",
+            structureKindName(ready.primaryKind),
+            ready.anchorPos.x,
+            ready.anchorPos.z);
+        showToast(buf, 4.5f);
+        break;
+    }
+}
+
+std::size_t App::bakeCastleZone(const glm::ivec3& c0, const glm::ivec3& c1, bool addCornerRoofs) {
+    if (!world_) {
+        return 0U;
+    }
+    ZoneStroke stroke{};
+    stroke.strokeId = nextStrokeId_++;
+    stroke.kind = architectTool_;
+    stroke.startCorner = c0;
+    stroke.endCorner = c1;
+    if (addCornerRoofs) {
+        stroke.useCustomRules = true;
+        stroke.rulesOverride.castle.addCornerRoofs = true;
+    }
+    return bakeStructureStroke(std::move(stroke));
+}
+
+std::size_t App::undoLastStructure() {
+    if (!world_ || !structureHistory_.canUndo()) {
+        showToast("NOTHING TO UNDO");
+        return 0U;
+    }
+    std::unordered_map<ChunkCoord, CompletedChunkMesh, ChunkCoordHash> latestMeshes;
+    const std::size_t reverted = structureHistory_.undo(
+        [&](i32 x, i32 y, i32 z, BlockId b) -> bool {
+            std::vector<CompletedChunkMesh> stepMeshes;
+            if (!world_->setBlock(x, y, z, b, stepMeshes)) {
+                return false;
+            }
+            for (auto& m : stepMeshes) {
+                latestMeshes[m.coord] = std::move(m);
+            }
+            return true;
+        },
+        [this](const std::vector<CropSpawnIntent>& c, const std::vector<PropSpawnIntent>& p) {
+            revertStructureSideEffects(c, p);
+        });
+    if (structureHistory_.activeStrokes().empty()) {
+        selectedStrokeIndex_.reset();
+    } else {
+        selectedStrokeIndex_ = structureHistory_.activeStrokes().size() - 1U;
+    }
+    std::vector<CompletedChunkMesh> batch;
+    batch.reserve(latestMeshes.size());
+    for (auto& [coord, mesh] : latestMeshes) {
+        batch.push_back(std::move(mesh));
+    }
+    applyImmediateChunkMeshes(batch);
+    char buf[96]{};
+    std::snprintf(buf, sizeof(buf), "UNDO STROKE (%zu BLOCKS RESTORED)", reverted);
+    showToast(buf);
+    return reverted;
+}
+
+std::size_t App::redoLastStructure() {
+    if (!world_ || !structureHistory_.canRedo()) {
+        showToast("NOTHING TO REDO");
+        return 0U;
+    }
+    std::unordered_map<ChunkCoord, CompletedChunkMesh, ChunkCoordHash> latestMeshes;
+    const std::size_t applied = structureHistory_.redo(
+        [&](i32 x, i32 y, i32 z, BlockId b) -> bool {
+            std::vector<CompletedChunkMesh> stepMeshes;
+            if (!world_->setBlock(x, y, z, b, stepMeshes)) {
+                return false;
+            }
+            for (auto& m : stepMeshes) {
+                latestMeshes[m.coord] = std::move(m);
+            }
+            return true;
+        },
+        [this](const std::vector<CropSpawnIntent>& c, const std::vector<PropSpawnIntent>& p) {
+            applyStructureSideEffects(c, p);
+        });
+    if (!structureHistory_.activeStrokes().empty()) {
+        selectedStrokeIndex_ = structureHistory_.activeStrokes().size() - 1U;
+    }
+    std::vector<CompletedChunkMesh> batch;
+    batch.reserve(latestMeshes.size());
+    for (auto& [coord, mesh] : latestMeshes) {
+        batch.push_back(std::move(mesh));
+    }
+    applyImmediateChunkMeshes(batch);
+    char buf[96]{};
+    std::snprintf(buf, sizeof(buf), "REDO STROKE (%zu BLOCKS APPLIED)", applied);
+    showToast(buf);
+    return applied;
+}
+
+void App::placeGhostBlueprint(BlueprintKind kind) {
+    const glm::ivec3 dst = pendingBuildBlockPos_;
+    const bool occupied =
+        std::any_of(campfires_.begin(), campfires_.end(), [&](const CampfireEntity& c) noexcept { return c.blockPos == dst; }) ||
+        std::any_of(logPiles_.begin(), logPiles_.end(), [&](const LogPileEntity& l) noexcept { return l.blockPos == dst; }) ||
+        std::any_of(ghostBlueprints_.begin(), ghostBlueprints_.end(), [&](const GhostBlueprintEntity& g) noexcept { return g.blockPos == dst; });
+    if (!occupied) {
+        const BlueprintDef& def = blueprintDef(kind);
+        ghostBlueprints_.push_back(GhostBlueprintEntity{
+            kind,
+            dst,
+            glm::vec3{static_cast<f32>(dst.x) + 0.5f, pendingBuildBaseY_, static_cast<f32>(dst.z) + 0.5f},
+            pendingBuildYawRad_,
+            pendingBuildAlongX_,
+            0U,
+            def.stonesRequired,
+            0U,
+            def.logsRequired,
+            0U,
+        });
+        clearPlantsInCell(dst, pendingBuildBaseY_ - 0.15f, pendingBuildBaseY_ + 1.0f);
+        startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
+    }
+    closeBuildMenu();
 }
 
 void App::finalizeLoadedWorld(PendingWorldInit&& init) {
     world_ = std::move(init.world);
     lodWorld_ = std::move(init.lodWorld);
     cameraEntity_ = registry_.create();
+
+    cameraMode_ = CameraMode::FirstPerson;
+    playerLookYawDeg_ = init.scenic.yawDeg;
+    playerLookPitchDeg_ = config_.smokeTest ? init.scenic.pitchDeg : -8.0f;
+    playerBodyYawDeg_ = playerLookYawDeg_;
+    playerVel_ = glm::vec3{0.0f};
+    playerAnimTimeSec_ = 0.0f;
+    playerLocomotion01_ = 0.0f;
+    playerIsRunning_ = false;
+    playerStance_ = PlayerStance::Standing;
+    playerToggleStance_ = PlayerStance::Standing;
+    playerCurrentHeight_ = 1.78f;
+    playerCurrentEyeHeight_ = 1.62f;
+    playerSneakBlend_ = 0.0f;
+    playerCrouchBlend_ = 0.0f;
+    playerProneBlend_ = 0.0f;
+    playerCombat_ = CombatRuntimeState{};
+    playerCombatPose_ = CombatAnimPose{};
+    if (const ShieldConfig* sh = activePlayerCombatShield()) {
+        playerCombat_.shieldDurability = sh->maxDurability;
+    }
+    skeletons_.clear();
+    skeletonDebris_.clear();
+    skeletonDebrisRenderList_.clear();
+    damagePopups_.clear();
+    damagePopupRenderList_.clear();
+    rmbHeld_ = false;
+    combatLmbPressed_ = false;
+    combatLmbReleased_ = false;
+    combatStabPulse_ = false;
+    playerSwingTimer_ = 0.0f;
+    lastSpacePressSec_ = -10.0f;
+
+    const i32 sx = static_cast<i32>(std::floor(init.scenic.cameraPos.x));
+    const i32 sz = static_cast<i32>(std::floor(init.scenic.cameraPos.z));
+    const i32 surfaceY = world_->sampleSurfaceHeight(sx, sz);
+    worldSpawnPos_ = glm::vec3{
+        init.scenic.cameraPos.x,
+        static_cast<f32>(surfaceY + 1) + 0.05f,
+        init.scenic.cameraPos.z,
+    };
+    worldSpawnYawDeg_ = init.scenic.yawDeg;
+
+    if (config_.smokeTest) {
+        playerFlyMode_ = true;
+        playerOnGround_ = false;
+        playerPos_ = init.scenic.cameraPos - glm::vec3{0.0f, 1.62f, 0.0f};
+    } else if (activeWorldMeta_.has_value() && activeWorldMeta_->hasSavedPlayer) {
+        playerPos_ = activeWorldMeta_->playerPos;
+        playerLookYawDeg_ = activeWorldMeta_->yawDeg;
+        playerLookPitchDeg_ = activeWorldMeta_->pitchDeg;
+        playerBodyYawDeg_ = playerLookYawDeg_;
+        skyCycle_.setTimeOfDay01(activeWorldMeta_->timeOfDay01);
+        playerHealth_ = (activeWorldMeta_->health > 0.0f) ? activeWorldMeta_->health : 100.0f;
+        playerHunger_ = activeWorldMeta_->hunger;
+        hotbar_.slots = activeWorldMeta_->hotbar;
+        survivalBackpack_ = activeWorldMeta_->backpack;
+        hotbar_.selectedSlot = std::min<std::size_t>(activeWorldMeta_->selectedSlot, hotbar_.slots.size() - 1U);
+        backHolster_ = resolveSmartBackHolsterSlots(hotbar_.slots, BackHolsterAssignment{});
+        toolHolstered_ = false;
+        equipAnimPhase_ = EquipAnimPhase::None;
+        playerFlyMode_ = false;
+        playerOnGround_ = false;
+    } else {
+        playerPos_ = worldSpawnPos_;
+        playerFlyMode_ = false;
+        playerOnGround_ = false;
+        playerHealth_ = 100.0f;
+        playerHunger_ = 100.0f;
+        // Survival starts completely empty-handed (user choice 1B!)
+        hotbar_ = HotbarState{};
+    backHolster_ = BackHolsterAssignment{};
+    toolHolstered_ = false;
+    equipAnimPhase_ = EquipAnimPhase::None;
+    equipAnimTimerSec_ = 0.0f;
+    equipVisualHeldItem_ = HotbarItem{};
+    equipVisualHeldSlot_ = BackHolsterAssignment::kNone;
+    equipVisualInHand_ = false;
+    equipHandoffDone_ = false;
+    equipDrawAfterHolster_ = false;
+        survivalBackpack_ = {};
+    }
+    wasAirborne_ = false;
+    fallStartY_ = playerPos_.y;
+
+    // Restore persisted Campfires, Log Piles, Crops & Felled Trees from edits.dat
+    for (const SavedCampfire& sc : init.loadedEdits.campfires) {
+        campfires_.push_back(CampfireEntity{sc.blockPos, sc.worldPos, sc.yawRad, sc.lit, sc.fuel, sc.charAmount, 0.0f, 0.0f});
+        if (sc.lit && sc.fuel > 0.02f) {
+            thermoSystem_.addEmitter(HeatEmitter{sc.blockPos, 170.0f, 0.85f});
+        }
+    }
+    for (const SavedLogPile& sl : init.loadedEdits.logPiles) {
+        logPiles_.push_back(LogPileEntity{sl.blockPos, sl.basePos, sl.species, sl.count, sl.alongX});
+    }
+    for (const SavedCrop& cr : init.loadedEdits.crops) {
+        cropSystem_.restoreCrop(cr.soilPos, cr.stage, cr.stageProgress);
+    }
+    for (const u64 tk : init.loadedEdits.felledTreeKeys) {
+        felledTreeKeys_.insert(tk);
+    }
+
     registry_.emplace<Transform>(cameraEntity_, Transform{
-        init.scenic.cameraPos,
-        init.scenic.yawDeg,
-        init.scenic.pitchDeg,
+        playerEyePos(),
+        playerLookYawDeg_,
+        playerLookPitchDeg_,
     });
-    registry_.emplace<Camera>(cameraEntity_, Camera{65.0f, 0.1f, 9600.0f});
+    registry_.emplace<Camera>(cameraEntity_, Camera{65.0f, 0.08f, 9600.0f});
+    syncCameraToPlayer();
 }
 
-void App::beginWorldLoad(bool flatLand) {
+void App::beginWorldLoad(bool flatLand, bool schematicMode) {
     unloadWorld();
+    activeGameMode_ = GameMode::Creative;
+    isFlatLandWorld_ = flatLand;
+    schematicMode_ = schematicMode;
     gameState_ = GameState::LoadingWorld;
     mouseCaptured_ = false;
     SDL_SetWindowRelativeMouseMode(window_.get(), false);
     loadingProgress_ = 0.04f;
     loadingElapsedSec_ = 0.0f;
-    loadingStage_ = flatLand ? "INITIALIZING FLATLAND WORLD..." : "INITIALIZING WORLD AND HYDROLOGY...";
+    loadingTitle_ = schematicMode ? "SCHEMATIC EDITOR" : "GENERATING WORLD";
+    loadingSubtitle_ = schematicMode
+        ? "CREATIVE  |  SCHEMATIC BUILD PAD"
+        : (flatLand
+            ? ("CREATIVE  |  FLATLAND  |  SEED " + std::to_string(config_.world.terrain.seed))
+            : ("CREATIVE  |  NORMAL  |  SEED " + std::to_string(config_.world.terrain.seed)));
+    loadingStage_ = schematicMode
+        ? "INITIALIZING SCHEMATIC BUILD PAD..."
+        : (flatLand ? "INITIALIZING FLATLAND GENERATOR..." : "BUILDING NOISE & RIVER HYDROLOGY...");
+    loadingDetail_ = flatLand
+        ? "PREPARING FLAT TERRAIN CHUNK WORKER POOL"
+        : "SIMULATING CONTINENTS, CLIMATE LAYERS & WATERSHEDS";
+    loadingStepIndex_ = 0;
+
+    auto setAsyncStatus = [this](std::string stage, std::string detail, i32 stepIdx, f32 minProg) {
+        std::scoped_lock lock(worldInitMutex_);
+        asyncLoadingStage_ = std::move(stage);
+        asyncLoadingDetail_ = std::move(detail);
+        asyncLoadingStepIndex_ = stepIdx;
+        asyncLoadingMinProgress_ = minProg;
+    };
+    setAsyncStatus(loadingStage_, loadingDetail_, 0, 0.04f);
 
     ChunkWorldConfig worldCfg = config_.world;
     worldCfg.terrain.flatLand = flatLand;
-    worldInitThread_ = std::jthread([this, worldCfg](std::stop_token) {
+    worldInitThread_ = std::jthread([this, worldCfg, schematicMode, setAsyncStatus](std::stop_token) {
         PendingWorldInit init{};
+        setAsyncStatus(
+            schematicMode ? "INITIALIZING SCHEMATIC PAD..." : "SIMULATING TERRAIN & HYDROLOGY...",
+            worldCfg.terrain.flatLand
+                ? "ALLOCATING FLATLAND CHUNK WORKERS"
+                : ("SEED " + std::to_string(worldCfg.terrain.seed) + " - CONTINENTS, BIOMES & RIVERS"),
+            0,
+            0.08f);
         init.world = std::make_unique<ChunkWorld>(worldCfg);
+
+        setAsyncStatus(
+            "INITIALIZING DISTANT LOD TERRAIN...",
+            "BINDING HYDROLOGY CACHE TO LOD WORKERS",
+            1,
+            0.22f);
         init.lodWorld = std::make_unique<LodWorld>(worldCfg.terrain, 4U, init.world->hydrology());
+
+        setAsyncStatus(
+            "SCANNING FOR SCENIC SPAWN...",
+            "EVALUATING COASTLINES, MEADOWS & FLAT GROUND",
+            1,
+            0.30f);
         init.scenic = init.world->findScenicSpawn();
+        {
+            const BiomeId spawnBiome = init.world->sampleBiomeAt(init.scenic.cameraPos.x, init.scenic.cameraPos.z);
+            char spawnBuf[128]{};
+            std::snprintf(
+                spawnBuf,
+                sizeof(spawnBuf),
+                "SPAWN READY: %s (X %.0f, Z %.0f)",
+                biomeName(spawnBiome),
+                init.scenic.cameraPos.x,
+                init.scenic.cameraPos.z);
+            setAsyncStatus("FINALIZING WORLD STATE...", spawnBuf, 2, 0.36f);
+        }
+        init.ready = true;
+        std::scoped_lock lock(worldInitMutex_);
+        pendingWorld_ = std::move(init);
+    });
+}
+
+void App::beginWorldLoadFromMeta(const WorldMetadata& meta) {
+    unloadWorld();
+    activeWorldMeta_ = meta;
+    activeGameMode_ = meta.mode;
+    isFlatLandWorld_ = meta.flatLand;
+    schematicMode_ = false;
+    gameState_ = GameState::LoadingWorld;
+    mouseCaptured_ = false;
+    SDL_SetWindowRelativeMouseMode(window_.get(), false);
+    loadingProgress_ = 0.04f;
+    loadingElapsedSec_ = 0.0f;
+    loadingTitle_ = meta.hasSavedPlayer ? "LOADING WORLD" : "GENERATING WORLD";
+    loadingSubtitle_ = meta.name + "  |  " + gameModeName(meta.mode) + "  |  " +
+                       (meta.flatLand ? "FLATLAND" : "NORMAL") + "  |  SEED " + std::to_string(meta.seed);
+    loadingStage_ = meta.flatLand ? "INITIALIZING FLATLAND GENERATOR..." : "BUILDING NOISE & RIVER HYDROLOGY...";
+    loadingDetail_ = meta.flatLand
+        ? "PREPARING FLAT TERRAIN WORKER POOL"
+        : "SIMULATING CONTINENTS, CLIMATE LAYERS & WATERSHEDS";
+    loadingStepIndex_ = 0;
+
+    auto setAsyncStatus = [this](std::string stage, std::string detail, i32 stepIdx, f32 minProg) {
+        std::scoped_lock lock(worldInitMutex_);
+        asyncLoadingStage_ = std::move(stage);
+        asyncLoadingDetail_ = std::move(detail);
+        asyncLoadingStepIndex_ = stepIdx;
+        asyncLoadingMinProgress_ = minProg;
+    };
+    setAsyncStatus(loadingStage_, loadingDetail_, 0, 0.04f);
+
+    ChunkWorldConfig worldCfg = config_.world;
+    worldCfg.terrain.flatLand = meta.flatLand;
+    worldCfg.terrain.seed = meta.seed;
+    const std::filesystem::path dir = worldsDir_;
+    const std::string worldId = meta.id;
+    const bool hasSavedPlayer = meta.hasSavedPlayer;
+    const glm::vec3 savedPlayerPos = meta.playerPos;
+    worldInitThread_ = std::jthread([this, worldCfg, dir, worldId, hasSavedPlayer, savedPlayerPos, setAsyncStatus](std::stop_token) {
+        PendingWorldInit init{};
+        setAsyncStatus(
+            worldCfg.terrain.flatLand ? "INITIALIZING FLATLAND GENERATOR..." : "SIMULATING TERRAIN & HYDROLOGY...",
+            worldCfg.terrain.flatLand
+                ? "ALLOCATING FLATLAND CHUNK WORKERS"
+                : ("SEED " + std::to_string(worldCfg.terrain.seed) + " - CONTINENTS, BIOMES & RIVERS"),
+            0,
+            0.08f);
+        init.world = std::make_unique<ChunkWorld>(worldCfg);
+
+        setAsyncStatus(
+            "LOADING SAVED WORLD EDITS...",
+            "READING EDITS.DAT (BLOCKS, CAMPFIRES, CROPS, TREES)",
+            1,
+            0.20f);
+        init.loadedEdits = loadWorldEdits(dir, worldId);
+        if (!init.loadedEdits.blocks.empty()) {
+            init.world->loadBlockEdits(init.loadedEdits.blocks);
+        }
+        {
+            char editBuf[128]{};
+            if (init.loadedEdits.blocks.empty() && init.loadedEdits.campfires.empty() &&
+                init.loadedEdits.crops.empty() && init.loadedEdits.felledTreeKeys.empty()) {
+                std::snprintf(editBuf, sizeof(editBuf), "FRESH WORLD - ZERO SAVED BLOCK DELTAS");
+            } else {
+                std::snprintf(
+                    editBuf,
+                    sizeof(editBuf),
+                    "RESTORED %zu BLOCKS, %zu CAMPFIRES, %zu CROPS, %zu TREES",
+                    init.loadedEdits.blocks.size(),
+                    init.loadedEdits.campfires.size(),
+                    init.loadedEdits.crops.size(),
+                    init.loadedEdits.felledTreeKeys.size());
+            }
+            setAsyncStatus("INITIALIZING DISTANT LOD TERRAIN...", editBuf, 1, 0.28f);
+        }
+        init.lodWorld = std::make_unique<LodWorld>(worldCfg.terrain, 4U, init.world->hydrology());
+
+        setAsyncStatus(
+            hasSavedPlayer ? "RESTORING PLAYER LOCATION..." : "SCANNING FOR SCENIC SPAWN...",
+            hasSavedPlayer ? "PREPARING CHUNK STREAMING AROUND SAVED POSITION" : "EVALUATING COASTLINES, MEADOWS & FLAT GROUND",
+            1,
+            0.33f);
+        init.scenic = init.world->findScenicSpawn();
+        {
+            const f32 sx = hasSavedPlayer ? savedPlayerPos.x : init.scenic.cameraPos.x;
+            const f32 sz = hasSavedPlayer ? savedPlayerPos.z : init.scenic.cameraPos.z;
+            const BiomeId spawnBiome = init.world->sampleBiomeAt(sx, sz);
+            char spawnBuf[128]{};
+            std::snprintf(
+                spawnBuf,
+                sizeof(spawnBuf),
+                "%s: %s (X %.0f, Z %.0f)",
+                hasSavedPlayer ? "PLAYER POSITION" : "SPAWN FOUND",
+                biomeName(spawnBiome),
+                sx,
+                sz);
+            setAsyncStatus("STARTING CHUNK STREAMING...", spawnBuf, 2, 0.38f);
+        }
         init.ready = true;
         std::scoped_lock lock(worldInitMutex_);
         pendingWorld_ = std::move(init);
@@ -528,6 +2162,55 @@ std::optional<App::LogPileHit> App::raycastLogPile(
     return best;
 }
 
+std::optional<App::GhostBlueprintHit> App::raycastGhostBlueprint(
+    const glm::vec3& origin,
+    const glm::vec3& dir,
+    f32 maxDistance) const noexcept {
+    const f32 len = glm::length(dir);
+    if (len < 1e-6f || maxDistance <= 0.0f || ghostBlueprints_.empty()) {
+        return std::nullopt;
+    }
+    const glm::vec3 d = dir / len;
+
+    std::optional<GhostBlueprintHit> best;
+    f32 bestT = maxDistance;
+    for (std::size_t i = 0; i < ghostBlueprints_.size(); ++i) {
+        const GhostBlueprintEntity& gb = ghostBlueprints_[i];
+        const f32 halfW = 0.52f;
+        const f32 h = (gb.kind == BlueprintKind::Campfire) ? 0.55f : 0.34f;
+        const glm::vec3 bMin = gb.worldPos + glm::vec3{-halfW, 0.0f, -halfW};
+        const glm::vec3 bMax = gb.worldPos + glm::vec3{ halfW, h,     halfW};
+
+        f32 tMin = 0.0f;
+        f32 tMax = bestT;
+        bool ok = true;
+        for (int a = 0; a < 3; ++a) {
+            if (std::abs(d[a]) < 1e-7f) {
+                if (origin[a] < bMin[a] || origin[a] > bMax[a]) {
+                    ok = false;
+                    break;
+                }
+            } else {
+                const f32 invD = 1.0f / d[a];
+                f32 t0 = (bMin[a] - origin[a]) * invD;
+                f32 t1 = (bMax[a] - origin[a]) * invD;
+                if (t0 > t1) std::swap(t0, t1);
+                tMin = std::max(tMin, t0);
+                tMax = std::min(tMax, t1);
+                if (tMin > tMax) {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if (ok && tMin >= 0.0f && tMin < bestT) {
+            bestT = tMin;
+            best = GhostBlueprintHit{i, gb.blockPos, bMin, bMax, tMin};
+        }
+    }
+    return best;
+}
+
 void App::updateCampfireParticles(f32 dt, const WindSample& localWind) {
     if (dt <= 0.0f || !world_) {
         return;
@@ -644,8 +2327,42 @@ void App::updateCampfireParticles(f32 dt, const WindSample& localWind) {
         if (!isSolidBlock(b)) {
             return false;
         }
+        const f32 lx = p.x - static_cast<f32>(ix);
         const f32 ly = p.y - static_cast<f32>(iy);
-        return ly >= blockMinHeight(b) && ly <= blockTopHeight(b);
+        const f32 lz = p.z - static_cast<f32>(iz);
+        if (isRoof(b)) {
+            const CornerKind ck = resolveDirectionalCorner(
+                b,
+                world_->getBlock(ix, iy, iz - 1),
+                world_->getBlock(ix, iy, iz + 1),
+                world_->getBlock(ix - 1, iy, iz),
+                world_->getBlock(ix + 1, iy, iz));
+            return ly >= 0.0f && ly <= roofSurfaceY(blockShape(b), ck, lx, lz);
+        }
+        if (isWall(b) || isPillar(b) || isStair(b)) {
+            const BlockId bN = world_->getBlock(ix, iy, iz - 1);
+            const BlockId bS = world_->getBlock(ix, iy, iz + 1);
+            const BlockId bW = world_->getBlock(ix - 1, iy, iz);
+            const BlockId bE = world_->getBlock(ix + 1, iy, iz);
+            const BlockBoxList boxes = isWall(b)
+                ? resolveWallBoxes(b, bN, bS, bW, bE)
+                : (isPillar(b)
+                    ? resolvePillarBoxes(bN, bS, bW, bE)
+                    : resolveStairCollisionBoxes(b, resolveDirectionalCorner(b, bN, bS, bW, bE)));
+            for (u8 i = 0U; i < boxes.count; ++i) {
+                const BlockLocalBounds& bb = boxes.boxes[i];
+                if (lx >= bb.minX && lx <= bb.maxX &&
+                    ly >= bb.minY && ly <= bb.maxY &&
+                    lz >= bb.minZ && lz <= bb.maxZ) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        const BlockLocalBounds bb = blockLocalBounds(b);
+        return lx >= bb.minX && lx <= bb.maxX &&
+               ly >= bb.minY && ly <= bb.maxY &&
+               lz >= bb.minZ && lz <= bb.maxZ;
     };
 
     // Advance particles with per-particle wind sheltering + 3D voxel wall/ceiling collision!
@@ -699,36 +2416,194 @@ void App::handleEvents() {
     SDL_Event ev{};
     while (SDL_PollEvent(&ev)) {
         if (ev.type == SDL_EVENT_QUIT) {
+            saveActiveWorld();
             running_ = false;
             continue;
         }
 
-        // Main Menu & Loading Screen input handling
-        if (gameState_ == GameState::MainMenu || gameState_ == GameState::LoadingWorld) {
+        // Front-end Menu & Loading Screen input handling (MainMenu, SinglePlayerWorlds, CreateWorld, MultiPlayer)
+        if (gameState_ == GameState::MainMenu ||
+            gameState_ == GameState::SinglePlayerWorlds ||
+            gameState_ == GameState::CreateWorld ||
+            gameState_ == GameState::MultiPlayer ||
+            gameState_ == GameState::LoadingWorld) {
             if (ev.type == SDL_EVENT_MOUSE_MOTION) {
                 const glm::vec2 fbPos = windowToFramebufferPos(ev.motion.x, ev.motion.y);
                 mouseFbX_ = fbPos.x;
                 mouseFbY_ = fbPos.y;
-            } else if (ev.type == SDL_EVENT_KEY_DOWN && ev.key.key == SDLK_ESCAPE && !ev.key.repeat) {
-                if (gameState_ == GameState::MainMenu) {
-                    running_ = false;
+            } else if (ev.type == SDL_EVENT_MOUSE_WHEEL && gameState_ == GameState::SinglePlayerWorlds) {
+                const i32 maxScroll = std::max(
+                    0,
+                    static_cast<i32>(savedWorlds_.size()) - static_cast<i32>(SinglePlayerLayout::kMaxVisible));
+                if (ev.wheel.y < 0.0f) {
+                    worldListScroll_ = std::min(maxScroll, worldListScroll_ + 1);
+                } else if (ev.wheel.y > 0.0f) {
+                    worldListScroll_ = std::max(0, worldListScroll_ - 1);
                 }
-            } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
-                       ev.button.button == SDL_BUTTON_LEFT &&
-                       gameState_ == GameState::MainMenu) {
+            } else if (ev.type == SDL_EVENT_TEXT_INPUT && gameState_ == GameState::CreateWorld) {
+                std::string& dstStr = (createWorldFocusedField_ == 0) ? createWorldName_ : createWorldSeed_;
+                const std::size_t maxLen = (createWorldFocusedField_ == 0) ? 28U : 24U;
+                for (const char* p = ev.text.text; p != nullptr && *p != '\0'; ++p) {
+                    const unsigned char uc = static_cast<unsigned char>(*p);
+                    if (uc >= 32U && uc < 127U && *p != '=' && dstStr.size() < maxLen) {
+                        dstStr.push_back(static_cast<char>(std::toupper(uc)));
+                    }
+                }
+            } else if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
+                if (ev.key.key == SDLK_ESCAPE) {
+                    if (gameState_ == GameState::MainMenu) {
+                        running_ = false;
+                    } else if (gameState_ == GameState::SinglePlayerWorlds || gameState_ == GameState::MultiPlayer) {
+                        SDL_StopTextInput(window_.get());
+                        gameState_ = GameState::MainMenu;
+                    } else if (gameState_ == GameState::CreateWorld) {
+                        openSinglePlayerMenu();
+                    }
+                } else if (gameState_ == GameState::CreateWorld) {
+                    if (ev.key.key == SDLK_BACKSPACE) {
+                        std::string& dstStr = (createWorldFocusedField_ == 0) ? createWorldName_ : createWorldSeed_;
+                        if (!dstStr.empty()) {
+                            dstStr.pop_back();
+                        }
+                    } else if (ev.key.key == SDLK_TAB) {
+                        createWorldFocusedField_ = (createWorldFocusedField_ + 1) % 2;
+                    } else if (ev.key.key == SDLK_RETURN || ev.key.key == SDLK_KP_ENTER) {
+                        particleRng_ ^= (particleRng_ << 13U);
+                        particleRng_ ^= (particleRng_ >> 17U);
+                        particleRng_ ^= (particleRng_ << 5U);
+                        const i32 fallbackSeed = static_cast<i32>(particleRng_ & 0x7FFFFFFFU);
+                        const i32 seed = parseOrHashSeed(createWorldSeed_, fallbackSeed);
+                        if (auto created = createWorldRecord(worldsDir_, createWorldName_, createWorldMode_, createWorldFlat_, seed);
+                            created.has_value()) {
+                            SDL_StopTextInput(window_.get());
+                            beginWorldLoadFromMeta(*created);
+                        }
+                    }
+                }
+            } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && ev.button.button == SDL_BUTTON_LEFT) {
                 const glm::vec2 fbPos = windowToFramebufferPos(ev.button.x, ev.button.y);
                 mouseFbX_ = fbPos.x;
                 mouseFbY_ = fbPos.y;
                 int fbW = 1;
                 int fbH = 1;
                 SDL_GetWindowSizeInPixels(window_.get(), &fbW, &fbH);
-                const MainMenuLayout layout = computeMainMenuLayout(fbW, fbH);
-                if (layout.playBtn.contains(mouseFbX_, mouseFbY_)) {
-                    beginWorldLoad(false);
-                } else if (layout.flatLandBtn.contains(mouseFbX_, mouseFbY_)) {
-                    beginWorldLoad(true);
-                } else if (layout.exitBtn.contains(mouseFbX_, mouseFbY_)) {
-                    running_ = false;
+
+                if (gameState_ == GameState::MainMenu) {
+                    const MainMenuLayout layout = computeMainMenuLayout(fbW, fbH);
+                    if (layout.singlePlayerBtn.contains(mouseFbX_, mouseFbY_)) {
+                        openSinglePlayerMenu();
+                    } else if (layout.multiPlayerBtn.contains(mouseFbX_, mouseFbY_)) {
+                        openMultiPlayerMenu();
+                    } else if (layout.schematicBtn.contains(mouseFbX_, mouseFbY_)) {
+                        beginWorldLoad(true, true);
+                    } else if (layout.exitBtn.contains(mouseFbX_, mouseFbY_)) {
+                        running_ = false;
+                    }
+                } else if (gameState_ == GameState::SinglePlayerWorlds) {
+                    const SinglePlayerLayout layout = computeSinglePlayerLayout(fbW, fbH);
+                    bool clickedRow = false;
+                    for (std::size_t i = 0; i < SinglePlayerLayout::kMaxVisible; ++i) {
+                        const std::size_t wIdx = static_cast<std::size_t>(std::max(0, worldListScroll_)) + i;
+                        if (wIdx < savedWorlds_.size() && layout.rows[i].contains(mouseFbX_, mouseFbY_)) {
+                            clickedRow = true;
+                            confirmDeleteWorld_ = false;
+                            const i32 clickedIdx = static_cast<i32>(wIdx);
+                            const bool isDoubleClick = (clickedIdx == lastWorldRowClickIdx_) &&
+                                                       ((elapsedSec_ - lastWorldRowClickSec_) <= 0.38f);
+                            selectedWorldIndex_ = clickedIdx;
+                            lastWorldRowClickIdx_ = clickedIdx;
+                            lastWorldRowClickSec_ = elapsedSec_;
+                            if (isDoubleClick) {
+                                beginWorldLoadFromMeta(savedWorlds_[wIdx]);
+                            }
+                            break;
+                        }
+                    }
+                    if (!clickedRow) {
+                        const bool hasSel = (selectedWorldIndex_ >= 0 &&
+                                             static_cast<std::size_t>(selectedWorldIndex_) < savedWorlds_.size());
+                        if (hasSel && layout.playBtn.contains(mouseFbX_, mouseFbY_)) {
+                            beginWorldLoadFromMeta(savedWorlds_[static_cast<std::size_t>(selectedWorldIndex_)]);
+                        } else if (layout.createBtn.contains(mouseFbX_, mouseFbY_)) {
+                            openCreateWorldMenu();
+                        } else if (hasSel && layout.deleteBtn.contains(mouseFbX_, mouseFbY_)) {
+                            if (confirmDeleteWorld_) {
+                                const std::string delId = savedWorlds_[static_cast<std::size_t>(selectedWorldIndex_)].id;
+                                (void)deleteSavedWorld(worldsDir_, delId);
+                                refreshSavedWorlds();
+                            } else {
+                                confirmDeleteWorld_ = true;
+                            }
+                        } else if (layout.backBtn.contains(mouseFbX_, mouseFbY_)) {
+                            confirmDeleteWorld_ = false;
+                            gameState_ = GameState::MainMenu;
+                        } else {
+                            confirmDeleteWorld_ = false;
+                        }
+                    }
+                } else if (gameState_ == GameState::CreateWorld) {
+                    const CreateWorldLayout layout = computeCreateWorldLayout(fbW, fbH);
+                    if (layout.nameBox.contains(mouseFbX_, mouseFbY_)) {
+                        createWorldFocusedField_ = 0;
+                    } else if (layout.seedBox.contains(mouseFbX_, mouseFbY_)) {
+                        createWorldFocusedField_ = 1;
+                    } else if (layout.survivalBtn.contains(mouseFbX_, mouseFbY_)) {
+                        createWorldMode_ = GameMode::Survival;
+                    } else if (layout.creativeBtn.contains(mouseFbX_, mouseFbY_)) {
+                        createWorldMode_ = GameMode::Creative;
+                    } else if (layout.normalTypeBtn.contains(mouseFbX_, mouseFbY_)) {
+                        createWorldFlat_ = false;
+                    } else if (layout.flatTypeBtn.contains(mouseFbX_, mouseFbY_)) {
+                        createWorldFlat_ = true;
+                    } else if (layout.createBtn.contains(mouseFbX_, mouseFbY_)) {
+                        particleRng_ ^= (particleRng_ << 13U);
+                        particleRng_ ^= (particleRng_ >> 17U);
+                        particleRng_ ^= (particleRng_ << 5U);
+                        const i32 fallbackSeed = static_cast<i32>(particleRng_ & 0x7FFFFFFFU);
+                        const i32 seed = parseOrHashSeed(createWorldSeed_, fallbackSeed);
+                        if (auto created = createWorldRecord(worldsDir_, createWorldName_, createWorldMode_, createWorldFlat_, seed);
+                            created.has_value()) {
+                            SDL_StopTextInput(window_.get());
+                            beginWorldLoadFromMeta(*created);
+                        }
+                    } else if (layout.cancelBtn.contains(mouseFbX_, mouseFbY_)) {
+                        openSinglePlayerMenu();
+                    }
+                } else if (gameState_ == GameState::MultiPlayer) {
+                    const MultiPlayerLayout layout = computeMultiPlayerLayout(fbW, fbH);
+                    if (layout.backBtn.contains(mouseFbX_, mouseFbY_)) {
+                        gameState_ = GameState::MainMenu;
+                    }
+                }
+            }
+            continue;
+        }
+
+        // Survival Death & Respawn Overlay input handling
+        if (gameState_ == GameState::DeadRespawn) {
+            if (ev.type == SDL_EVENT_MOUSE_MOTION) {
+                const glm::vec2 fbPos = windowToFramebufferPos(ev.motion.x, ev.motion.y);
+                mouseFbX_ = fbPos.x;
+                mouseFbY_ = fbPos.y;
+            } else if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat &&
+                       (ev.key.key == SDLK_RETURN || ev.key.key == SDLK_SPACE)) {
+                respawnSurvivalPlayer();
+            } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && ev.button.button == SDL_BUTTON_LEFT) {
+                const glm::vec2 fbPos = windowToFramebufferPos(ev.button.x, ev.button.y);
+                mouseFbX_ = fbPos.x;
+                mouseFbY_ = fbPos.y;
+                int fbW = 1;
+                int fbH = 1;
+                SDL_GetWindowSizeInPixels(window_.get(), &fbW, &fbH);
+                const RespawnOverlayLayout rl = computeRespawnOverlayLayout(fbW, fbH);
+                if (rl.respawnBtn.contains(mouseFbX_, mouseFbY_)) {
+                    respawnSurvivalPlayer();
+                } else if (rl.mainMenuBtn.contains(mouseFbX_, mouseFbY_)) {
+                    saveActiveWorld();
+                    unloadWorld();
+                    gameState_ = GameState::MainMenu;
+                    mouseCaptured_ = false;
+                    SDL_SetWindowRelativeMouseMode(window_.get(), false);
                 }
             }
             continue;
@@ -757,12 +2632,244 @@ void App::handleEvents() {
                     mouseCaptured_ = true;
                     SDL_SetWindowRelativeMouseMode(window_.get(), true);
                 } else if (layout.mainMenuBtn.contains(mouseFbX_, mouseFbY_)) {
+                    saveActiveWorld();
                     unloadWorld();
                     gameState_ = GameState::MainMenu;
                     mouseCaptured_ = false;
                     SDL_SetWindowRelativeMouseMode(window_.get(), false);
                 } else if (layout.exitBtn.contains(mouseFbX_, mouseFbY_)) {
+                    saveActiveWorld();
                     running_ = false;
+                }
+            }
+            continue;
+        }
+
+        // Survival Inventory Overlay ([E] in Survival): 3D Player Preview + 9x3 Backpack + 9 Hotbar + Hold-to-Craft Side Tab
+        if (gameState_ == GameState::SurvivalInventory) {
+            auto buildVisibleRecipes = [&]() {
+                std::vector<std::size_t> out;
+                out.reserve(kSurvivalRecipes.size());
+                for (std::size_t ri = 0U; ri < kSurvivalRecipes.size(); ++ri) {
+                    if (craftCategory_ == CraftCategory::All || kSurvivalRecipes[ri].category == craftCategory_) {
+                        out.push_back(ri);
+                    }
+                }
+                return out;
+            };
+            auto cancelCraftHold = [&]() {
+                craftLmbHeld_ = false;
+                craftingRecipeIndex_ = -1;
+                craftingHeldSec_ = 0.0f;
+                craftDoneWaitRelease_ = false;
+            };
+
+            if (ev.type == SDL_EVENT_MOUSE_MOTION) {
+                const glm::vec2 fbPos = windowToFramebufferPos(ev.motion.x, ev.motion.y);
+                mouseFbX_ = fbPos.x;
+                mouseFbY_ = fbPos.y;
+                if (craftLmbHeld_ && craftingRecipeIndex_ >= 0) {
+                    int fbW = 1, fbH = 1;
+                    SDL_GetWindowSizeInPixels(window_.get(), &fbW, &fbH);
+                    const SurvivalInventoryLayout sil = computeSurvivalInventoryLayout(fbW, fbH);
+                    const auto vis = buildVisibleRecipes();
+                    const std::size_t sStart = static_cast<std::size_t>(std::max(0, craftScroll_));
+                    bool stillOverHeldRow = false;
+                    for (std::size_t row = 0U; row < SurvivalInventoryLayout::kMaxVisibleRecipes; ++row) {
+                        const std::size_t li = sStart + row;
+                        if (li < vis.size() && static_cast<i32>(vis[li]) == craftingRecipeIndex_ &&
+                            sil.recipeRows[row].contains(mouseFbX_, mouseFbY_)) {
+                            stillOverHeldRow = true;
+                            break;
+                        }
+                    }
+                    if (!stillOverHeldRow) {
+                        cancelCraftHold();
+                    }
+                }
+            } else if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
+                if (ev.key.key == SDLK_E || ev.key.key == SDLK_ESCAPE || ev.key.key == SDLK_TAB) {
+                    closeSurvivalInventory();
+                } else if (ev.key.key >= SDLK_1 && ev.key.key <= SDLK_9) {
+                    hotbar_.selectedSlot = static_cast<std::size_t>(ev.key.key - SDLK_1);
+                }
+            } else if (ev.type == SDL_EVENT_MOUSE_WHEEL) {
+                const auto vis = buildVisibleRecipes();
+                const i32 maxScroll = std::max(0, static_cast<i32>(vis.size()) - static_cast<i32>(SurvivalInventoryLayout::kMaxVisibleRecipes));
+                if (ev.wheel.y > 0.0f) {
+                    craftScroll_ = std::max(0, craftScroll_ - 1);
+                } else if (ev.wheel.y < 0.0f) {
+                    craftScroll_ = std::min(maxScroll, craftScroll_ + 1);
+                }
+                cancelCraftHold();
+            } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_UP && ev.button.button == SDL_BUTTON_LEFT) {
+                cancelCraftHold();
+            } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+                const glm::vec2 fbPos = windowToFramebufferPos(ev.button.x, ev.button.y);
+                mouseFbX_ = fbPos.x;
+                mouseFbY_ = fbPos.y;
+                int fbW = 1, fbH = 1;
+                SDL_GetWindowSizeInPixels(window_.get(), &fbW, &fbH);
+                const SurvivalInventoryLayout sil = computeSurvivalInventoryLayout(fbW, fbH);
+                const bool shiftHeld = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0U;
+
+                if (ev.button.button == SDL_BUTTON_LEFT) {
+                    if (sil.closeBtn.contains(mouseFbX_, mouseFbY_)) {
+                        closeSurvivalInventory();
+                        continue;
+                    }
+                    if (sil.tabAllBtn.contains(mouseFbX_, mouseFbY_)) {
+                        craftCategory_ = CraftCategory::All;
+                        craftScroll_ = 0;
+                        cancelCraftHold();
+                        continue;
+                    }
+                    if (sil.tabToolsBtn.contains(mouseFbX_, mouseFbY_)) {
+                        craftCategory_ = CraftCategory::Tools;
+                        craftScroll_ = 0;
+                        cancelCraftHold();
+                        continue;
+                    }
+                    if (sil.tabMatsBtn.contains(mouseFbX_, mouseFbY_)) {
+                        craftCategory_ = CraftCategory::Materials;
+                        craftScroll_ = 0;
+                        cancelCraftHold();
+                        continue;
+                    }
+
+                    // Check Crafting Side Tab rows (Hold LMB to craft!)
+                    bool handledCraft = false;
+                    const auto vis = buildVisibleRecipes();
+                    const std::size_t sStart = static_cast<std::size_t>(std::max(0, craftScroll_));
+                    for (std::size_t row = 0U; row < SurvivalInventoryLayout::kMaxVisibleRecipes; ++row) {
+                        const std::size_t li = sStart + row;
+                        if (li >= vis.size()) break;
+                        if (sil.recipeRows[row].contains(mouseFbX_, mouseFbY_)) {
+                            const std::size_t rIdx = vis[li];
+                            if (canCraftRecipe(hotbar_.slots, survivalBackpack_, kSurvivalRecipes[rIdx])) {
+                                craftLmbHeld_ = true;
+                                craftingRecipeIndex_ = static_cast<i32>(rIdx);
+                                craftingHeldSec_ = 0.0f;
+                                craftDoneWaitRelease_ = false;
+                            } else {
+                                showToast("MISSING MATERIALS TO CRAFT", 1.3f);
+                            }
+                            handledCraft = true;
+                            break;
+                        }
+                    }
+                    if (handledCraft) {
+                        continue;
+                    }
+                }
+
+                // Backpack (27) & Hotbar (9) slot click / stack / swap / split / Shift-quick-move
+                auto handleSlotClick = [&](HotbarItem& slot, bool isHotbarSlot) {
+                    if (ev.button.button == SDL_BUTTON_LEFT) {
+                        if (shiftHeld && survivalCursorItem_.isEmpty() && !slot.isEmpty()) {
+                            // Shift+LMB quick-move between Hotbar <-> Backpack
+                            u16 rem = slot.count;
+                            const u16 maxSt = slot.maxStackSize();
+                            auto tryMoveInto = [&](auto& dstArr) {
+                                if (maxSt > 1U) {
+                                    for (HotbarItem& d : dstArr) {
+                                        if (rem == 0U) return;
+                                        if (d.sameItemKind(slot) && d.count < maxSt) {
+                                            const u16 add = std::min<u16>(static_cast<u16>(maxSt - d.count), rem);
+                                            d.count = static_cast<u16>(d.count + add);
+                                            rem = static_cast<u16>(rem - add);
+                                        }
+                                    }
+                                }
+                                for (HotbarItem& d : dstArr) {
+                                    if (rem == 0U) return;
+                                    if (d.isEmpty()) {
+                                        HotbarItem moved = slot;
+                                        moved.count = std::min(rem, maxSt);
+                                        d = moved;
+                                        rem = static_cast<u16>(rem - moved.count);
+                                    }
+                                }
+                            };
+                            if (isHotbarSlot) {
+                                tryMoveInto(survivalBackpack_);
+                            } else {
+                                tryMoveInto(hotbar_.slots);
+                            }
+                            slot.count = rem;
+                            if (slot.count == 0U) {
+                                slot = HotbarItem{};
+                            }
+                            return;
+                        }
+                        if (survivalCursorItem_.isEmpty()) {
+                            if (!slot.isEmpty()) {
+                                survivalCursorItem_ = slot;
+                                slot = HotbarItem{};
+                            }
+                        } else if (slot.isEmpty()) {
+                            slot = survivalCursorItem_;
+                            survivalCursorItem_ = HotbarItem{};
+                        } else if (slot.sameItemKind(survivalCursorItem_) && slot.maxStackSize() > 1U) {
+                            const u16 room = static_cast<u16>(slot.maxStackSize() - slot.count);
+                            const u16 add = std::min(room, survivalCursorItem_.count);
+                            slot.count = static_cast<u16>(slot.count + add);
+                            survivalCursorItem_.count = static_cast<u16>(survivalCursorItem_.count - add);
+                            if (survivalCursorItem_.count == 0U) {
+                                survivalCursorItem_ = HotbarItem{};
+                            }
+                        } else {
+                            std::swap(slot, survivalCursorItem_);
+                        }
+                    } else if (ev.button.button == SDL_BUTTON_RIGHT) {
+                        if (survivalCursorItem_.isEmpty()) {
+                            if (!slot.isEmpty() && slot.count >= 2U) {
+                                const u16 take = static_cast<u16>((slot.count + 1U) / 2U);
+                                survivalCursorItem_ = slot;
+                                survivalCursorItem_.count = take;
+                                slot.count = static_cast<u16>(slot.count - take);
+                            } else if (!slot.isEmpty()) {
+                                survivalCursorItem_ = slot;
+                                slot = HotbarItem{};
+                            }
+                        } else if (slot.isEmpty()) {
+                            slot = survivalCursorItem_;
+                            slot.count = 1U;
+                            --survivalCursorItem_.count;
+                            if (survivalCursorItem_.count == 0U) {
+                                survivalCursorItem_ = HotbarItem{};
+                            }
+                        } else if (slot.sameItemKind(survivalCursorItem_) && slot.count < slot.maxStackSize()) {
+                            ++slot.count;
+                            --survivalCursorItem_.count;
+                            if (survivalCursorItem_.count == 0U) {
+                                survivalCursorItem_ = HotbarItem{};
+                            }
+                        }
+                    }
+                };
+
+                bool hitSlot = false;
+                for (i32 row = 0; row < SurvivalInventoryLayout::kBackpackRows && !hitSlot; ++row) {
+                    for (i32 col = 0; col < SurvivalInventoryLayout::kCols; ++col) {
+                        if (sil.backpackRect(col, row).contains(mouseFbX_, mouseFbY_)) {
+                            const std::size_t idx = static_cast<std::size_t>(row * SurvivalInventoryLayout::kCols + col);
+                            handleSlotClick(survivalBackpack_[idx], false);
+                            hitSlot = true;
+                            break;
+                        }
+                    }
+                }
+                if (!hitSlot) {
+                    for (i32 col = 0; col < SurvivalInventoryLayout::kCols; ++col) {
+                        if (sil.hotbarRect(col).contains(mouseFbX_, mouseFbY_)) {
+                            const std::size_t idx = static_cast<std::size_t>(col);
+                            handleSlotClick(hotbar_.slots[idx], true);
+                            hotbar_.selectedSlot = idx;
+                            hitSlot = true;
+                            break;
+                        }
+                    }
                 }
             }
             continue;
@@ -821,28 +2928,32 @@ void App::handleEvents() {
                     }
 
                     bool handled = false;
-                    // Check Creative Catalog 6x5 block grid
+                    // Check Creative Catalog 9x5 Tools & Blocks grid (respecting scroll offset)
                     const std::size_t maxVis = static_cast<std::size_t>(CreativeCatalogLayout::kCols * CreativeCatalogLayout::kRows);
-                    const std::size_t count = std::min(creativeFiltered_.size(), maxVis);
+                    const std::size_t startIdx = static_cast<std::size_t>(std::max(0, creativeScrollRow_)) *
+                                                 static_cast<std::size_t>(CreativeCatalogLayout::kCols);
                     const bool shiftHeld = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0U;
-                    for (std::size_t idx = 0; idx < count; ++idx) {
+                    for (std::size_t idx = 0; idx < maxVis; ++idx) {
+                        const std::size_t itemIdx = startIdx + idx;
+                        if (itemIdx >= creativeFiltered_.size()) {
+                            break;
+                        }
                         const i32 col = static_cast<i32>(idx % static_cast<std::size_t>(CreativeCatalogLayout::kCols));
                         const i32 row = static_cast<i32>(idx / static_cast<std::size_t>(CreativeCatalogLayout::kCols));
                         if (cat.cellRect(col, row).contains(mouseFbX_, mouseFbY_)) {
-                            const BlockId clickedBlock = creativeFiltered_[idx];
+                            const HotbarItem& clickedItem = creativeFiltered_[itemIdx];
                             if (shiftHeld) {
-                                // Shift+Click: auto-place into first empty hotbar slot (or active slot if full)
                                 std::size_t targetSlot = hotbar_.selectedSlot;
                                 for (std::size_t s = 0; s < hotbar_.slots.size(); ++s) {
-                                    if (!isSolidBlock(hotbar_.slots[s])) {
+                                    if (hotbar_.slots[s].isEmpty()) {
                                         targetSlot = s;
                                         break;
                                     }
                                 }
-                                hotbar_.slots[targetSlot] = clickedBlock;
+                                hotbar_.slots[targetSlot] = clickedItem;
                                 hotbar_.selectedSlot = targetSlot;
                             } else {
-                                creativeCursorBlock_ = clickedBlock;
+                                creativeCursorItem_ = clickedItem;
                             }
                             handled = true;
                             break;
@@ -853,14 +2964,14 @@ void App::handleEvents() {
                     if (!handled) {
                         for (std::size_t s = 0; s < hb.slots.size(); ++s) {
                             if (hb.slots[s].contains(mouseFbX_, mouseFbY_)) {
-                                if (isSolidBlock(creativeCursorBlock_)) {
-                                    hotbar_.slots[s] = creativeCursorBlock_;
+                                if (!creativeCursorItem_.isEmpty()) {
+                                    hotbar_.slots[s] = creativeCursorItem_;
                                     hotbar_.selectedSlot = s;
-                                    creativeCursorBlock_ = BlockId::Air;
+                                    creativeCursorItem_ = HotbarItem{};
                                 } else {
                                     hotbar_.selectedSlot = s;
-                                    if (isSolidBlock(hotbar_.slots[s])) {
-                                        creativeCursorBlock_ = hotbar_.slots[s];
+                                    if (!hotbar_.slots[s].isEmpty()) {
+                                        creativeCursorItem_ = hotbar_.slots[s];
                                     }
                                 }
                                 handled = true;
@@ -869,26 +2980,200 @@ void App::handleEvents() {
                         }
                     }
 
-                    // Clicking outside both panel & hotbar clears cursor block or closes catalog
+                    // Clicking outside both panel & hotbar clears cursor item or closes catalog
                     if (!handled && !cat.panel.contains(mouseFbX_, mouseFbY_) && !hb.bar.contains(mouseFbX_, mouseFbY_)) {
-                        if (isSolidBlock(creativeCursorBlock_)) {
-                            creativeCursorBlock_ = BlockId::Air;
+                        if (!creativeCursorItem_.isEmpty()) {
+                            creativeCursorItem_ = HotbarItem{};
                         } else {
                             closeCreativeInventory();
                         }
                     }
                 } else if (ev.button.button == SDL_BUTTON_RIGHT) {
-                    // Right-Click on a hotbar slot clears it back to empty!
                     bool clearedSlot = false;
                     for (std::size_t s = 0; s < hb.slots.size(); ++s) {
                         if (hb.slots[s].contains(mouseFbX_, mouseFbY_)) {
-                            hotbar_.slots[s] = BlockId::Air;
+                            hotbar_.slots[s] = HotbarItem{};
                             clearedSlot = true;
                             break;
                         }
                     }
                     if (!clearedSlot) {
-                        creativeCursorBlock_ = BlockId::Air;
+                        creativeCursorItem_ = HotbarItem{};
+                    }
+                }
+            } else if (ev.type == SDL_EVENT_MOUSE_WHEEL) {
+                const i32 totalRows = static_cast<i32>(
+                    (creativeFiltered_.size() + static_cast<std::size_t>(CreativeCatalogLayout::kCols) - 1U) /
+                    static_cast<std::size_t>(CreativeCatalogLayout::kCols));
+                const i32 maxScroll = std::max(0, totalRows - CreativeCatalogLayout::kRows);
+                if (ev.wheel.y < 0.0f) {
+                    creativeScrollRow_ = std::min(maxScroll, creativeScrollRow_ + 1);
+                } else if (ev.wheel.y > 0.0f) {
+                    creativeScrollRow_ = std::max(0, creativeScrollRow_ - 1);
+                }
+            }
+            continue;
+        }
+
+        if (gameState_ == GameState::BuildMenu) {
+            int fbW = 1280;
+            int fbH = 720;
+            SDL_GetWindowSizeInPixels(window_.get(), &fbW, &fbH);
+            const BuildMenuLayout bm = computeBuildMenuLayout(fbW, fbH);
+
+            if (ev.type == SDL_EVENT_MOUSE_MOTION) {
+                const glm::vec2 fbPos = windowToFramebufferPos(ev.motion.x, ev.motion.y);
+                mouseFbX_ = fbPos.x;
+                mouseFbY_ = fbPos.y;
+            } else if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
+                if (ev.key.key == SDLK_ESCAPE) {
+                    closeBuildMenu();
+                }
+            } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && ev.button.button == SDL_BUTTON_LEFT) {
+                const glm::vec2 fbPos = windowToFramebufferPos(ev.button.x, ev.button.y);
+                mouseFbX_ = fbPos.x;
+                mouseFbY_ = fbPos.y;
+
+                if (bm.closeBtn.contains(mouseFbX_, mouseFbY_) || !bm.panel.contains(mouseFbX_, mouseFbY_)) {
+                    closeBuildMenu();
+                } else {
+                    for (std::size_t i = 0; i < kBlueprints.size(); ++i) {
+                        if (bm.items[i].contains(mouseFbX_, mouseFbY_)) {
+                            placeGhostBlueprint(kBlueprints[i].kind);
+                            break;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        if (gameState_ == GameState::SaveSchematic) {
+            int fbW = 1280, fbH = 720;
+            SDL_GetWindowSizeInPixels(window_.get(), &fbW, &fbH);
+            const SaveSchematicLayout sl = computeSaveSchematicLayout(fbW, fbH);
+            if (ev.type == SDL_EVENT_MOUSE_MOTION) {
+                const glm::vec2 fbPos = windowToFramebufferPos(ev.motion.x, ev.motion.y);
+                mouseFbX_ = fbPos.x;
+                mouseFbY_ = fbPos.y;
+            } else if (ev.type == SDL_EVENT_TEXT_INPUT) {
+                if (ev.text.text != nullptr) {
+                    for (const char* p = ev.text.text; *p != '\0'; ++p) {
+                        const unsigned char uc = static_cast<unsigned char>(*p);
+                        if ((std::isalnum(uc) || *p == '_' || *p == '-') && schematicNameInput_.size() < 32U) {
+                            schematicNameInput_.push_back(*p);
+                        }
+                    }
+                }
+            } else if (ev.type == SDL_EVENT_KEY_DOWN) {
+                if (ev.key.key == SDLK_ESCAPE && !ev.key.repeat) {
+                    closeSaveSchematicModal();
+                } else if ((ev.key.key == SDLK_RETURN || ev.key.key == SDLK_KP_ENTER) && !ev.key.repeat) {
+                    saveCurrentSchematic();
+                } else if (ev.key.key == SDLK_BACKSPACE && !schematicNameInput_.empty()) {
+                    schematicNameInput_.pop_back();
+                }
+            } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && ev.button.button == SDL_BUTTON_LEFT) {
+                const glm::vec2 fbPos = windowToFramebufferPos(ev.button.x, ev.button.y);
+                mouseFbX_ = fbPos.x;
+                mouseFbY_ = fbPos.y;
+                if (sl.saveBtn.contains(mouseFbX_, mouseFbY_)) {
+                    saveCurrentSchematic();
+                } else if (sl.cancelBtn.contains(mouseFbX_, mouseFbY_) ||
+                           sl.closeBtn.contains(mouseFbX_, mouseFbY_) ||
+                           !sl.panel.contains(mouseFbX_, mouseFbY_)) {
+                    closeSaveSchematicModal();
+                }
+            }
+            continue;
+        }
+
+        if (gameState_ == GameState::LoadSchematic) {
+            int fbW = 1280, fbH = 720;
+            SDL_GetWindowSizeInPixels(window_.get(), &fbW, &fbH);
+            const LoadSchematicLayout ll = computeLoadSchematicLayout(fbW, fbH);
+            if (ev.type == SDL_EVENT_MOUSE_MOTION) {
+                const glm::vec2 fbPos = windowToFramebufferPos(ev.motion.x, ev.motion.y);
+                mouseFbX_ = fbPos.x;
+                mouseFbY_ = fbPos.y;
+            } else if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
+                if (ev.key.key == SDLK_ESCAPE) {
+                    closeLoadSchematicModal();
+                }
+            } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && ev.button.button == SDL_BUTTON_LEFT) {
+                const glm::vec2 fbPos = windowToFramebufferPos(ev.button.x, ev.button.y);
+                mouseFbX_ = fbPos.x;
+                mouseFbY_ = fbPos.y;
+                if (ll.closeBtn.contains(mouseFbX_, mouseFbY_) || !ll.panel.contains(mouseFbX_, mouseFbY_)) {
+                    closeLoadSchematicModal();
+                } else {
+                    const std::size_t count = std::min(schematicPaths_.size(), LoadSchematicLayout::kMaxVisible);
+                    for (std::size_t i = 0; i < count; ++i) {
+                        if (ll.rows[i].contains(mouseFbX_, mouseFbY_)) {
+                            pasteSchematicByIndex(i);
+                            break;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        // In-Game Command Console ([/] or [Enter]) input capture
+        if (consoleOpen_) {
+            if (ev.type == SDL_EVENT_TEXT_INPUT) {
+                if (consoleIgnoreFirstText_) {
+                    consoleIgnoreFirstText_ = false;
+                } else if (ev.text.text != nullptr) {
+                    for (const char* p = ev.text.text; *p != '\0'; ++p) {
+                        const unsigned char uc = static_cast<unsigned char>(*p);
+                        if (uc >= 32U && uc <= 126U && consoleInput_.size() < 96U) {
+                            consoleInput_.push_back(*p);
+                        }
+                    }
+                }
+            } else if (ev.type == SDL_EVENT_KEY_DOWN) {
+                if (ev.key.key == SDLK_ESCAPE && !ev.key.repeat) {
+                    closeConsole();
+                } else if ((ev.key.key == SDLK_RETURN || ev.key.key == SDLK_KP_ENTER) && !ev.key.repeat) {
+                    const std::string cmd = consoleInput_;
+                    closeConsole();
+                    if (!cmd.empty()) {
+                        executeConsoleCommand(cmd);
+                    }
+                } else if (ev.key.key == SDLK_BACKSPACE && !consoleInput_.empty()) {
+                    consoleInput_.pop_back();
+                } else if (ev.key.key == SDLK_UP && !consoleHistory_.empty()) {
+                    if (consoleHistoryIdx_ < 0) {
+                        consoleHistoryIdx_ = static_cast<i32>(consoleHistory_.size()) - 1;
+                    } else if (consoleHistoryIdx_ > 0) {
+                        --consoleHistoryIdx_;
+                    }
+                    consoleInput_ = consoleHistory_[static_cast<std::size_t>(consoleHistoryIdx_)];
+                } else if (ev.key.key == SDLK_DOWN && !consoleHistory_.empty()) {
+                    if (consoleHistoryIdx_ >= 0 && consoleHistoryIdx_ + 1 < static_cast<i32>(consoleHistory_.size())) {
+                        ++consoleHistoryIdx_;
+                        consoleInput_ = consoleHistory_[static_cast<std::size_t>(consoleHistoryIdx_)];
+                    } else {
+                        consoleHistoryIdx_ = -1;
+                        consoleInput_.clear();
+                    }
+                } else if (ev.key.key == SDLK_TAB && !ev.key.repeat) {
+                    std::string low = consoleInput_;
+                    if (!low.empty() && low.front() == '/') low.erase(low.begin());
+                    for (char& ch : low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                    const bool hadSlash = (!consoleInput_.empty() && consoleInput_.front() == '/');
+                    const char* prefix = hadSlash ? "/" : "";
+                    if (low.empty() || std::string_view{"summon skeleton_warrior"}.starts_with(low)) {
+                        consoleInput_ = std::string(prefix) + "summon skeleton_warrior";
+                    } else if (std::string_view{"summon clear"}.starts_with(low)) {
+                        consoleInput_ = std::string(prefix) + "summon clear";
+                    } else if (std::string_view{"shield iron"}.starts_with(low)) {
+                        consoleInput_ = std::string(prefix) + "shield iron";
+                    } else if (std::string_view{"shield wooden"}.starts_with(low)) {
+                        consoleInput_ = std::string(prefix) + "shield wooden";
+                    } else if (std::string_view{"shield none"}.starts_with(low)) {
+                        consoleInput_ = std::string(prefix) + "shield none";
                     }
                 }
             }
@@ -899,6 +3184,13 @@ void App::handleEvents() {
         switch (ev.type) {
             case SDL_EVENT_KEY_DOWN:
                 if (ev.key.key == SDLK_ESCAPE && !ev.key.repeat) {
+                    if (radialWheelOpen_ || rKeyHeld_) {
+                        rKeyHeld_ = false;
+                        rHoldSec_ = 0.0f;
+                        radialWheelOpen_ = false;
+                        radialCursorOffset_ = {0.0f, 0.0f};
+                        break;
+                    }
                     gameState_ = GameState::Paused;
                     mouseCaptured_ = false;
                     SDL_SetWindowRelativeMouseMode(window_.get(), false);
@@ -909,19 +3201,224 @@ void App::handleEvents() {
                     mouseFbX_ = fbPos.x;
                     mouseFbY_ = fbPos.y;
                 } else if (ev.key.key == SDLK_E && !ev.key.repeat) {
-                    openCreativeInventory();
+                    if (activeGameMode_ == GameMode::Survival) {
+                        openSurvivalInventory();
+                    } else {
+                        openCreativeInventory();
+                    }
+                } else if (ev.key.key == SDLK_F && !ev.key.repeat && !topDownMode_ && world_) {
+                    (void)tryPickupGroundItem();
                 } else if (ev.key.key == SDLK_F1 && !ev.key.repeat) {
                     hideHud_ = !hideHud_;
+                } else if (ev.key.key == SDLK_F4 && !ev.key.repeat) {
+                    // Cycle VSync: 0 (OFF) -> -1 (Adaptive) -> 1 (ON) -> 0 (OFF)
+                    if (vsyncMode_ == 0) {
+                        vsyncMode_ = SDL_GL_SetSwapInterval(-1) ? -1 : 1;
+                    } else if (vsyncMode_ == -1) {
+                        vsyncMode_ = 1;
+                        SDL_GL_SetSwapInterval(1);
+                    } else {
+                        vsyncMode_ = 0;
+                        SDL_GL_SetSwapInterval(0);
+                    }
+                } else if (ev.key.key == SDLK_F5 && !ev.key.repeat) {
+                    const u8 nextMode = static_cast<u8>((static_cast<u8>(cameraMode_) + 1U) % 3U);
+                    cameraMode_ = static_cast<CameraMode>(nextMode);
+                    syncCameraToPlayer();
+                } else if (ev.key.key == SDLK_F6 && !ev.key.repeat && schematicMode_) {
+                    openSaveSchematicModal();
+                } else if (ev.key.key == SDLK_F7 && !ev.key.repeat) {
+                    openLoadSchematicModal();
+                } else if (ev.key.key == SDLK_F8 && !ev.key.repeat && schematicMode_) {
+                    clearSchematicPad();
+                } else if (ev.key.key == SDLK_M && !ev.key.repeat && world_ &&
+                           activeGameMode_ == GameMode::Creative && (schematicMode_ || isFlatLandWorld_)) {
+                    toggleTopDownMode();
+                } else if (ev.key.key == SDLK_RETURN && !ev.key.repeat && topDownMode_) {
+                    if (architectWaypoints_.size() >= 2U) {
+                        const auto pts = architectWaypoints_;
+                        architectWaypoints_.clear();
+                        const bool autoClose = (architectTool_ != StructureKind::MedievalCastle) && (pts.size() >= 3U);
+                        bakeCastlePolyline(pts, autoClose, false);
+                    }
+                } else if ((ev.key.key == SDLK_SLASH || ev.key.key == SDLK_RETURN || ev.key.key == SDLK_KP_ENTER) &&
+                           !ev.key.repeat && !topDownMode_ && world_) {
+                    openConsole(ev.key.key == SDLK_SLASH);
+                } else if (ev.key.key == SDLK_BACKSPACE && !ev.key.repeat && topDownMode_) {
+                    if (!architectWaypoints_.empty()) {
+                        architectWaypoints_.pop_back();
+                        showToast("REMOVED LAST NODE");
+                    }
+                } else if (ev.key.key == SDLK_DELETE && !ev.key.repeat && topDownMode_) {
+                    deleteSelectedStroke();
+                } else if (ev.key.key == SDLK_G && !ev.key.repeat && schematicMode_ && world_) {
+                    if ((ev.key.mod & SDL_KMOD_SHIFT) != 0) {
+                        zoneDragStart_.reset();
+                        showToast("ZONE SELECTION CANCELLED");
+                    } else {
+                        const glm::vec3 eye = playerEyePos();
+                        const glm::vec3 dir = playerLookDir();
+                        glm::ivec3 pick{
+                            static_cast<i32>(std::floor(playerPos_.x)),
+                            static_cast<i32>(std::floor(playerPos_.y)),
+                            static_cast<i32>(std::floor(playerPos_.z)),
+                        };
+                        if (const auto hit = world_->raycastBlock(eye, dir, 32.0f); hit.has_value()) {
+                            pick = hit->blockPos + hit->faceNormal;
+                        }
+                        if (!zoneDragStart_.has_value()) {
+                            zoneDragStart_ = pick;
+                            char buf[128]{};
+                            std::snprintf(buf, sizeof(buf), "CASTLE ZONE START (%d,%d,%d) - PRESS [G] AT CORNER 2", pick.x, pick.y, pick.z);
+                            showToast(buf, 4.0f);
+                        } else {
+                            const glm::ivec3 c0 = *zoneDragStart_;
+                            zoneDragStart_.reset();
+                            bakeCastleZone(c0, glm::ivec3{pick.x, c0.y, pick.z}, false);
+                        }
+                    }
+                } else if (ev.key.key == SDLK_Z && !ev.key.repeat && (ev.key.mod & SDL_KMOD_CTRL) != 0) {
+                    undoLastStructure();
+                } else if (ev.key.key == SDLK_Z && !ev.key.repeat && (ev.key.mod & SDL_KMOD_CTRL) == 0 &&
+                           !topDownMode_ && !playerFlyMode_) {
+                    // Toggle Prone (Z): lie flat & crawl (0.62m hitbox), with automatic ceiling clearance check
+                    if (playerStance_ == PlayerStance::Prone || playerToggleStance_ == PlayerStance::Prone) {
+                        if (!playerCollidesAt(playerPos_, 1.78f)) {
+                            playerToggleStance_ = PlayerStance::Standing;
+                        } else if (!playerCollidesAt(playerPos_, 1.28f)) {
+                            playerToggleStance_ = PlayerStance::Crouching;
+                        }
+                    } else {
+                        playerToggleStance_ = PlayerStance::Prone;
+                    }
+                } else if (ev.key.key == SDLK_X && !ev.key.repeat && (ev.key.mod & SDL_KMOD_CTRL) == 0 &&
+                           !topDownMode_ && !playerFlyMode_) {
+                    // Toggle Crouch (X): squat stance (1.28m hitbox), with automatic ceiling clearance check
+                    if (playerStance_ == PlayerStance::Crouching || playerToggleStance_ == PlayerStance::Crouching) {
+                        if (!playerCollidesAt(playerPos_, 1.78f)) {
+                            playerToggleStance_ = PlayerStance::Standing;
+                        }
+                    } else if (playerStance_ == PlayerStance::Prone || playerToggleStance_ == PlayerStance::Prone) {
+                        if (!playerCollidesAt(playerPos_, 1.28f)) {
+                            playerToggleStance_ = PlayerStance::Crouching;
+                        }
+                    } else {
+                        playerToggleStance_ = PlayerStance::Crouching;
+                    }
+                } else if (ev.key.key == SDLK_Y && !ev.key.repeat && (ev.key.mod & SDL_KMOD_CTRL) != 0) {
+                    redoLastStructure();
+                } else if (ev.key.key == SDLK_SPACE && !ev.key.repeat) {
+                    const f32 sinceLast = elapsedSec_ - lastSpacePressSec_;
+                    if (activeGameMode_ == GameMode::Creative && sinceLast > 0.02f && sinceLast <= 0.30f) {
+                        playerFlyMode_ = !playerFlyMode_;
+                        playerVel_.y = 0.0f;
+                        if (playerFlyMode_) {
+                            playerToggleStance_ = PlayerStance::Standing;
+                            playerStance_ = PlayerStance::Standing;
+                            playerCurrentHeight_ = 1.78f;
+                        }
+                        lastSpacePressSec_ = -10.0f;
+                    } else {
+                        lastSpacePressSec_ = elapsedSec_;
+                        if (!playerFlyMode_) {
+                            if (playerToggleStance_ == PlayerStance::Prone || playerToggleStance_ == PlayerStance::Crouching) {
+                                // Pressing Space while Crouching or Prone stands up cleanly (if headroom allows)
+                                if (!playerCollidesAt(playerPos_, 1.78f)) {
+                                    playerToggleStance_ = PlayerStance::Standing;
+                                } else if (playerToggleStance_ == PlayerStance::Prone && !playerCollidesAt(playerPos_, 1.28f)) {
+                                    playerToggleStance_ = PlayerStance::Crouching;
+                                }
+                            } else if (playerOnGround_) {
+                                playerVel_.y = 8.4f;
+                                playerOnGround_ = false;
+                            }
+                        }
+                    }
                 } else if (ev.key.key == SDLK_TAB && !ev.key.repeat) {
                     mouseCaptured_ = !mouseCaptured_;
                     SDL_SetWindowRelativeMouseMode(window_.get(), mouseCaptured_);
                 } else if (ev.key.key >= SDLK_1 && ev.key.key <= SDLK_9 && !ev.key.repeat) {
-                    hotbar_.selectedSlot = static_cast<std::size_t>(ev.key.key - SDLK_1);
+                    if (topDownMode_) {
+                        if (ev.key.key == SDLK_1) {
+                            architectTool_ = StructureKind::MedievalCastle;
+                            architectWaypoints_.clear();
+                            showToast("ARCHITECT TOOL: MEDIEVAL CASTLE");
+                        } else if (ev.key.key == SDLK_2) {
+                            architectTool_ = StructureKind::Farmland;
+                            architectWaypoints_.clear();
+                            showToast("ARCHITECT TOOL: TERRACED FARMLAND + RICE");
+                        } else if (ev.key.key == SDLK_3) {
+                            architectTool_ = StructureKind::MedievalVillage;
+                            architectWaypoints_.clear();
+                            showToast("ARCHITECT TOOL: MEDIEVAL VILLAGE");
+                        }
+                    } else if (!radialWheelOpen_) {
+                        selectHotbarSlot(static_cast<std::size_t>(ev.key.key - SDLK_1), true);
+                    }
+                } else if (ev.key.key == SDLK_T && !ev.key.repeat && world_ && !topDownMode_) {
+                    // Till aimed soil block into plowed Farmland (preserving NPK/pH/Moisture!)
+                    const auto hit = world_->raycastBlock(playerEyePos(), playerLookDir(), 10.0f);
+                    if (hit.has_value() && isTillableSoilBlock(hit->block)) {
+                        const glm::ivec3 bp = hit->blockPos;
+                        if (isSolidBlock(world_->getBlock(bp.x, bp.y + 1, bp.z))) {
+                            showToast("CLEAR BLOCK ABOVE SOIL BEFORE TILLING");
+                        } else {
+                            const f32 bx = static_cast<f32>(bp.x) + 0.5f;
+                            const f32 bz = static_cast<f32>(bp.z) + 0.5f;
+                            const BiomeId b = world_->sampleBiomeAt(bx, bz);
+                            const bool nearW = isSoilNearWater(bp.x, bp.y, bp.z);
+                            const SoilData prevSoil = soilSystem_.getSoil(bp.x, bp.y, bp.z, hit->block, b, nearW);
+                            std::vector<CompletedChunkMesh> immediate;
+                            if (world_->setBlock(bp.x, bp.y, bp.z, BlockId::Farmland, immediate)) {
+                                soilSystem_.setSoil(
+                                    bp,
+                                    prevSoil.nitrogen,
+                                    prevSoil.phosphorus,
+                                    prevSoil.potassium,
+                                    prevSoil.ph,
+                                    std::min(100.0f, prevSoil.moisture + 6.0f));
+                                clearPlantsInCell(bp + glm::ivec3{0, 1, 0}, static_cast<f32>(bp.y) + 0.85f, static_cast<f32>(bp.y) + 2.1f);
+                                applyImmediateChunkMeshes(immediate);
+                                startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
+                                showToast("TILLED SOIL -> FARMLAND (PRESS [P] TO PLANT RICE)");
+                            }
+                        }
+                    } else if (hit.has_value() && baseBlock(hit->block) == BlockId::Farmland) {
+                        showToast("ALREADY TILLED - PRESS [P] TO PLANT RICE SEED");
+                    } else {
+                        showToast("AIM AT SOIL BLOCK TO TILL [T]");
+                    }
+                } else if (ev.key.key == SDLK_P && !ev.key.repeat && world_ && !topDownMode_) {
+                    // Plant Rice Seed (Stage 0/10) on aimed Farmland block
+                    const auto hit = world_->raycastBlock(playerEyePos(), playerLookDir(), 10.0f);
+                    if (hit.has_value() && baseBlock(hit->block) == BlockId::Farmland) {
+                        const glm::ivec3 bp = hit->blockPos;
+                        if (isSolidBlock(world_->getBlock(bp.x, bp.y + 1, bp.z))) {
+                            showToast("BLOCK ABOVE FARMLAND OBSTRUCTS PLANTING");
+                        } else if (cropSystem_.plantRice(bp)) {
+                            clearPlantsInCell(bp + glm::ivec3{0, 1, 0}, static_cast<f32>(bp.y) + 0.85f, static_cast<f32>(bp.y) + 2.1f);
+                            startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
+                            showToast("PLANTED RICE SEED (STAGE 1/10 - SEED)");
+                        } else {
+                            showToast("RICE ALREADY PLANTED HERE");
+                        }
+                    } else if (hit.has_value() && isTillableSoilBlock(hit->block)) {
+                        showToast("PRESS [T] TO TILL SOIL INTO FARMLAND FIRST");
+                    } else {
+                        showToast("AIM AT FARMLAND TO PLANT RICE [P]");
+                    }
                 } else if (ev.key.key == SDLK_R && !ev.key.repeat) {
-                    // Toggle Full Block <-> Half Slab for the currently selected hotbar slot
-                    BlockId& slot = hotbar_.slots[hotbar_.selectedSlot];
-                    if (isSolidBlock(slot)) {
-                        slot = isSlab(slot) ? baseBlock(slot) : makeSlab(slot);
+                    if (topDownMode_) {
+                        rerollSelectedStroke();
+                    } else {
+                        const HotbarItem& slot = hotbar_.slots[hotbar_.selectedSlot];
+                        if (slot.isBlock()) {
+                            rKeyHeld_ = true;
+                            rHoldSec_ = 0.0f;
+                            radialWheelOpen_ = false;
+                            radialWheelHovered_ = blockPlacementModeIndex(slot.block);
+                            radialCursorOffset_ = {0.0f, 0.0f};
+                        }
                     }
                 } else if (ev.key.key == SDLK_N && !ev.key.repeat) {
                     skyCycle_.toggleDayNight();
@@ -929,113 +3426,555 @@ void App::handleEvents() {
                     skyCycle_.togglePause();
                 } else if (ev.key.key == SDLK_T) {
                     skyCycle_.skipSeconds(12.0f);
-                } else if (ev.key.key == SDLK_C && !ev.key.repeat) {
-                    // Place an Unlit Blockbench Campfire on top of the targeted block!
-                    const auto& cam = registry_.get<Transform>(cameraEntity_);
-                    const auto hit = world_->raycastBlock(cam.position, cam.forward(), 16.0f);
-                    if (hit.has_value()) {
-                        const glm::ivec3 dst = hit->blockPos + hit->faceNormal;
-                        const bool occupied = std::any_of(
-                            campfires_.begin(),
-                            campfires_.end(),
-                            [&](const CampfireEntity& cf) noexcept { return cf.blockPos == dst; });
-                        if (!occupied) {
-                            const f32 baseY = (hit->faceNormal.y == 1)
-                                ? hit->boxMax.y
-                                : static_cast<f32>(dst.y);
-                            const f32 yaw = glm::radians(cam.yawDeg);
-                            campfires_.push_back(CampfireEntity{
-                                dst,
-                                glm::vec3{static_cast<f32>(dst.x) + 0.5f, baseY, static_cast<f32>(dst.z) + 0.5f},
-                                yaw,
-                                false, // Starts UNLIT (Right-Click to ignite!)
-                                1.0f,
-                                0.0f,
-                                0.0f,
-                                0.0f,
-                            });
-                            clearPlantsInCell(dst, baseY - 0.15f, baseY + 1.0f);
-                        }
-                    }
                 } else if (ev.key.key == SDLK_V && !ev.key.repeat) {
                     showWindVectors_ = !showWindVectors_;
                 } else if (ev.key.key == SDLK_K && !ev.key.repeat) {
                     showThermalDebug_ = !showThermalDebug_;
+                } else if (ev.key.key == SDLK_Q && !ev.key.repeat && !topDownMode_) {
+                    if (activePlayerMeleeWeapon() != nullptr) {
+                        combatStabPulse_ = true;
+                    }
                 } else if (ev.key.key == SDLK_H && !ev.key.repeat) {
                     if ((ev.key.mod & SDL_KMOD_SHIFT) != 0U) {
                         thermoSystem_.clearEmitters();
                     } else {
-                        const auto& cam = registry_.get<Transform>(cameraEntity_);
-                        const auto hit = world_->raycastBlock(cam.position, cam.forward(), 24.0f);
+                        const glm::vec3 eyePos = playerEyePos();
+                        const glm::vec3 lookDir = playerLookDir();
+                        const auto hit = world_->raycastBlock(eyePos, lookDir, 24.0f);
                         glm::ivec3 placePos{
-                            static_cast<i32>(std::floor(cam.position.x + cam.forward().x * 4.0f)),
-                            static_cast<i32>(std::floor(cam.position.y + cam.forward().y * 4.0f)),
-                            static_cast<i32>(std::floor(cam.position.z + cam.forward().z * 4.0f)),
+                            static_cast<i32>(std::floor(eyePos.x + lookDir.x * 4.0f)),
+                            static_cast<i32>(std::floor(eyePos.y + lookDir.y * 4.0f)),
+                            static_cast<i32>(std::floor(eyePos.z + lookDir.z * 4.0f)),
                         };
                         if (hit.has_value()) {
                             placePos = hit->blockPos + hit->faceNormal;
                         }
                         thermoSystem_.addEmitter(HeatEmitter{placePos, 170.0f, 0.85f});
                     }
-                } else if (ev.key.key == SDLK_F && !ev.key.repeat) {
-                    // Toss a buoyant wooden log into the river ahead of the camera to test water force!
-                    const auto& cam = registry_.get<Transform>(cameraEntity_);
-                    const glm::vec3 fwd = cam.forward();
-                    const entt::entity fe = registry_.create();
-                    registry_.emplace<FloatingBody>(fe, FloatingBody{
-                        cam.position + fwd * 3.5f,
-                        fwd * 5.0f + glm::vec3{0.0f, 1.5f, 0.0f},
-                        glm::radians(cam.yawDeg),
-                        0.4f,
-                        0.28f,
-                        1.55f,
-                        0.0f,
-                    });
+                }
+                break;
+            case SDL_EVENT_KEY_UP:
+                if (ev.key.key == SDLK_R && rKeyHeld_) {
+                    HotbarItem& slot = hotbar_.slots[hotbar_.selectedSlot];
+                    if (slot.isBlock()) {
+                        if (radialWheelOpen_) {
+                            if (radialWheelHovered_ >= 0 && radialWheelHovered_ < kPlacementModeCount) {
+                                slot.block = makeBlockForPlacementMode(slot.block, radialWheelHovered_);
+                            }
+                        } else {
+                            // Quick tap (< 0.14s) cycles Full -> Slab -> Wall -> Vert Slab -> Stair -> Roof
+                            const i32 nextMode = (blockPlacementModeIndex(slot.block) + 1) % kPlacementModeCount;
+                            slot.block = makeBlockForPlacementMode(slot.block, nextMode);
+                        }
+                    }
+                    rKeyHeld_ = false;
+                    rHoldSec_ = 0.0f;
+                    radialWheelOpen_ = false;
+                    radialCursorOffset_ = {0.0f, 0.0f};
                 }
                 break;
             case SDL_EVENT_MOUSE_WHEEL: {
+                if (radialWheelOpen_) {
+                    break;
+                }
+                if (topDownMode_) {
+                    topDownHeight_ = std::clamp(topDownHeight_ - ev.wheel.y * 3.0f, 12.0f, 72.0f);
+                    syncCameraToPlayer();
+                    break;
+                }
                 constexpr std::size_t kSlots = 9U;
                 if (ev.wheel.y > 0.0f) {
-                    hotbar_.selectedSlot = (hotbar_.selectedSlot + kSlots - 1U) % kSlots;
+                    selectHotbarSlot((hotbar_.selectedSlot + kSlots - 1U) % kSlots, false);
                 } else if (ev.wheel.y < 0.0f) {
-                    hotbar_.selectedSlot = (hotbar_.selectedSlot + 1U) % kSlots;
+                    selectHotbarSlot((hotbar_.selectedSlot + 1U) % kSlots, false);
                 }
                 break;
             }
             case SDL_EVENT_MOUSE_BUTTON_DOWN:
+                if (topDownMode_) {
+                    const glm::vec2 fb = windowToFramebufferPos(ev.button.x, ev.button.y);
+                    mouseFbX_ = fb.x;
+                    mouseFbY_ = fb.y;
+                    if (ev.button.button == SDL_BUTTON_LEFT) {
+                        int fbW = 1280, fbH = 720;
+                        SDL_GetWindowSizeInPixels(window_.get(), &fbW, &fbH);
+                        const ArchitectToolbarLayout tb = computeArchitectToolbarLayout(fbW, fbH);
+                        if (tb.bar.contains(mouseFbX_, mouseFbY_)) {
+                            if (tb.castleBtn.contains(mouseFbX_, mouseFbY_)) {
+                                architectTool_ = StructureKind::MedievalCastle;
+                                architectWaypoints_.clear();
+                                showToast("ARCHITECT TOOL: MEDIEVAL CASTLE");
+                            } else if (tb.farmlandBtn.contains(mouseFbX_, mouseFbY_)) {
+                                architectTool_ = StructureKind::Farmland;
+                                architectWaypoints_.clear();
+                                showToast("ARCHITECT TOOL: TERRACED FARMLAND + RICE");
+                            } else if (tb.villageBtn.contains(mouseFbX_, mouseFbY_)) {
+                                architectTool_ = StructureKind::MedievalVillage;
+                                architectWaypoints_.clear();
+                                showToast("ARCHITECT TOOL: MEDIEVAL VILLAGE");
+                            } else if (tb.rerollBtn.contains(mouseFbX_, mouseFbY_)) {
+                                rerollSelectedStroke();
+                            } else if (tb.deleteBtn.contains(mouseFbX_, mouseFbY_)) {
+                                deleteSelectedStroke();
+                            } else if (tb.undoBtn.contains(mouseFbX_, mouseFbY_)) {
+                                undoLastStructure();
+                            } else if (tb.redoBtn.contains(mouseFbX_, mouseFbY_)) {
+                                redoLastStructure();
+                            } else if (tb.exitBtn.contains(mouseFbX_, mouseFbY_)) {
+                                toggleTopDownMode();
+                            }
+                            break;
+                        }
+                        if (const auto cell = pickTopDownGridCell(); cell.has_value()) {
+                            // 1) If not currently drawing a new path, allow grabbing & dragging any existing node handle!
+                            if (architectWaypoints_.empty()) {
+                                const auto& strokes = structureHistory_.activeStrokes();
+                                i32 bestDistSq = 9; // Within ~3 blocks of a bastion node handle
+                                std::optional<ActiveNodeDrag> bestHit;
+                                for (std::size_t si = 0; si < strokes.size(); ++si) {
+                                    const ZoneStroke& st = strokes[si].stroke;
+                                    if (st.waypoints.size() >= 2U) {
+                                        for (std::size_t ni = 0; ni < st.waypoints.size(); ++ni) {
+                                            const i32 dx = cell->x - st.waypoints[ni].x;
+                                            const i32 dz = cell->z - st.waypoints[ni].z;
+                                            const i32 d2 = dx * dx + dz * dz;
+                                            if (d2 <= bestDistSq) {
+                                                bestDistSq = d2;
+                                                bestHit = ActiveNodeDrag{si, ni, false, st.waypoints[ni], st.waypoints[ni]};
+                                            }
+                                        }
+                                    } else {
+                                        const std::array<glm::ivec3, 2> corners{{st.startCorner, st.endCorner}};
+                                        for (std::size_t ci = 0; ci < 2U; ++ci) {
+                                            const i32 dx = cell->x - corners[ci].x;
+                                            const i32 dz = cell->z - corners[ci].z;
+                                            const i32 d2 = dx * dx + dz * dz;
+                                            if (d2 <= bestDistSq) {
+                                                bestDistSq = d2;
+                                                bestHit = ActiveNodeDrag{si, ci, true, corners[ci], corners[ci]};
+                                            }
+                                        }
+                                    }
+                                }
+                                if (bestHit.has_value()) {
+                                    activeNodeDrag_ = bestHit;
+                                    selectedStrokeIndex_ = bestHit->strokeIndex;
+                                    showToast("DRAGGING NODE - RELEASE LMB TO UPDATE | [R] REROLL | [DEL] DELETE", 2.5f);
+                                    break;
+                                }
+                            }
+
+                            // Snap base Y to actual surface on the very first node in PLAY worlds!
+                            glm::ivec3 placedCell = *cell;
+                            if (!schematicMode_ && !isFlatLandWorld_ && world_) {
+                                if (architectWaypoints_.empty()) {
+                                    placedCell.y = world_->sampleSurfaceHeight(placedCell.x, placedCell.z) + 1;
+                                    topDownBaseY_ = placedCell.y;
+                                } else {
+                                    placedCell.y = architectWaypoints_.front().y;
+                                }
+                            }
+
+                            // 2) Snap-close loop if clicking near Node #1 with >= 3 nodes!
+                            if (architectWaypoints_.size() >= 3U) {
+                                const glm::ivec3 first = architectWaypoints_.front();
+                                const i32 dx = placedCell.x - first.x;
+                                const i32 dz = placedCell.z - first.z;
+                                if (dx * dx + dz * dz <= 4) {
+                                    const auto pts = architectWaypoints_;
+                                    architectWaypoints_.clear();
+                                    bakeCastlePolyline(pts, true, false);
+                                    break;
+                                }
+                            }
+                            architectWaypoints_.push_back(placedCell);
+                            char buf[128]{};
+                            std::snprintf(
+                                buf,
+                                sizeof(buf),
+                                "%s NODE #%zu (%d,%d,%d) - LMB ADD | CLICK #1 CLOSE | RMB BUILD",
+                                structureKindName(architectTool_),
+                                architectWaypoints_.size(),
+                                placedCell.x,
+                                placedCell.y,
+                                placedCell.z);
+                            showToast(buf, 3.5f);
+                        }
+                    } else if (ev.button.button == SDL_BUTTON_RIGHT) {
+                        if (architectWaypoints_.size() >= 2U) {
+                            const auto pts = architectWaypoints_;
+                            architectWaypoints_.clear();
+                            const bool autoClose = (architectTool_ != StructureKind::MedievalCastle) && (pts.size() >= 3U);
+                            bakeCastlePolyline(pts, autoClose, false);
+                        } else if (!architectWaypoints_.empty()) {
+                            architectWaypoints_.clear();
+                            showToast("CANCELLED PATH");
+                        }
+                    }
+                    break;
+                }
+                if (radialWheelOpen_) {
+                    if (ev.button.button == SDL_BUTTON_LEFT &&
+                        radialWheelHovered_ >= 0 && radialWheelHovered_ < kPlacementModeCount) {
+                        HotbarItem& slot = hotbar_.slots[hotbar_.selectedSlot];
+                        if (slot.isBlock()) {
+                            slot.block = makeBlockForPlacementMode(slot.block, radialWheelHovered_);
+                        }
+                    }
+                    rKeyHeld_ = false;
+                    rHoldSec_ = 0.0f;
+                    radialWheelOpen_ = false;
+                    radialCursorOffset_ = {0.0f, 0.0f};
+                    break;
+                }
                 if (!mouseCaptured_) {
                     mouseCaptured_ = true;
                     SDL_SetWindowRelativeMouseMode(window_.get(), true);
                     break;
                 }
                 {
-                    const auto& cam = registry_.get<Transform>(cameraEntity_);
-                    const std::optional<BlockHit> hit = world_->raycastBlock(cam.position, cam.forward(), 16.0f);
+                    const glm::vec3 eyePos = playerEyePos();
+                    const glm::vec3 lookDir = playerLookDir();
+                    const std::optional<BlockHit> hit = world_->raycastBlock(eyePos, lookDir, 16.0f);
                     const f32 propMaxDist = hit.has_value() ? hit->distance : 16.0f;
-                    const std::optional<CampfireHit> cfHit = raycastCampfire(cam.position, cam.forward(), propMaxDist);
-                    const f32 lpMaxDist = cfHit.has_value() ? cfHit->distance : propMaxDist;
-                    const std::optional<LogPileHit> lpHit = raycastLogPile(cam.position, cam.forward(), lpMaxDist);
+                    const std::optional<GhostBlueprintHit> gbHit = raycastGhostBlueprint(eyePos, lookDir, propMaxDist);
+                    const f32 cfMaxDist = gbHit.has_value() ? gbHit->distance : propMaxDist;
+                    const std::optional<CampfireHit> cfHit = raycastCampfire(eyePos, lookDir, cfMaxDist);
+                    const f32 lpMaxDist = cfHit.has_value() ? cfHit->distance : cfMaxDist;
+                    const std::optional<LogPileHit> lpHit = raycastLogPile(eyePos, lookDir, lpMaxDist);
                     const f32 plantMaxDist = lpHit.has_value() ? lpHit->distance : lpMaxDist;
-                    const std::optional<PlantHit> plantHit = raycastPlant(cam.position, cam.forward(), plantMaxDist);
-
-                    auto logSpeciesForBlock = [](BlockId id) noexcept -> std::optional<u8> {
-                        switch (baseBlock(id)) {
-                            case BlockId::OakLog:   return u8{0};
-                            case BlockId::PineLog:  return u8{1};
-                            case BlockId::BirchLog: return u8{2};
-                            default:                return std::nullopt;
-                        }
-                    };
-                    auto blockForLogSpecies = [](u8 sp) noexcept -> BlockId {
-                        if (sp == 1U) return BlockId::PineLog;
-                        if (sp == 2U) return BlockId::BirchLog;
-                        return BlockId::OakLog;
-                    };
+                    const std::optional<PlantHit> plantHit = raycastPlant(eyePos, lookDir, plantMaxDist);
+                    const f32 treeMaxDist = std::min(7.5f, plantHit.has_value() ? plantHit->distance : plantMaxDist);
+                    const std::optional<TreeTargetHit> treeHit = raycastTree(eyePos, lookDir, treeMaxDist);
 
                     if (ev.button.button == SDL_BUTTON_LEFT) {
+                        if (equipAnimPhase_ != EquipAnimPhase::None) {
+                            break; // Wait briefly for weapon draw/holster handoff to finish
+                        }
+                        lmbHeld_ = true;
+                        lmbHoldSec_ = 0.0f;
+                        const HotbarItem activeTool = activeHeldHotbarItem();
+                        const bool holdingSword = activeTool.isTool() && activeTool.tool == ToolKind::MetalSword;
+                        const bool holdingAxe = activeTool.isTool() && isAxeTool(activeTool.tool);
+                        const bool holdingPickaxe = activeTool.isTool() && isPickaxeTool(activeTool.tool);
+                        const bool holdingShovel = activeTool.isTool() && isShovelTool(activeTool.tool);
+                        const bool holdingHoe = activeTool.isTool() && isHoeTool(activeTool.tool);
+                        const bool holdingKnife = activeTool.isTool() && isKnifeTool(activeTool.tool);
+
+                        // Check if aiming directly at a Skeleton NPC so Axe/Knife also engage Melee Combat cleanly
+                        bool aimingSkeleton = false;
+                        for (const SkeletonNpc& sk : skeletons_) {
+                            const glm::vec3 toSk = (sk.pos + glm::vec3{0.0f, 1.0f, 0.0f}) - eyePos;
+                            const f32 dist = glm::length(toSk);
+                            if (dist < 3.6f && dist > 1e-4f && glm::dot(toSk / dist, lookDir) > 0.82f) {
+                                aimingSkeleton = true;
+                                break;
+                            }
+                        }
+                        if (holdingSword || (aimingSkeleton && (holdingAxe || holdingKnife))) {
+                            combatLmbPressed_ = true;
+                            break;
+                        }
+
+                        const f32 cropMaxDist = plantHit.has_value() ? plantHit->distance : plantMaxDist;
+                        const auto cropHit = cropSystem_.raycast(eyePos, lookDir, cropMaxDist);
+
+                        // Holding Flint Knife: realistic two-handed stalk-grab + horizontal slicing cut
+                        // on Cattails, Reeds, Tall Grass, Ferns, Bushes, Wild Flowers & Rice Crops!
+                        if (holdingKnife) {
+                            if (cropHit.has_value() || plantHit.has_value()) {
+                                if (playerActionAnim_ != PlayerActionAnim::KnifeCut || playerSwingTimer_ <= 0.14f) {
+                                    startPlayerAction(PlayerActionAnim::KnifeCut, 0.52f);
+                                    knifePendingImpact_ = true;
+                                }
+                                break;
+                            }
+                            if (lpHit.has_value()) {
+                                startPlayerAction(PlayerActionAnim::KnifeCut, 0.52f);
+                                knifePendingImpact_ = false;
+                                const bool shiftHeld = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0U;
+                                LogPileEntity& lp = logPiles_[lpHit->index];
+                                if (shiftHeld || lp.count <= 1U) {
+                                    logPiles_[lpHit->index] = logPiles_.back();
+                                    logPiles_.pop_back();
+                                } else {
+                                    --lp.count;
+                                }
+                            } else if (cfHit.has_value()) {
+                                startPlayerAction(PlayerActionAnim::KnifeCut, 0.52f);
+                                knifePendingImpact_ = false;
+                                const glm::ivec3 cfPos = campfires_[cfHit->index].blockPos;
+                                thermoSystem_.removeEmitterAt(cfPos);
+                                campfires_[cfHit->index] = campfires_.back();
+                                campfires_.pop_back();
+                            } else if (gbHit.has_value()) {
+                                startPlayerAction(PlayerActionAnim::KnifeCut, 0.52f);
+                                knifePendingImpact_ = false;
+                                ghostBlueprints_[gbHit->index] = ghostBlueprints_.back();
+                                ghostBlueprints_.pop_back();
+                            } else if (hit.has_value()) {
+                                if (activeGameMode_ == GameMode::Survival) {
+                                    if (playerSwingTimer_ <= 0.08f) {
+                                        startPlayerAction(PlayerActionAnim::KnifeCut, 0.44f);
+                                        knifePendingImpact_ = false;
+                                        bool broke = false;
+                                        applySurvivalHandHitToBlock(hit->blockPos, hit->faceNormal, broke);
+                                    }
+                                } else {
+                                    startPlayerAction(PlayerActionAnim::KnifeCut, 0.52f);
+                                    knifePendingImpact_ = false;
+                                    breakVoxelBlock(hit->blockPos);
+                                }
+                            } else {
+                                if (playerActionAnim_ != PlayerActionAnim::KnifeCut || playerSwingTimer_ <= 0.14f) {
+                                    startPlayerAction(PlayerActionAnim::KnifeCut, 0.52f);
+                                    knifePendingImpact_ = false;
+                                }
+                            }
+                            break;
+                        }
+
+                        if (cropHit.has_value()) {
+                            if (const auto removed = cropSystem_.removeAt(cropHit->soilPos); removed.has_value()) {
+                                startPlayerAction(
+                                    holdingAxe ? PlayerActionAnim::AxeAttack : PlayerActionAnim::GenericSwing,
+                                    holdingAxe ? 0.42f : 0.32f);
+                                if (removed->stage >= kRiceStageCount - 1U) {
+                                    showToast("HARVESTED MATURE RICE! (STAGE 10/10)");
+                                } else {
+                                    char buf[96]{};
+                                    std::snprintf(
+                                        buf,
+                                        sizeof(buf),
+                                        "REMOVED RICE (STAGE %u/10 - %s)",
+                                        static_cast<unsigned>(removed->stage + 1U),
+                                        riceStageName(removed->stage));
+                                    showToast(buf);
+                                }
+                            }
+                            break;
+                        }
+
+                        // Real 3D Tree Trunk Chopping (3-5 two-handed blows depending on Axe tier!)
+                        if (treeHit.has_value()) {
+                            if (holdingAxe) {
+                                if (playerActionAnim_ != PlayerActionAnim::AxeChop || playerSwingTimer_ <= 0.16f) {
+                                    startPlayerAction(PlayerActionAnim::AxeChop, 0.78f);
+                                    axePendingImpact_ = true;
+                                    axeImpactIsLogPile_ = false;
+                                    axeImpactTreeEntity_ = treeHit->entity;
+                                    axeImpactTreePoint_ = treeHit->hitPoint;
+                                }
+                            } else {
+                                startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
+                                showToast("EQUIP AN AXE TO CHOP TREES", 2.2f);
+                            }
+                            break;
+                        }
+
+                        // Holding a Shovel (MetalShovel):
+                        // - Aiming at a solid block -> Two-Handed Thrust-Scoop-Flick Dig (1-3 hits on earth + 3D cracks!)
+                        if (holdingShovel) {
+                            const bool targetIsSolidBlock =
+                                !plantHit.has_value() && !lpHit.has_value() && !cfHit.has_value() && !gbHit.has_value() &&
+                                hit.has_value();
+
+                            if (targetIsSolidBlock) {
+                                if (playerActionAnim_ != PlayerActionAnim::ShovelDig || playerSwingTimer_ <= 0.16f) {
+                                    startPlayerAction(PlayerActionAnim::ShovelDig, 0.72f);
+                                    shovelPendingImpact_ = true;
+                                    shovelImpactBlockPos_ = hit->blockPos;
+                                    shovelImpactFaceNormal_ = hit->faceNormal;
+                                }
+                                break;
+                            }
+
+                            if (plantHit.has_value()) {
+                                startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
+                                removePlant(*plantHit);
+                            } else if (lpHit.has_value()) {
+                                startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
+                                const bool shiftHeld = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0U;
+                                LogPileEntity& lp = logPiles_[lpHit->index];
+                                if (shiftHeld || lp.count <= 1U) {
+                                    logPiles_[lpHit->index] = logPiles_.back();
+                                    logPiles_.pop_back();
+                                } else {
+                                    --lp.count;
+                                }
+                            } else if (cfHit.has_value()) {
+                                startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
+                                const glm::ivec3 cfPos = campfires_[cfHit->index].blockPos;
+                                thermoSystem_.removeEmitterAt(cfPos);
+                                campfires_[cfHit->index] = campfires_.back();
+                                campfires_.pop_back();
+                            } else if (gbHit.has_value()) {
+                                startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
+                                ghostBlueprints_[gbHit->index] = ghostBlueprints_.back();
+                                ghostBlueprints_.pop_back();
+                            } else {
+                                if (playerActionAnim_ != PlayerActionAnim::ShovelDig || playerSwingTimer_ <= 0.16f) {
+                                    startPlayerAction(PlayerActionAnim::ShovelDig, 0.72f);
+                                    shovelPendingImpact_ = false;
+                                }
+                            }
+                            break;
+                        }
+
+                        // Holding a Hoe (MetalHoe):
+                        // - LMB on earth/soil block -> Two-Handed Chop-and-Pull Hoe swing (3A)
+                        if (holdingHoe) {
+                            const bool targetIsSolidBlock =
+                                !plantHit.has_value() && !lpHit.has_value() && !cfHit.has_value() && !gbHit.has_value() &&
+                                hit.has_value();
+
+                            if (targetIsSolidBlock) {
+                                if (playerActionAnim_ != PlayerActionAnim::HoeTill || playerSwingTimer_ <= 0.14f) {
+                                    startPlayerAction(PlayerActionAnim::HoeTill, 0.64f);
+                                    hoePendingImpact_ = true;
+                                    hoeImpactIsTill_ = false;
+                                    hoeImpactBlockPos_ = hit->blockPos;
+                                    hoeImpactFaceNormal_ = hit->faceNormal;
+                                }
+                                break;
+                            }
+
+                            if (plantHit.has_value()) {
+                                startPlayerAction(PlayerActionAnim::HoeTill, 0.64f);
+                                hoePendingImpact_ = false;
+                                removePlant(*plantHit);
+                            } else if (lpHit.has_value()) {
+                                startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
+                                const bool shiftHeld = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0U;
+                                LogPileEntity& lp = logPiles_[lpHit->index];
+                                if (shiftHeld || lp.count <= 1U) {
+                                    logPiles_[lpHit->index] = logPiles_.back();
+                                    logPiles_.pop_back();
+                                } else {
+                                    --lp.count;
+                                }
+                            } else if (cfHit.has_value()) {
+                                startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
+                                const glm::ivec3 cfPos = campfires_[cfHit->index].blockPos;
+                                thermoSystem_.removeEmitterAt(cfPos);
+                                campfires_[cfHit->index] = campfires_.back();
+                                campfires_.pop_back();
+                            } else if (gbHit.has_value()) {
+                                startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
+                                ghostBlueprints_[gbHit->index] = ghostBlueprints_.back();
+                                ghostBlueprints_.pop_back();
+                            } else {
+                                if (playerActionAnim_ != PlayerActionAnim::HoeTill || playerSwingTimer_ <= 0.14f) {
+                                    startPlayerAction(PlayerActionAnim::HoeTill, 0.64f);
+                                    hoePendingImpact_ = false;
+                                }
+                            }
+                            break;
+                        }
+
+                        // Holding a Pickaxe (MetalPickaxe):
+                        // - Aiming at a solid voxel block -> Two-Handed Overhead Wind-Up Mine (3-5 hits by tier!)
+                        // - Aiming at plants / props -> Quick action without delaying plant removal
+                        if (holdingPickaxe) {
+                            const bool targetIsSolidBlock =
+                                !plantHit.has_value() && !lpHit.has_value() && !cfHit.has_value() && !gbHit.has_value() &&
+                                hit.has_value();
+
+                            if (targetIsSolidBlock) {
+                                // Don't interrupt an active overhead pickaxe wind-up before impact
+                                if (playerActionAnim_ != PlayerActionAnim::PickaxeMine || playerSwingTimer_ <= 0.16f) {
+                                    startPlayerAction(PlayerActionAnim::PickaxeMine, 0.76f);
+                                    pickaxePendingImpact_ = true;
+                                    pickaxeImpactBlockPos_ = hit->blockPos;
+                                    pickaxeImpactFaceNormal_ = hit->faceNormal;
+                                }
+                                break;
+                            }
+
+                            if (plantHit.has_value()) {
+                                startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
+                                removePlant(*plantHit);
+                            } else if (lpHit.has_value()) {
+                                startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
+                                const bool shiftHeld = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0U;
+                                LogPileEntity& lp = logPiles_[lpHit->index];
+                                if (shiftHeld || lp.count <= 1U) {
+                                    logPiles_[lpHit->index] = logPiles_.back();
+                                    logPiles_.pop_back();
+                                } else {
+                                    --lp.count;
+                                }
+                            } else if (cfHit.has_value()) {
+                                startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
+                                const glm::ivec3 cfPos = campfires_[cfHit->index].blockPos;
+                                thermoSystem_.removeEmitterAt(cfPos);
+                                campfires_[cfHit->index] = campfires_.back();
+                                campfires_.pop_back();
+                            } else if (gbHit.has_value()) {
+                                startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
+                                ghostBlueprints_[gbHit->index] = ghostBlueprints_.back();
+                                ghostBlueprints_.pop_back();
+                            } else {
+                                // Swinging pickaxe in air still plays the overhead mining arc cleanly
+                                if (playerActionAnim_ != PlayerActionAnim::PickaxeMine || playerSwingTimer_ <= 0.16f) {
+                                    startPlayerAction(PlayerActionAnim::PickaxeMine, 0.76f);
+                                    pickaxePendingImpact_ = false;
+                                }
+                            }
+                            break;
+                        }
+
+                        // Holding an Axe (FlintAxe / MetalAxe):
+                        // - Aiming at Wood (Log / Planks / LogPile) -> Two-Handed Wind-Up Wood Chop (breaks right at impact!)
+                        // - Aiming elsewhere / air -> Crisp Diagonal Normal Attack Strike!
+                        if (holdingAxe) {
+                            const bool targetIsWoodPile = !plantHit.has_value() && lpHit.has_value();
+                            const bool targetIsWoodBlock =
+                                !plantHit.has_value() && !lpHit.has_value() && !cfHit.has_value() && !gbHit.has_value() &&
+                                hit.has_value() && isWoodBlock(hit->block);
+
+                            if (targetIsWoodPile || targetIsWoodBlock) {
+                                // Don't interrupt an active two-handed wind-up before impact
+                                if (playerActionAnim_ != PlayerActionAnim::AxeChop || playerSwingTimer_ <= 0.16f) {
+                                    startPlayerAction(PlayerActionAnim::AxeChop, 0.78f);
+                                    axePendingImpact_ = true;
+                                    axeImpactTreeEntity_ = entt::null;
+                                    axeImpactIsLogPile_ = targetIsWoodPile;
+                                    axeImpactBlockPos_ = targetIsWoodPile ? lpHit->blockPos : hit->blockPos;
+                                }
+                                break;
+                            }
+
+                            // Normal Combat / Quick Strike (diagonal overhead cleave)
+                            if (playerActionAnim_ != PlayerActionAnim::AxeChop || playerSwingTimer_ <= 0.16f) {
+                                startPlayerAction(PlayerActionAnim::AxeAttack, 0.42f);
+                            }
+                            if (plantHit.has_value()) {
+                                removePlant(*plantHit);
+                            } else if (cfHit.has_value()) {
+                                const glm::ivec3 cfPos = campfires_[cfHit->index].blockPos;
+                                thermoSystem_.removeEmitterAt(cfPos);
+                                campfires_[cfHit->index] = campfires_.back();
+                                campfires_.pop_back();
+                            } else if (gbHit.has_value()) {
+                                ghostBlueprints_[gbHit->index] = ghostBlueprints_.back();
+                                ghostBlueprints_.pop_back();
+                            } else if (hit.has_value()) {
+                                if (activeGameMode_ == GameMode::Survival) {
+                                    bool broke = false;
+                                    applySurvivalHandHitToBlock(hit->blockPos, hit->faceNormal, broke);
+                                } else {
+                                    breakVoxelBlock(hit->blockPos);
+                                }
+                            }
+                            break;
+                        }
+
                         if (plantHit.has_value()) {
+                            startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
                             removePlant(*plantHit);
                         } else if (lpHit.has_value()) {
+                            startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
                             // Left-Click takes 1 log from stack (Shift+LMB removes entire pile!)
                             const bool shiftHeld = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0U;
                             LogPileEntity& lp = logPiles_[lpHit->index];
@@ -1046,31 +3985,114 @@ void App::handleEvents() {
                                 --lp.count;
                             }
                         } else if (cfHit.has_value()) {
+                            startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
                             const glm::ivec3 cfPos = campfires_[cfHit->index].blockPos;
                             thermoSystem_.removeEmitterAt(cfPos);
                             campfires_[cfHit->index] = campfires_.back();
                             campfires_.pop_back();
+                        } else if (gbHit.has_value()) {
+                            startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
+                            // Cancel / remove Ghost Blueprint
+                            ghostBlueprints_[gbHit->index] = ghostBlueprints_.back();
+                            ghostBlueprints_.pop_back();
                         } else if (hit.has_value()) {
-                            std::vector<CompletedChunkMesh> immediate;
-                            if (world_->setBlock(hit->blockPos.x, hit->blockPos.y, hit->blockPos.z, BlockId::Air, immediate)) {
-                                applyImmediateChunkMeshes(immediate);
-                                soilSystem_.clearSoilAt(hit->blockPos);
-                                const f32 by = static_cast<f32>(hit->blockPos.y);
-                                clearPlantsInCell(hit->blockPos, by - 0.1f, by + 1.35f);
+                            if (activeGameMode_ == GameMode::Survival) {
+                                // Enforce swing cooldown so clicking cannot bypass bare-hand mining duration!
+                                if (playerSwingTimer_ <= 0.06f) {
+                                    startPlayerAction(PlayerActionAnim::GenericSwing, 0.40f);
+                                    bool broke = false;
+                                    applySurvivalHandHitToBlock(hit->blockPos, hit->faceNormal, broke);
+                                }
+                            } else {
+                                startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
+                                breakVoxelBlock(hit->blockPos);
                             }
+                        } else {
+                            startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
                         }
                     } else if (ev.button.button == SDL_BUTTON_RIGHT) {
-                        const BlockId heldSlot = hotbar_.slots[hotbar_.selectedSlot];
+                        if (equipAnimPhase_ != EquipAnimPhase::None) {
+                            break;
+                        }
+                        const HotbarItem heldItem = activeHeldHotbarItem();
+                        const BlockId heldSlot = heldItem.isBlock() ? heldItem.block : BlockId::Air;
                         const std::optional<u8> heldLogSpecies = logSpeciesForBlock(heldSlot);
                         const bool shiftHeld = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0U;
+
+                        // Holding a melee weapon + RMB always engages Guard / Parry (even while sneaking with Shift!)
+                        if (activePlayerMeleeWeapon() != nullptr &&
+                            !gbHit.has_value() && !cfHit.has_value() && !lpHit.has_value()) {
+                            rmbHeld_ = true;
+                            break;
+                        }
+
+                        // Holding a Metal Hoe + RMB on any tillable soil block plays HoeTill & converts to Farmland at impact!
+                        if (heldItem.isTool() && heldItem.tool == ToolKind::MetalHoe &&
+                            hit.has_value() && !shiftHeld && isTillableSoilBlock(hit->block)) {
+                            const glm::ivec3 bp = hit->blockPos;
+                            if (!isSolidBlock(world_->getBlock(bp.x, bp.y + 1, bp.z))) {
+                                if (playerActionAnim_ != PlayerActionAnim::HoeTill || playerSwingTimer_ <= 0.14f) {
+                                    startPlayerAction(PlayerActionAnim::HoeTill, 0.64f);
+                                    hoePendingImpact_ = true;
+                                    hoeImpactIsTill_ = true;
+                                    hoeImpactBlockPos_ = bp;
+                                    hoeImpactFaceNormal_ = hit->faceNormal;
+                                }
+                            }
+                            break;
+                        }
+
+                        // RMB on Ghost Blueprint fills required Stone / Log until 100% built!
+                        if (gbHit.has_value() && !cfHit.has_value() && !lpHit.has_value()) {
+                            GhostBlueprintEntity& gb = ghostBlueprints_[gbHit->index];
+                            bool added = false;
+                            if (gb.stonesAdded < gb.stonesRequired &&
+                                (matchesMaterialCategory(heldSlot, MaterialCategory::Stone) ||
+                                 heldItem.tool == ToolKind::Cobblestone)) {
+                                ++gb.stonesAdded;
+                                added = true;
+                            } else if (gb.logsAdded < gb.logsRequired &&
+                                       matchesMaterialCategory(heldSlot, MaterialCategory::Log)) {
+                                ++gb.logsAdded;
+                                if (heldLogSpecies.has_value()) {
+                                    gb.lastLogSpecies = *heldLogSpecies;
+                                }
+                                added = true;
+                            }
+                            if (added) {
+                                consumeActiveHotbarItem();
+                                startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
+                                if (gb.stonesAdded >= gb.stonesRequired && gb.logsAdded >= gb.logsRequired) {
+                                    const GhostBlueprintEntity finished = gb;
+                                    ghostBlueprints_[gbHit->index] = ghostBlueprints_.back();
+                                    ghostBlueprints_.pop_back();
+                                    if (finished.kind == BlueprintKind::Campfire) {
+                                        campfires_.push_back(CampfireEntity{
+                                            finished.blockPos,
+                                            finished.worldPos,
+                                            finished.yawRad,
+                                            false, // Starts UNLIT (RMB to ignite!)
+                                            1.0f,
+                                            0.0f,
+                                            0.0f,
+                                            0.0f,
+                                        });
+                                    }
+                                }
+                            }
+                            break;
+                        }
 
                         if (cfHit.has_value() && !lpHit.has_value()) {
                             CampfireEntity& cf = campfires_[cfHit->index];
                             if (heldLogSpecies.has_value() && cf.fuel < 0.98f) {
                                 cf.fuel = std::min(1.0f, cf.fuel + 0.50f);
                                 cf.charAmount *= 0.35f;
+                                consumeActiveHotbarItem();
+                                startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
                             } else if (cf.fuel > 0.04f) {
                                 cf.lit = !cf.lit;
+                                startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
                                 if (cf.lit) {
                                     thermoSystem_.addEmitter(HeatEmitter{cf.blockPos, 170.0f, 0.85f});
                                 } else {
@@ -1083,6 +4105,8 @@ void App::handleEvents() {
                             LogPileEntity& lp = logPiles_[lpHit->index];
                             if (lp.species == *heldLogSpecies && lp.count < 16U) {
                                 ++lp.count;
+                                consumeActiveHotbarItem();
+                                startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
                             } else {
                                 const glm::ivec3 dst = lp.blockPos + lpHit->faceNormal;
                                 const bool occupied = std::any_of(
@@ -1090,8 +4114,7 @@ void App::handleEvents() {
                                     logPiles_.end(),
                                     [&](const LogPileEntity& other) noexcept { return other.blockPos == dst; });
                                 if (!occupied && !isSolidBlock(world_->getBlock(dst.x, dst.y, dst.z))) {
-                                    const glm::vec3 f = cam.forward();
-                                    const bool alongX = (std::abs(f.x) < std::abs(f.z));
+                                    const bool alongX = (std::abs(lookDir.x) < std::abs(lookDir.z));
                                     logPiles_.push_back(LogPileEntity{
                                         dst,
                                         glm::vec3{static_cast<f32>(dst.x) + 0.5f, static_cast<f32>(dst.y), static_cast<f32>(dst.z) + 0.5f},
@@ -1099,6 +4122,8 @@ void App::handleEvents() {
                                         1U,
                                         alongX,
                                     });
+                                    consumeActiveHotbarItem();
+                                    startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
                                 }
                             }
                             break;
@@ -1106,82 +4131,84 @@ void App::handleEvents() {
                         if (!hit.has_value()) {
                             break;
                         }
-                        // Shift+RMB with Oak/Pine/Birch Log starts a new horizontal Firewood Log Pile!
-                        if (shiftHeld && heldLogSpecies.has_value()) {
+                        // Shift+RMB with EMPTY hands opens the Build Blueprint Menu (never while holding a sword/tool/item!)
+                        if (shiftHeld && heldItem.isEmpty()) {
                             const glm::ivec3 dst = hit->blockPos + hit->faceNormal;
-                            const bool occupied = std::any_of(
-                                logPiles_.begin(),
-                                logPiles_.end(),
-                                [&](const LogPileEntity& other) noexcept { return other.blockPos == dst; });
-                            if (!occupied) {
-                                const f32 baseY = (hit->faceNormal.y == 1)
-                                    ? hit->boxMax.y
-                                    : static_cast<f32>(dst.y);
-                                const glm::vec3 f = cam.forward();
-                                const bool alongX = (std::abs(f.x) < std::abs(f.z));
-                                logPiles_.push_back(LogPileEntity{
-                                    dst,
-                                    glm::vec3{static_cast<f32>(dst.x) + 0.5f, baseY, static_cast<f32>(dst.z) + 0.5f},
-                                    *heldLogSpecies,
-                                    1U,
-                                    alongX,
-                                });
-                                clearPlantsInCell(dst, baseY - 0.15f, baseY + 1.0f);
-                            }
+                            const f32 baseY = (hit->faceNormal.y == 1)
+                                ? hit->boxMax.y
+                                : static_cast<f32>(dst.y);
+                            const bool alongX = (std::abs(lookDir.x) < std::abs(lookDir.z));
+                            openBuildMenu(dst, baseY, glm::radians(playerLookYawDeg_), alongX);
                             break;
                         }
-                        // Place selected hotbar block/slab with aim-based Top/Bottom Slab & Double-Slab merging!
-                        const BlockId slotId = hotbar_.slots[hotbar_.selectedSlot];
+                        // Place selected hotbar block (Full / Slab / Wall / Vertical Slab) with smart snap & double-slab merge!
+                        const BlockId slotId = heldSlot;
                         if (isSolidBlock(slotId)) {
-                            const bool placingSlab = isSlab(slotId);
-                            const BlockId hitBlock = hit->block;
-                            const bool mergeBottomToFull =
-                                placingSlab && isBottomSlab(hitBlock) &&
-                                baseBlock(hitBlock) == baseBlock(slotId) && hit->faceNormal.y == 1;
-                            const bool mergeTopToFull =
-                                placingSlab && isTopSlab(hitBlock) &&
-                                baseBlock(hitBlock) == baseBlock(slotId) && hit->faceNormal.y == -1;
-
-                            if (mergeBottomToFull || mergeTopToFull) {
+                            ResolvedBlockPlacement resolved = resolveBlockPlacement(*hit, eyePos, lookDir, slotId);
+                            // Smart Scaffold Stacking & Length Extension:
+                            // - RMB on TOP of a Scaffold stacks straight UP the tower (up to +24 blocks!)
+                            // - RMB on SIDE of a Scaffold extends outward along that direction (up to 12 blocks!)
+                            // - RMB on BOTTOM of a Scaffold drops straight DOWN (up to 16 blocks!)
+                            if (isScaffold(slotId)) {
+                                resolved.block = BlockId::Scaffold;
+                                resolved.isMerge = false;
+                                if (isScaffold(hit->block)) {
+                                    const glm::ivec3 step = hit->faceNormal;
+                                    const i32 maxScan = (step.y > 0) ? 24 : ((step.y < 0) ? 16 : 12);
+                                    glm::ivec3 probe = hit->blockPos + step;
+                                    for (i32 s = 0; s < maxScan; ++s) {
+                                        const BlockId cur = world_->getBlock(probe.x, probe.y, probe.z);
+                                        if (!isSolidBlock(cur)) {
+                                            resolved.targetPos = probe;
+                                            break;
+                                        }
+                                        if (!isScaffold(cur)) {
+                                            break;
+                                        }
+                                        probe += step;
+                                    }
+                                }
+                            }
+                            const glm::ivec3 dst = resolved.targetPos;
+                            const BlockId placeId = resolved.block;
+                            const BlockLocalBounds bb = blockLocalBounds(placeId);
+                            const f32 bMinX = static_cast<f32>(dst.x) + bb.minX;
+                            const f32 bMaxX = static_cast<f32>(dst.x) + bb.maxX;
+                            const f32 bMinY = static_cast<f32>(dst.y) + bb.minY;
+                            const f32 bMaxY = static_cast<f32>(dst.y) + bb.maxY;
+                            const f32 bMinZ = static_cast<f32>(dst.z) + bb.minZ;
+                            const f32 bMaxZ = static_cast<f32>(dst.z) + bb.maxZ;
+                            constexpr f32 kHalfW = 0.28f;
+                            const f32 kHeight = playerCurrentHeight_ + 0.02f;
+                            const bool overlapsPlayer =
+                                !resolved.isMerge &&
+                                (playerPos_.x + kHalfW > bMinX) &&
+                                (playerPos_.x - kHalfW < bMaxX) &&
+                                (playerPos_.z + kHalfW > bMinZ) &&
+                                (playerPos_.z - kHalfW < bMaxZ) &&
+                                (playerPos_.y + kHeight > bMinY) &&
+                                (playerPos_.y < bMaxY);
+                            if (!overlapsPlayer) {
                                 std::vector<CompletedChunkMesh> immediate;
-                                if (world_->setBlock(
-                                        hit->blockPos.x,
-                                        hit->blockPos.y,
-                                        hit->blockPos.z,
-                                        baseBlock(slotId),
-                                        immediate)) {
+                                if (world_->setBlock(dst.x, dst.y, dst.z, placeId, immediate)) {
                                     applyImmediateChunkMeshes(immediate);
-                                    const f32 by = static_cast<f32>(hit->blockPos.y);
-                                    clearPlantsInCell(hit->blockPos, by - 0.1f, by + 1.1f);
-                                }
-                            } else {
-                                BlockId placeId = slotId;
-                                if (placingSlab) {
-                                    if (hit->faceNormal.y == -1) {
-                                        placeId = makeTopSlab(slotId);
-                                    } else if (hit->faceNormal.y == 1) {
-                                        placeId = makeSlab(slotId);
-                                    } else {
-                                        const glm::vec3 hitPt = cam.position + glm::normalize(cam.forward()) * hit->distance;
-                                        const f32 fracY = hitPt.y - std::floor(hitPt.y);
-                                        placeId = (fracY >= 0.5f) ? makeTopSlab(slotId) : makeSlab(slotId);
-                                    }
-                                }
-                                const glm::ivec3 dst = hit->blockPos + hit->faceNormal;
-                                const f32 centerY = (blockMinHeight(placeId) + blockTopHeight(placeId)) * 0.5f;
-                                const glm::vec3 dstCenter = glm::vec3(dst) + glm::vec3{0.5f, centerY, 0.5f};
-                                if (glm::length(dstCenter - cam.position) > 0.78f) {
-                                    std::vector<CompletedChunkMesh> immediate;
-                                    if (world_->setBlock(dst.x, dst.y, dst.z, placeId, immediate)) {
-                                        applyImmediateChunkMeshes(immediate);
+                                    if (!resolved.isMerge) {
                                         soilSystem_.clearSoilAt(dst);
-                                        const f32 dy = static_cast<f32>(dst.y);
-                                        clearPlantsInCell(dst, dy - 0.15f, dy + 1.05f);
+                                        dynamicWater_.onBlockPlaced(dst);
                                     }
+                                    const f32 dy = static_cast<f32>(dst.y);
+                                    clearPlantsInCell(dst, dy - 0.15f, dy + 1.1f);
+                                    clearGroundPropsInCell(dst, dy - 0.15f, dy + 1.1f);
+                                    consumeActiveHotbarItem();
+                                    startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
                                 }
                             }
                         }
                     } else if (ev.button.button == SDL_BUTTON_MIDDLE) {
+                        if (activePlayerMeleeWeapon() != nullptr) {
+                            combatStabPulse_ = true;
+                            break;
+                        }
                         BlockId rawPicked = BlockId::Air;
                         if (lpHit.has_value()) {
                             rawPicked = blockForLogSpecies(lpHit->species);
@@ -1189,28 +4216,73 @@ void App::handleEvents() {
                             rawPicked = hit->block;
                         }
                         if (isSolidBlock(rawPicked)) {
-                            const BlockId picked = isSlab(rawPicked) ? makeSlab(rawPicked) : baseBlock(rawPicked);
+                            const HotbarItem picked = HotbarItem::fromBlock(canonicalItemBlock(rawPicked));
                             bool foundExisting = false;
                             for (std::size_t i = 0; i < hotbar_.slots.size(); ++i) {
-                                if (hotbar_.slots[i] == picked) {
+                                if (hotbar_.slots[i].sameItemKind(picked)) {
                                     hotbar_.selectedSlot = i;
                                     foundExisting = true;
                                     break;
                                 }
                             }
-                            if (!foundExisting) {
+                            if (!foundExisting && activeGameMode_ != GameMode::Survival) {
                                 hotbar_.slots[hotbar_.selectedSlot] = picked;
                             }
                         }
                     }
                 }
                 break;
+            case SDL_EVENT_MOUSE_BUTTON_UP:
+                if (ev.button.button == SDL_BUTTON_LEFT) {
+                    if (lmbHeld_) {
+                        combatLmbReleased_ = true;
+                    }
+                    lmbHeld_ = false;
+                    lmbHoldSec_ = 0.0f;
+                } else if (ev.button.button == SDL_BUTTON_RIGHT) {
+                    rmbHeld_ = false;
+                }
+                if (topDownMode_ && ev.button.button == SDL_BUTTON_LEFT && activeNodeDrag_.has_value()) {
+                    const ActiveNodeDrag finished = *activeNodeDrag_;
+                    activeNodeDrag_.reset();
+                    if (finished.currentPos.x != finished.originalPos.x ||
+                        finished.currentPos.z != finished.originalPos.z) {
+                        updateBakedStrokeNode(finished);
+                    }
+                }
+                break;
             case SDL_EVENT_MOUSE_MOTION:
-                if (mouseCaptured_) {
-                    auto& cam = registry_.get<Transform>(cameraEntity_);
+                if (radialWheelOpen_) {
+                    if (mouseCaptured_) {
+                        radialCursorOffset_ += glm::vec2{ev.motion.xrel, ev.motion.yrel} * 0.85f;
+                    } else {
+                        int fbW = 1280, fbH = 720;
+                        SDL_GetWindowSizeInPixels(window_.get(), &fbW, &fbH);
+                        const glm::vec2 fb = windowToFramebufferPos(ev.motion.x, ev.motion.y);
+                        radialCursorOffset_ = fb - glm::vec2{static_cast<f32>(fbW) * 0.5f, static_cast<f32>(fbH) * 0.5f};
+                    }
+                    const f32 rLen = std::sqrt(radialCursorOffset_.x * radialCursorOffset_.x + radialCursorOffset_.y * radialCursorOffset_.y);
+                    if (rLen > 125.0f) {
+                        radialCursorOffset_ *= (125.0f / rLen);
+                    }
+                    if (rLen >= 20.0f) {
+                        radialWheelHovered_ = radialSectorFromOffset(radialCursorOffset_);
+                    }
+                } else if (topDownMode_) {
+                    const glm::vec2 fb = windowToFramebufferPos(ev.motion.x, ev.motion.y);
+                    mouseFbX_ = fb.x;
+                    mouseFbY_ = fb.y;
+                    if (activeNodeDrag_.has_value()) {
+                        if (const auto cell = pickTopDownGridCell(); cell.has_value()) {
+                            activeNodeDrag_->currentPos.x = cell->x;
+                            activeNodeDrag_->currentPos.z = cell->z;
+                        }
+                    }
+                } else if (mouseCaptured_) {
                     constexpr f32 kSensitivity = 0.14f;
-                    cam.yawDeg += ev.motion.xrel * kSensitivity;
-                    cam.pitchDeg = std::clamp(cam.pitchDeg - ev.motion.yrel * kSensitivity, -89.0f, 89.0f);
+                    playerLookYawDeg_ += ev.motion.xrel * kSensitivity;
+                    playerLookPitchDeg_ = std::clamp(playerLookPitchDeg_ - ev.motion.yrel * kSensitivity, -89.0f, 89.0f);
+                    syncCameraToPlayer();
                 }
                 break;
             default:
@@ -1219,27 +4291,3190 @@ void App::handleEvents() {
     }
 }
 
-void App::updateCamera(f32 dt) {
-    const bool* keys = SDL_GetKeyboardState(nullptr);
-    if (!keys) {
+bool App::isSoilNearWater(i32 wx, i32 wy, i32 wz) const noexcept {
+    if (!world_) {
+        return false;
+    }
+    const WaterForceSample w = world_->sampleWaterForce(static_cast<f32>(wx) + 0.5f, static_cast<f32>(wz) + 0.5f);
+    if (w.hasWater || w.bankBlend > 0.05f) {
+        return true;
+    }
+    // Check local Dynamic Voxel Water canals/ditches within 4 blocks!
+    for (i32 dz = -4; dz <= 4; ++dz) {
+        for (i32 dx = -4; dx <= 4; ++dx) {
+            if (dx * dx + dz * dz > 16) {
+                continue;
+            }
+            for (i32 dy = -1; dy <= 1; ++dy) {
+                if (dynamicWater_.levelAt(glm::ivec3{wx + dx, wy + dy, wz + dz}) > 0U) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+glm::vec3 App::playerEyePos() const noexcept {
+    return playerPos_ + glm::vec3{0.0f, playerCurrentEyeHeight_, 0.0f};
+}
+
+glm::vec3 App::playerLookDir() const noexcept {
+    const f32 yaw = glm::radians(playerLookYawDeg_);
+    const f32 pitch = glm::radians(playerLookPitchDeg_);
+    return glm::normalize(glm::vec3{
+        std::cos(yaw) * std::cos(pitch),
+        std::sin(pitch),
+        std::sin(yaw) * std::cos(pitch),
+    });
+}
+
+bool App::playerHasGroundSupportAt(const glm::vec3& feetPos) const noexcept {
+    // Probes a 0.60m deep box starting 0.02m below feet: allows stepping onto 0.5m slabs, stops before >= 1-block drops!
+    return playerCollidesAt(feetPos - glm::vec3{0.0f, 0.62f, 0.0f}, 0.60f);
+}
+
+bool App::playerCollidesAt(const glm::vec3& feetPos, f32 heightOverride) const noexcept {
+    if (!world_) {
+        return false;
+    }
+    constexpr f32 kHalfW = 0.28f;
+    const f32 kHeight = (heightOverride > 0.0f) ? heightOverride : playerCurrentHeight_;
+    const f32 minX = feetPos.x - kHalfW;
+    const f32 maxX = feetPos.x + kHalfW;
+    const f32 minY = feetPos.y + 0.002f;
+    const f32 maxY = feetPos.y + kHeight;
+    const f32 minZ = feetPos.z - kHalfW;
+    const f32 maxZ = feetPos.z + kHalfW;
+
+    const i32 bx0 = static_cast<i32>(std::floor(minX));
+    const i32 bx1 = static_cast<i32>(std::floor(maxX));
+    const i32 by0 = static_cast<i32>(std::floor(minY));
+    const i32 by1 = static_cast<i32>(std::floor(maxY));
+    const i32 bz0 = static_cast<i32>(std::floor(minZ));
+    const i32 bz1 = static_cast<i32>(std::floor(maxZ));
+
+    for (i32 y = by0; y <= by1; ++y) {
+        for (i32 z = bz0; z <= bz1; ++z) {
+            for (i32 x = bx0; x <= bx1; ++x) {
+                const BlockId b = world_->getBlock(x, y, z);
+                if (!isSolidBlock(b)) {
+                    continue;
+                }
+                if (isRoof(b)) {
+                    const f32 ovX0 = std::clamp(minX - static_cast<f32>(x), 0.0f, 1.0f);
+                    const f32 ovX1 = std::clamp(maxX - static_cast<f32>(x), 0.0f, 1.0f);
+                    const f32 ovZ0 = std::clamp(minZ - static_cast<f32>(z), 0.0f, 1.0f);
+                    const f32 ovZ1 = std::clamp(maxZ - static_cast<f32>(z), 0.0f, 1.0f);
+                    if (ovX1 <= ovX0 + 1e-4f || ovZ1 <= ovZ0 + 1e-4f) {
+                        continue;
+                    }
+                    const CornerKind ck = resolveDirectionalCorner(
+                        b,
+                        world_->getBlock(x, y, z - 1),
+                        world_->getBlock(x, y, z + 1),
+                        world_->getBlock(x - 1, y, z),
+                        world_->getBlock(x + 1, y, z));
+                    const BlockShape sh = blockShape(b);
+                    const f32 cx = 0.5f * (ovX0 + ovX1);
+                    const f32 cz = 0.5f * (ovZ0 + ovZ1);
+                    const f32 maxRoofH = std::max({
+                        roofSurfaceY(sh, ck, ovX0, ovZ0),
+                        roofSurfaceY(sh, ck, ovX1, ovZ0),
+                        roofSurfaceY(sh, ck, ovX0, ovZ1),
+                        roofSurfaceY(sh, ck, ovX1, ovZ1),
+                        roofSurfaceY(sh, ck, cx, cz),
+                    });
+                    const f32 bMinY = static_cast<f32>(y);
+                    const f32 bMaxY = static_cast<f32>(y) + maxRoofH;
+                    if (maxY > bMinY && minY < bMaxY) {
+                        return true;
+                    }
+                    continue;
+                }
+                if (isWall(b) || isPillar(b) || isStair(b)) {
+                    const BlockId bN = world_->getBlock(x, y, z - 1);
+                    const BlockId bS = world_->getBlock(x, y, z + 1);
+                    const BlockId bW = world_->getBlock(x - 1, y, z);
+                    const BlockId bE = world_->getBlock(x + 1, y, z);
+                    const BlockBoxList boxes = isWall(b)
+                        ? resolveWallBoxes(b, bN, bS, bW, bE)
+                        : (isPillar(b)
+                            ? resolvePillarBoxes(bN, bS, bW, bE)
+                            : resolveStairCollisionBoxes(b, resolveDirectionalCorner(b, bN, bS, bW, bE)));
+                    for (u8 i = 0U; i < boxes.count; ++i) {
+                        const BlockLocalBounds& bb = boxes.boxes[i];
+                        const f32 bMinX = static_cast<f32>(x) + bb.minX;
+                        const f32 bMaxX = static_cast<f32>(x) + bb.maxX;
+                        const f32 bMinY = static_cast<f32>(y) + bb.minY;
+                        const f32 bMaxY = static_cast<f32>(y) + bb.maxY;
+                        const f32 bMinZ = static_cast<f32>(z) + bb.minZ;
+                        const f32 bMaxZ = static_cast<f32>(z) + bb.maxZ;
+                        if (maxX > bMinX && minX < bMaxX &&
+                            maxY > bMinY && minY < bMaxY &&
+                            maxZ > bMinZ && minZ < bMaxZ) {
+                            return true;
+                        }
+                    }
+                    continue;
+                }
+                const BlockLocalBounds bb = blockLocalBounds(b);
+                const f32 bMinX = static_cast<f32>(x) + bb.minX;
+                const f32 bMaxX = static_cast<f32>(x) + bb.maxX;
+                const f32 bMinY = static_cast<f32>(y) + bb.minY;
+                const f32 bMaxY = static_cast<f32>(y) + bb.maxY;
+                const f32 bMinZ = static_cast<f32>(z) + bb.minZ;
+                const f32 bMaxZ = static_cast<f32>(z) + bb.maxZ;
+                if (maxX > bMinX && minX < bMaxX &&
+                    maxY > bMinY && minY < bMaxY &&
+                    maxZ > bMinZ && minZ < bMaxZ) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    // Solid Procedural Tree Trunk & Cut-Stump Cylinder Collision (cannot walk through trees!)
+    const i32 pColX = floorDiv(static_cast<i32>(std::floor(feetPos.x)), kChunkSize);
+    const i32 pColZ = floorDiv(static_cast<i32>(std::floor(feetPos.z)), kChunkSize);
+    for (i32 dz = -1; dz <= 1; ++dz) {
+        for (i32 dx = -1; dx <= 1; ++dx) {
+            const auto it = columnTrees_.find(ColumnCoord{pColX + dx, pColZ + dz});
+            if (it == columnTrees_.end()) {
+                continue;
+            }
+            for (const entt::entity te : it->second) {
+                if (!registry_.valid(te) || !registry_.all_of<TreeEntity>(te)) {
+                    continue;
+                }
+                const auto& tree = registry_.get<const TreeEntity>(te);
+                if (tree.falling || tree.branches.empty()) {
+                    continue;
+                }
+                // Broad-phase XZ check against tree footprint
+                const f32 baseDx = feetPos.x - tree.basePos.x;
+                const f32 baseDz = feetPos.z - tree.basePos.z;
+                const f32 broadR = std::max(1.5f, tree.baseTrunkRadius * 2.5f) + kHalfW + 0.8f;
+                if (baseDx * baseDx + baseDz * baseDz > broadR * broadR) {
+                    continue;
+                }
+                const f32 tMinY = tree.basePos.y - 0.10f;
+                const f32 tMaxY = tree.stumpOnly
+                    ? (tree.basePos.y + std::max(0.42f, tree.chopCutY))
+                    : (tree.basePos.y + std::max(2.6f, tree.trunkHeight + 1.0f));
+                if (maxY <= tMinY || minY >= tMaxY) {
+                    continue;
+                }
+                // Core base trunk cylinder (exact ground root/trunk solidity)
+                const f32 coreTrunkR = std::max(0.20f, tree.baseTrunkRadius * 0.92f);
+                const f32 combinedCore = kHalfW + coreTrunkR;
+                if (baseDx * baseDx + baseDz * baseDz < combinedCore * combinedCore) {
+                    return true;
+                }
+                // Also test angled / leaning lower trunk & heavy bough segments overlapping player height
+                if (!tree.stumpOnly) {
+                    for (const BranchInstanceData& br : tree.branches) {
+                        const f32 rMax = std::max(br.startAndR0.w, br.endAndR1.w);
+                        if (rMax < 0.13f) {
+                            continue;
+                        }
+                        const f32 segMinY = std::min(br.startAndR0.y, br.endAndR1.y) - rMax;
+                        const f32 segMaxY = std::max(br.startAndR0.y, br.endAndR1.y) + rMax;
+                        if (maxY <= segMinY || minY >= segMaxY) {
+                            continue;
+                        }
+                        // Closest point on the 3D trunk segment to the vertical center of the player body
+                        const glm::vec3 a{br.startAndR0.x, br.startAndR0.y, br.startAndR0.z};
+                        const glm::vec3 b{br.endAndR1.x, br.endAndR1.y, br.endAndR1.z};
+                        const glm::vec3 ab = b - a;
+                        const f32 abLenSq = glm::dot(ab, ab);
+                        const glm::vec3 pMid{feetPos.x, std::clamp(0.5f * (minY + maxY), segMinY, segMaxY), feetPos.z};
+                        const f32 t = (abLenSq > 1e-6f) ? std::clamp(glm::dot(pMid - a, ab) / abLenSq, 0.0f, 1.0f) : 0.0f;
+                        const glm::vec3 closest = a + ab * t;
+                        if (closest.y < minY - 0.05f || closest.y > maxY + 0.05f) {
+                            continue;
+                        }
+                        const f32 segR = br.startAndR0.w + (br.endAndR1.w - br.startAndR0.w) * t;
+                        const f32 dxSeg = feetPos.x - closest.x;
+                        const f32 dzSeg = feetPos.z - closest.z;
+                        const f32 comb = kHalfW + segR * 0.90f;
+                        if (dxSeg * dxSeg + dzSeg * dzSeg < comb * comb) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return false;
+}
+
+void App::syncCameraToPlayer() noexcept {
+    if (cameraEntity_ == entt::null || !registry_.valid(cameraEntity_)) {
         return;
     }
     auto& cam = registry_.get<Transform>(cameraEntity_);
-    const glm::vec3 fwd = cam.forward();
-    const glm::vec3 right = cam.right();
-    const glm::vec3 up{0.0f, 1.0f, 0.0f};
+    if (topDownMode_) {
+        cam.position = glm::vec3{
+            topDownCenterXZ_.x,
+            static_cast<f32>(topDownBaseY_) + topDownHeight_,
+            topDownCenterXZ_.y + 0.6f,
+        };
+        cam.yawDeg = -90.0f;
+        cam.pitchDeg = -88.0f;
+        return;
+    }
+    const glm::vec3 eye = playerEyePos();
+    const glm::vec3 lookDir = playerLookDir();
+    const f32 yawRad = glm::radians(playerLookYawDeg_);
+    const glm::vec3 horizFwd{std::cos(yawRad), 0.0f, std::sin(yawRad)};
 
-    glm::vec3 move{0.0f};
-    if (keys[SDL_SCANCODE_W]) move += fwd;
-    if (keys[SDL_SCANCODE_S]) move -= fwd;
-    if (keys[SDL_SCANCODE_D]) move += right;
-    if (keys[SDL_SCANCODE_A]) move -= right;
-    if (keys[SDL_SCANCODE_SPACE]) move += up;
-    if (keys[SDL_SCANCODE_LCTRL]) move -= up;
+    if (cameraMode_ == CameraMode::FirstPerson) {
+        cam.yawDeg = playerLookYawDeg_ + cameraPunchYaw_;
+        cam.pitchDeg = std::clamp(playerLookPitchDeg_ + cameraPunchPitch_, -89.0f, 89.0f);
+        // Slight forward offset from neck pivot so looking straight down shows chest, knees & boots cleanly!
+        cam.position = eye + horizFwd * 0.14f;
+    } else if (cameraMode_ == CameraMode::ThirdPersonBack) {
+        // Over-the-right-shoulder TPS camera (clears player head/back from the crosshair!)
+        cam.yawDeg = playerLookYawDeg_ + cameraPunchYaw_ * 0.55f;
+        cam.pitchDeg = std::clamp(playerLookPitchDeg_ + cameraPunchPitch_ * 0.55f, -89.0f, 89.0f);
 
-    if (glm::dot(move, move) > 1e-4f) {
-        const f32 speed = keys[SDL_SCANCODE_LSHIFT] ? 96.0f : 22.0f;
-        cam.position += glm::normalize(move) * (speed * dt);
+        const glm::vec3 horizRight{-horizFwd.z, 0.0f, horizFwd.x};
+        f32 shoulderRight = 0.58f;
+        constexpr f32 kShoulderUp = 0.12f;
+        f32 backDist = 2.55f;
+
+        // Stage 1: Check right-shoulder clearance so tight tunnels never clip the camera into walls
+        glm::vec3 pivot = eye + glm::vec3{0.0f, kShoulderUp, 0.0f};
+        if (world_) {
+            if (const auto sideHit = world_->raycastBlock(pivot, horizRight, shoulderRight + 0.24f); sideHit.has_value()) {
+                shoulderRight = std::max(0.0f, sideHit->distance - 0.24f);
+            }
+        }
+        const glm::vec3 shoulderAnchor = pivot + horizRight * shoulderRight;
+
+        // Stage 2: Pull back behind the right shoulder with obstacle collision avoidance
+        if (world_) {
+            if (const auto backHit = world_->raycastBlock(shoulderAnchor, -lookDir, backDist + 0.28f); backHit.has_value()) {
+                backDist = std::max(0.45f, backHit->distance - 0.28f);
+            }
+        }
+        cam.position = shoulderAnchor - lookDir * backDist;
+    } else {
+        cam.yawDeg = playerLookYawDeg_ + 180.0f;
+        cam.pitchDeg = -playerLookPitchDeg_;
+        f32 dist = 3.6f;
+        if (world_) {
+            if (const auto hit = world_->raycastBlock(eye, lookDir, dist); hit.has_value()) {
+                dist = std::max(0.45f, hit->distance - 0.28f);
+            }
+        }
+        cam.position = eye + lookDir * dist + glm::vec3{0.0f, 0.12f, 0.0f};
+    }
+}
+
+void App::startPlayerAction(PlayerActionAnim kind, f32 durationSec) noexcept {
+    playerActionAnim_ = kind;
+    playerActionDuration_ = std::max(0.05f, durationSec);
+    playerSwingTimer_ = playerActionDuration_;
+    playerHitStopTimer_ = 0.0f;
+    axePendingImpact_ = false;
+    axeImpactTreeEntity_ = entt::null;
+}
+
+std::optional<App::TreeTargetHit> App::raycastTree(
+    const glm::vec3& origin,
+    const glm::vec3& dir,
+    f32 maxDistance) const noexcept {
+    const f32 len = glm::length(dir);
+    if (len < 1e-6f || maxDistance <= 0.0f) {
+        return std::nullopt;
+    }
+    const glm::vec3 d = dir / len;
+    f32 bestDist = maxDistance;
+    std::optional<TreeTargetHit> best;
+
+    const auto treeView = registry_.view<const TreeEntity>();
+    for (const auto [te, tree] : treeView.each()) {
+        if (tree.falling || (tree.branches.empty() && tree.foliage.empty())) {
+            continue;
+        }
+        const f32 dx = tree.basePos.x - origin.x;
+        const f32 dz = tree.basePos.z - origin.z;
+        const f32 maxR = bestDist + 3.0f;
+        if (dx * dx + dz * dz > maxR * maxR) {
+            continue;
+        }
+        const f32 trunkRad = std::max(0.26f, tree.baseTrunkRadius * 1.18f);
+        const f32 trunkH = tree.stumpOnly
+            ? std::max(0.42f, tree.chopCutY + 0.06f)
+            : std::max(2.4f, tree.trunkHeight);
+        const auto hit = raycastTreeTrunk(origin, d, bestDist, tree.basePos, trunkRad, trunkH);
+        if (!hit.has_value() || hit->distance >= bestDist) {
+            continue;
+        }
+        bestDist = hit->distance;
+        const f32 boxR = std::max(0.26f, tree.baseTrunkRadius * 1.15f);
+        const f32 boxH = tree.stumpOnly
+            ? std::max(0.42f, tree.chopCutY + 0.04f)
+            : std::min(trunkH, 4.2f);
+        best = TreeTargetHit{
+            te,
+            hit->point,
+            glm::vec3{tree.basePos.x - boxR, tree.basePos.y, tree.basePos.z - boxR},
+            glm::vec3{tree.basePos.x + boxR, tree.basePos.y + boxH, tree.basePos.z + boxR},
+            hit->distance,
+            tree.species,
+            tree.chopProgress,
+            tree.chopCount,
+            tree.stumpOnly,
+        };
+    }
+    return best;
+}
+
+std::optional<App::DroppedLogHit> App::raycastDroppedLog(
+    const glm::vec3& origin,
+    const glm::vec3& dir,
+    f32 maxDistance) const noexcept {
+    if (droppedLogs_.empty() || maxDistance <= 0.0f) {
+        return std::nullopt;
+    }
+    const f32 len = glm::length(dir);
+    if (len < 1e-6f) {
+        return std::nullopt;
+    }
+    const glm::vec3 d = dir / len;
+    f32 bestDist = maxDistance;
+    std::optional<DroppedLogHit> best;
+
+    for (std::size_t i = 0; i < droppedLogs_.size(); ++i) {
+        const DroppedLogEntity& dl = droppedLogs_[i];
+        const f32 sc = dl.scale;
+        const f32 halfLen = 0.48f * sc;
+        const f32 halfRad = 0.14f * sc;
+        const f32 c = std::abs(std::cos(dl.yawRad));
+        const f32 s = std::abs(std::sin(dl.yawRad));
+        const f32 ex = s * halfLen + c * halfRad;
+        const f32 ez = c * halfLen + s * halfRad;
+        const glm::vec3 bMin{dl.pos.x - ex, dl.pos.y, dl.pos.z - ez};
+        const glm::vec3 bMax{dl.pos.x + ex, dl.pos.y + 0.28f * sc, dl.pos.z + ez};
+
+        f32 tNear = 0.0f;
+        f32 tFar = bestDist;
+        auto slabAxis = [&](f32 o, f32 dirComp, f32 minV, f32 maxV) noexcept -> bool {
+            if (std::abs(dirComp) < 1e-7f) return (o >= minV && o <= maxV);
+            f32 t0 = (minV - o) / dirComp;
+            f32 t1 = (maxV - o) / dirComp;
+            if (t0 > t1) std::swap(t0, t1);
+            tNear = std::max(tNear, t0);
+            tFar = std::min(tFar, t1);
+            return tNear <= tFar;
+        };
+        if (!slabAxis(origin.x, d.x, bMin.x, bMax.x)) continue;
+        if (!slabAxis(origin.y, d.y, bMin.y, bMax.y)) continue;
+        if (!slabAxis(origin.z, d.z, bMin.z, bMax.z)) continue;
+        if (tNear < 0.0f || tNear >= bestDist) continue;
+        bestDist = tNear;
+        best = DroppedLogHit{
+            i,
+            glm::ivec3{
+                static_cast<i32>(std::floor(dl.pos.x)),
+                static_cast<i32>(std::floor(dl.pos.y)),
+                static_cast<i32>(std::floor(dl.pos.z)),
+            },
+            bMin,
+            bMax,
+            tNear,
+            dl.species,
+        };
+    }
+    return best;
+}
+
+bool App::applyAxeChopToTree(entt::entity treeEntity, const glm::vec3& hitPoint, MetalType axeMetal) {
+    if (treeEntity == entt::null || !registry_.valid(treeEntity) || !registry_.all_of<TreeEntity>(treeEntity)) {
+        return false;
+    }
+    TreeEntity& tree = registry_.get<TreeEntity>(treeEntity);
+    if (tree.falling) {
+        return false;
+    }
+
+    const BlockId woodBlock = blockForLogSpecies(static_cast<u8>(tree.species));
+
+    // Chopping out an existing cut stump removes it cleanly & yields wood shards
+    if (tree.stumpOnly) {
+        const glm::ivec3 bp{
+            static_cast<i32>(std::floor(tree.basePos.x)),
+            static_cast<i32>(std::floor(tree.basePos.y + 0.2f)),
+            static_cast<i32>(std::floor(tree.basePos.z)),
+        };
+        particleRng_ ^= (particleRng_ << 13U);
+        particleRng_ ^= (particleRng_ >> 17U);
+        particleRng_ ^= (particleRng_ << 5U);
+        spawnVoronoiBlockFracture(bp, makeSlab(woodBlock), particleRng_, fractureShards_);
+        felledTreeKeys_.insert(tree.key);
+        tree.branches.clear();
+        tree.shadowBranches.clear();
+        tree.foliage.clear();
+        ++tree.visualVersion;
+        return true;
+    }
+
+    // Lock the notch cut height & chopping side on the very first blow
+    if (tree.chopCount == 0U) {
+        tree.chopCutY = std::clamp(
+            hitPoint.y - tree.basePos.y,
+            0.52f,
+            std::min(1.65f, std::max(0.75f, tree.trunkHeight - 0.50f)));
+    }
+    glm::vec2 toPlayer{playerPos_.x - tree.basePos.x, playerPos_.z - tree.basePos.z};
+    const f32 tpLen = glm::length(toPlayer);
+    toPlayer = (tpLen > 1e-3f) ? (toPlayer / tpLen) : glm::vec2{0.0f, 1.0f};
+    if (tree.chopCount == 0U) {
+        tree.chopFromDirXZ = toPlayer;
+    }
+
+    const u8 requiredChops = axeChopsToFell(axeMetal);
+    tree.chopProgress = std::min(1.0f, tree.chopProgress + (1.0f / static_cast<f32>(requiredChops)) + 0.002f);
+    ++tree.chopCount;
+    tree.shakeTimer = 0.24f;
+    ++tree.visualVersion;
+
+    // Burst crisp wood chips right out of the axe notch!
+    const glm::ivec3 chipCell{
+        static_cast<i32>(std::floor(tree.basePos.x + tree.chopFromDirXZ.x * (tree.baseTrunkRadius + 0.15f))),
+        static_cast<i32>(std::floor(tree.basePos.y + tree.chopCutY)),
+        static_cast<i32>(std::floor(tree.basePos.z + tree.chopFromDirXZ.y * (tree.baseTrunkRadius + 0.15f))),
+    };
+    particleRng_ ^= (particleRng_ << 13U);
+    particleRng_ ^= (particleRng_ >> 17U);
+    particleRng_ ^= (particleRng_ << 5U);
+    spawnVoronoiBlockFracture(chipCell, makeWall(woodBlock, false), particleRng_, fractureShards_);
+
+    if (tree.chopProgress >= 0.999f) {
+        // Tree cracks cleanly at the notch and begins toppling AWAY from the player!
+        tree.falling = true;
+        tree.fallAngleRad = 0.035f;
+        tree.fallAngVel = 0.52f;
+        tree.fallDirXZ = -toPlayer;
+        tree.fallenRestTimer = 0.0f;
+        felledTreeKeys_.insert(tree.key);
+
+        char buf[96]{};
+        std::snprintf(buf, sizeof(buf), "FELLED %s TREE!", treeSpeciesName(tree.species));
+        for (char* c = buf; *c != '\0'; ++c) {
+            *c = static_cast<char>(std::toupper(static_cast<unsigned char>(*c)));
+        }
+        showToast(buf, 2.6f);
+    }
+    return true;
+}
+
+void App::clearActiveBlockDamage() {
+    const bool hadDamage = activeBlockDamage_.has_value() || !carvedBlockVerts_.empty();
+    activeBlockDamage_.reset();
+    carvedBlockVerts_.clear();
+    if (hadDamage && world_) {
+        std::vector<CompletedChunkMesh> immediate;
+        world_->setCarvedVisualBlock(std::nullopt, immediate);
+        applyImmediateChunkMeshes(immediate);
+    }
+}
+
+bool App::applyPickaxeHitToBlock(
+    const glm::ivec3& blockPos,
+    const glm::ivec3& faceNormal,
+    MetalType pickMetal,
+    bool& outBrokeBlock) {
+    outBrokeBlock = false;
+    if (!world_) {
+        return false;
+    }
+    const BlockId curBlock = world_->getBlock(blockPos.x, blockPos.y, blockPos.z);
+    if (!isSolidBlock(curBlock)) {
+        if (activeBlockDamage_.has_value() && activeBlockDamage_->blockPos == blockPos) {
+            clearActiveBlockDamage();
+        }
+        return false;
+    }
+
+    const u8 reqHits = pickaxeRequiredHitsForBlock(curBlock, pickMetal);
+    if (!activeBlockDamage_.has_value() ||
+        activeBlockDamage_->blockPos != blockPos ||
+        activeBlockDamage_->blockId != curBlock) {
+        activeBlockDamage_ = ActiveBlockDamage{blockPos, faceNormal, curBlock, 0U, reqHits, 0.0f};
+    } else {
+        activeBlockDamage_->faceNormal = faceNormal;
+    }
+
+    activeBlockDamage_->requiredHits = reqHits;
+    activeBlockDamage_->idleSec = 0.0f;
+    if (activeBlockDamage_->hits < 255U) {
+        ++activeBlockDamage_->hits;
+    }
+
+    if (activeBlockDamage_->hits >= reqHits) {
+        clearActiveBlockDamage();
+        outBrokeBlock = breakVoxelBlock(blockPos);
+        return outBrokeBlock;
+    }
+
+    // Keep intact block visible (zero chunk remesh!) and build Minecraft 10-stage pixel crack overlay!
+    const f32 frac = static_cast<f32>(activeBlockDamage_->hits) / static_cast<f32>(std::max<u8>(1U, reqHits));
+    buildCarvedVoronoiBlockMesh(blockPos, faceNormal, curBlock, frac, carvedBlockVerts_);
+
+    // Partial mining strike: burst crisp Minecraft cubic crumbs off the struck face!
+    particleRng_ ^= (particleRng_ << 13U);
+    particleRng_ ^= (particleRng_ >> 17U);
+    particleRng_ ^= (particleRng_ << 5U);
+    spawnVoronoiChipBurst(blockPos, faceNormal, curBlock, particleRng_, 5U, fractureShards_);
+    return true;
+}
+
+bool App::applyShovelHitToBlock(
+    const glm::ivec3& blockPos,
+    const glm::ivec3& faceNormal,
+    MetalType shovelMetal,
+    bool& outBrokeBlock) {
+    outBrokeBlock = false;
+    if (!world_) {
+        return false;
+    }
+    const BlockId curBlock = world_->getBlock(blockPos.x, blockPos.y, blockPos.z);
+    if (!isSolidBlock(curBlock)) {
+        if (activeBlockDamage_.has_value() && activeBlockDamage_->blockPos == blockPos) {
+            clearActiveBlockDamage();
+        }
+        return false;
+    }
+
+    // In Survival mode, Stone / Rock / Masonry / Ice CANNOT be mined with a Shovel — requires Pickaxe!
+    if (activeGameMode_ == GameMode::Survival && isStoneMaterialBlock(curBlock)) {
+        particleRng_ ^= (particleRng_ << 13U);
+        particleRng_ ^= (particleRng_ >> 17U);
+        particleRng_ ^= (particleRng_ << 5U);
+        spawnVoronoiChipBurst(blockPos, faceNormal, curBlock, particleRng_, 2U, fractureShards_);
+        showToast("STONE REQUIRES A PICKAXE", 2.0f);
+        return false;
+    }
+
+    const u8 reqHits = shovelRequiredHitsForBlock(curBlock, shovelMetal);
+    if (!activeBlockDamage_.has_value() ||
+        activeBlockDamage_->blockPos != blockPos ||
+        activeBlockDamage_->blockId != curBlock) {
+        activeBlockDamage_ = ActiveBlockDamage{blockPos, faceNormal, curBlock, 0U, reqHits, 0.0f};
+    } else {
+        activeBlockDamage_->faceNormal = faceNormal;
+    }
+
+    activeBlockDamage_->requiredHits = reqHits;
+    activeBlockDamage_->idleSec = 0.0f;
+    if (activeBlockDamage_->hits < 255U) {
+        ++activeBlockDamage_->hits;
+    }
+
+    if (activeBlockDamage_->hits >= reqHits) {
+        clearActiveBlockDamage();
+        outBrokeBlock = breakVoxelBlock(blockPos);
+        return outBrokeBlock;
+    }
+
+    const f32 frac = static_cast<f32>(activeBlockDamage_->hits) / static_cast<f32>(std::max<u8>(1U, reqHits));
+    buildCarvedVoronoiBlockMesh(blockPos, faceNormal, curBlock, frac, carvedBlockVerts_);
+
+    particleRng_ ^= (particleRng_ << 13U);
+    particleRng_ ^= (particleRng_ >> 17U);
+    particleRng_ ^= (particleRng_ << 5U);
+    spawnVoronoiChipBurst(blockPos, faceNormal, curBlock, particleRng_, 5U, fractureShards_);
+    return true;
+}
+
+bool App::applySurvivalHandHitToBlock(
+    const glm::ivec3& blockPos,
+    const glm::ivec3& faceNormal,
+    bool& outBrokeBlock) {
+    outBrokeBlock = false;
+    if (!world_) {
+        return false;
+    }
+    if (activeGameMode_ != GameMode::Survival) {
+        outBrokeBlock = breakVoxelBlock(blockPos);
+        return outBrokeBlock;
+    }
+
+    const BlockId curBlock = world_->getBlock(blockPos.x, blockPos.y, blockPos.z);
+    if (!isSolidBlock(curBlock)) {
+        if (activeBlockDamage_.has_value() && activeBlockDamage_->blockPos == blockPos) {
+            clearActiveBlockDamage();
+        }
+        return false;
+    }
+
+    const u8 reqHits = survivalBareHandHitsToBreak(curBlock);
+    if (reqHits == 0U) {
+        // Hard stone / rock / brick / ice cannot be broken by hand in Survival!
+        particleRng_ ^= (particleRng_ << 13U);
+        particleRng_ ^= (particleRng_ >> 17U);
+        particleRng_ ^= (particleRng_ << 5U);
+        spawnVoronoiChipBurst(blockPos, faceNormal, curBlock, particleRng_, 2U, fractureShards_);
+        showToast("STONE REQUIRES A PICKAXE", 2.0f);
+        return false;
+    }
+
+    if (!activeBlockDamage_.has_value() ||
+        activeBlockDamage_->blockPos != blockPos ||
+        activeBlockDamage_->blockId != curBlock) {
+        activeBlockDamage_ = ActiveBlockDamage{blockPos, faceNormal, curBlock, 0U, reqHits, 0.0f};
+    } else {
+        activeBlockDamage_->faceNormal = faceNormal;
+    }
+
+    activeBlockDamage_->requiredHits = reqHits;
+    activeBlockDamage_->idleSec = 0.0f;
+    if (activeBlockDamage_->hits < 255U) {
+        ++activeBlockDamage_->hits;
+    }
+
+    if (activeBlockDamage_->hits >= reqHits) {
+        clearActiveBlockDamage();
+        outBrokeBlock = breakVoxelBlock(blockPos);
+        return outBrokeBlock;
+    }
+
+    const f32 frac = static_cast<f32>(activeBlockDamage_->hits) / static_cast<f32>(std::max<u8>(1U, reqHits));
+    buildCarvedVoronoiBlockMesh(blockPos, faceNormal, curBlock, frac, carvedBlockVerts_);
+
+    particleRng_ ^= (particleRng_ << 13U);
+    particleRng_ ^= (particleRng_ >> 17U);
+    particleRng_ ^= (particleRng_ << 5U);
+    spawnVoronoiChipBurst(blockPos, faceNormal, curBlock, particleRng_, 3U, fractureShards_);
+    return true;
+}
+
+bool App::applyHoeTillAt(const glm::ivec3& blockPos, const glm::ivec3& faceNormal) {
+    if (!world_) {
+        return false;
+    }
+    const BlockId curBlock = world_->getBlock(blockPos.x, blockPos.y, blockPos.z);
+    if (!isTillableSoilBlock(curBlock) || isSolidBlock(world_->getBlock(blockPos.x, blockPos.y + 1, blockPos.z))) {
+        return false;
+    }
+    if (activeBlockDamage_.has_value() && activeBlockDamage_->blockPos == blockPos) {
+        clearActiveBlockDamage();
+    }
+    const f32 bx = static_cast<f32>(blockPos.x) + 0.5f;
+    const f32 bz = static_cast<f32>(blockPos.z) + 0.5f;
+    const BiomeId b = world_->sampleBiomeAt(bx, bz);
+    const bool nearW = isSoilNearWater(blockPos.x, blockPos.y, blockPos.z);
+    const SoilData prevSoil = soilSystem_.getSoil(blockPos.x, blockPos.y, blockPos.z, curBlock, b, nearW);
+    std::vector<CompletedChunkMesh> immediate;
+    if (!world_->setBlock(blockPos.x, blockPos.y, blockPos.z, BlockId::Farmland, immediate)) {
+        return false;
+    }
+    soilSystem_.setSoil(
+        blockPos,
+        prevSoil.nitrogen,
+        prevSoil.phosphorus,
+        prevSoil.potassium,
+        prevSoil.ph,
+        std::min(100.0f, prevSoil.moisture + 6.0f));
+    clearPlantsInCell(blockPos + glm::ivec3{0, 1, 0}, static_cast<f32>(blockPos.y) + 0.85f, static_cast<f32>(blockPos.y) + 2.1f);
+    applyImmediateChunkMeshes(immediate);
+
+    // Burst crisp rich soil clods up as the hoe blade bites & drags the furrow!
+    particleRng_ ^= (particleRng_ << 13U);
+    particleRng_ ^= (particleRng_ >> 17U);
+    particleRng_ ^= (particleRng_ << 5U);
+    spawnVoronoiChipBurst(blockPos, faceNormal, BlockId::Dirt, particleRng_, 5U, fractureShards_);
+    return true;
+}
+
+bool App::applyKnifeCutInFront() {
+    if (!world_) {
+        return false;
+    }
+    const glm::vec3 eyePos = playerEyePos();
+    const glm::vec3 lookDir = playerLookDir();
+    const auto blkHit = world_->raycastBlock(eyePos, lookDir, 10.0f);
+    const f32 maxDist = blkHit.has_value() ? blkHit->distance : 10.0f;
+    const auto plantHit = raycastPlant(eyePos, lookDir, maxDist);
+    const f32 cropMaxDist = plantHit.has_value() ? plantHit->distance : maxDist;
+
+    if (const auto cropHit = cropSystem_.raycast(eyePos, lookDir, cropMaxDist); cropHit.has_value()) {
+        if (const auto removed = cropSystem_.removeAt(cropHit->soilPos); removed.has_value()) {
+            particleRng_ ^= (particleRng_ << 13U);
+            particleRng_ ^= (particleRng_ >> 17U);
+            particleRng_ ^= (particleRng_ << 5U);
+            spawnVoronoiChipBurst(cropHit->cropPos, glm::ivec3{0, 1, 0}, BlockId::OakLeaves, particleRng_, 4U, fractureShards_);
+            if (removed->stage >= kRiceStageCount - 1U) {
+                showToast("HARVESTED MATURE RICE! (STAGE 10/10)");
+            } else {
+                char buf[96]{};
+                std::snprintf(
+                    buf,
+                    sizeof(buf),
+                    "CUT RICE (STAGE %u/10 - %s)",
+                    static_cast<unsigned>(removed->stage + 1U),
+                    riceStageName(removed->stage));
+                showToast(buf);
+            }
+            return true;
+        }
+    }
+
+    if (plantHit.has_value()) {
+        const glm::ivec3 bp = plantHit->blockPos;
+        removePlant(*plantHit);
+        particleRng_ ^= (particleRng_ << 13U);
+        particleRng_ ^= (particleRng_ >> 17U);
+        particleRng_ ^= (particleRng_ << 5U);
+        spawnVoronoiChipBurst(bp, glm::ivec3{0, 1, 0}, BlockId::OakLeaves, particleRng_, 4U, fractureShards_);
+        return true;
+    }
+    return false;
+}
+
+std::optional<App::GroundPropHit> App::raycastGroundProp(
+    const glm::vec3& origin,
+    const glm::vec3& dir,
+    f32 maxDistance) const noexcept {
+    const f32 len = glm::length(dir);
+    if (len < 1e-6f || maxDistance <= 0.0f || columnGroundProps_.empty()) {
+        return std::nullopt;
+    }
+    const glm::vec3 d = dir / len;
+    const i32 baseCx = floorDiv(static_cast<i32>(std::floor(origin.x)), kChunkSize);
+    const i32 baseCz = floorDiv(static_cast<i32>(std::floor(origin.z)), kChunkSize);
+
+    std::optional<GroundPropHit> best;
+    f32 bestDist = maxDistance;
+
+    for (i32 dz = -1; dz <= 1; ++dz) {
+        for (i32 dx = -1; dx <= 1; ++dx) {
+            const ColumnCoord col{baseCx + dx, baseCz + dz};
+            const auto it = columnGroundProps_.find(col);
+            if (it == columnGroundProps_.end() || !registry_.valid(it->second)) {
+                continue;
+            }
+            const auto& gp = registry_.get<const ColumnGroundProps>(it->second);
+            for (std::size_t i = 0U; i < gp.props.size(); ++i) {
+                const GroundPropData& p = gp.props[i];
+                const f32 c = std::abs(std::cos(p.yawRad));
+                const f32 s = std::abs(std::sin(p.yawRad));
+                const f32 localHalfX = ((p.kind == GroundPropKind::Stick) ? 0.31f : 0.17f) * std::max(0.5f, p.scale.x);
+                const f32 localHalfZ = ((p.kind == GroundPropKind::Stick) ? 0.08f : 0.14f) * std::max(0.5f, p.scale.z);
+                const f32 halfX = std::max(0.09f, c * localHalfX + s * localHalfZ);
+                const f32 halfZ = std::max(0.09f, s * localHalfX + c * localHalfZ);
+                const f32 topH = ((p.kind == GroundPropKind::Stick) ? 0.08f : 0.16f) * std::max(0.5f, p.scale.y);
+                const glm::vec3 bMin{p.worldPos.x - halfX, p.worldPos.y, p.worldPos.z - halfZ};
+                const glm::vec3 bMax{p.worldPos.x + halfX, p.worldPos.y + topH, p.worldPos.z + halfZ};
+
+                f32 tNear = 0.0f;
+                f32 tFar = bestDist;
+                auto slabAxis = [&](f32 o, f32 dirComp, f32 minV, f32 maxV) noexcept -> bool {
+                    if (std::abs(dirComp) < 1e-7f) return (o >= minV && o <= maxV);
+                    f32 t0 = (minV - o) / dirComp;
+                    f32 t1 = (maxV - o) / dirComp;
+                    if (t0 > t1) std::swap(t0, t1);
+                    tNear = std::max(tNear, t0);
+                    tFar = std::min(tFar, t1);
+                    return tNear <= tFar;
+                };
+                if (!slabAxis(origin.x, d.x, bMin.x, bMax.x)) continue;
+                if (!slabAxis(origin.y, d.y, bMin.y, bMax.y)) continue;
+                if (!slabAxis(origin.z, d.z, bMin.z, bMax.z)) continue;
+                if (tNear < 0.0f || tNear >= bestDist) continue;
+                bestDist = tNear;
+                best = GroundPropHit{
+                    col,
+                    i,
+                    glm::ivec3{
+                        static_cast<i32>(std::floor(p.worldPos.x)),
+                        static_cast<i32>(std::floor(p.worldPos.y)),
+                        static_cast<i32>(std::floor(p.worldPos.z)),
+                    },
+                    bMin,
+                    bMax,
+                    tNear,
+                    p.kind,
+                };
+            }
+        }
+    }
+    return best;
+}
+
+void App::clearGroundPropsInCell(const glm::ivec3& blockPos, f32 minY, f32 maxY) noexcept {
+    const ColumnCoord col{
+        floorDiv(blockPos.x, kChunkSize),
+        floorDiv(blockPos.z, kChunkSize),
+    };
+    const auto it = columnGroundProps_.find(col);
+    if (it == columnGroundProps_.end() || !registry_.valid(it->second)) {
+        return;
+    }
+    auto& gp = registry_.get<ColumnGroundProps>(it->second);
+    std::erase_if(gp.props, [&](const GroundPropData& p) noexcept {
+        const i32 ix = static_cast<i32>(std::floor(p.worldPos.x));
+        const i32 iz = static_cast<i32>(std::floor(p.worldPos.z));
+        if (ix == blockPos.x && iz == blockPos.z && p.worldPos.y >= minY && p.worldPos.y <= maxY) {
+            pickedGroundPropKeys_.insert(p.key);
+            return true;
+        }
+        return false;
+    });
+}
+
+bool App::tryPickupGroundItem() {
+    if (!world_) {
+        return false;
+    }
+
+    const glm::vec3 eyePos = playerEyePos();
+    const glm::vec3 lookDir = playerLookDir();
+    constexpr f32 kAimReach = 6.5f;
+    const std::optional<BlockHit> blockHit = world_->raycastBlock(eyePos, lookDir, kAimReach);
+    const f32 aimMaxDist = blockHit.has_value() ? blockHit->distance : kAimReach;
+
+    const auto dlHit = raycastDroppedLog(eyePos, lookDir, aimMaxDist);
+    const auto gpHit = raycastGroundProp(eyePos, lookDir, aimMaxDist);
+
+    // 1) Aimed pickup: choose whichever is closer between a Dropped Log and a Ground Cobblestone/Stick
+    const bool pickAimedProp = gpHit.has_value() && (!dlHit.has_value() || gpHit->distance < dlHit->distance);
+    if (pickAimedProp) {
+        const auto it = columnGroundProps_.find(gpHit->column);
+        if (it != columnGroundProps_.end() && registry_.valid(it->second)) {
+            auto& gp = registry_.get<ColumnGroundProps>(it->second);
+            if (gpHit->index < gp.props.size()) {
+                const GroundPropData picked = gp.props[gpHit->index];
+                const ToolKind rk = (picked.kind == GroundPropKind::Cobblestone)
+                    ? ToolKind::Cobblestone
+                    : ((picked.kind == GroundPropKind::Flint) ? ToolKind::Flint : ToolKind::Stick);
+                if (!addItemToHotbar(HotbarItem::fromResource(rk, 1U)) && activeGameMode_ == GameMode::Survival) {
+                    showToast("HOTBAR FULL", 1.2f);
+                    return false;
+                }
+                pickedGroundPropKeys_.insert(picked.key);
+                gp.props[gpHit->index] = gp.props.back();
+                gp.props.pop_back();
+                startPlayerAction(PlayerActionAnim::GenericSwing, 0.28f);
+                const char* msg = (picked.kind == GroundPropKind::Cobblestone)
+                    ? "PICKED UP COBBLESTONE"
+                    : ((picked.kind == GroundPropKind::Flint) ? "PICKED UP FLINT" : "PICKED UP STICK");
+                showToast(msg, 1.5f);
+                return true;
+            }
+        }
+    }
+
+    std::optional<std::size_t> pickLogIdx;
+    if (dlHit.has_value()) {
+        pickLogIdx = dlHit->index;
+    } else {
+        // 2) Ergonomic fallback at player's feet within 2.6m (checks both Dropped Logs & Cobblestone/Sticks!)
+        const glm::vec3 footCenter = playerPos_ + glm::vec3{0.0f, 0.55f, 0.0f};
+        f32 bestDistSq = 2.6f * 2.6f;
+        for (std::size_t i = 0; i < droppedLogs_.size(); ++i) {
+            const glm::vec3 diff = droppedLogs_[i].pos - footCenter;
+            const f32 dSq = glm::dot(diff, diff);
+            if (dSq < bestDistSq) {
+                bestDistSq = dSq;
+                pickLogIdx = i;
+            }
+        }
+
+        std::optional<std::pair<ColumnCoord, std::size_t>> bestFootProp;
+        const i32 pColX = floorDiv(static_cast<i32>(std::floor(playerPos_.x)), kChunkSize);
+        const i32 pColZ = floorDiv(static_cast<i32>(std::floor(playerPos_.z)), kChunkSize);
+        for (i32 dz = -1; dz <= 1; ++dz) {
+            for (i32 dx = -1; dx <= 1; ++dx) {
+                const ColumnCoord col{pColX + dx, pColZ + dz};
+                const auto it = columnGroundProps_.find(col);
+                if (it == columnGroundProps_.end() || !registry_.valid(it->second)) {
+                    continue;
+                }
+                const auto& gp = registry_.get<const ColumnGroundProps>(it->second);
+                for (std::size_t i = 0U; i < gp.props.size(); ++i) {
+                    const glm::vec3 diff = gp.props[i].worldPos - footCenter;
+                    const f32 dSq = glm::dot(diff, diff);
+                    if (dSq < bestDistSq) {
+                        bestDistSq = dSq;
+                        pickLogIdx.reset();
+                        bestFootProp = {col, i};
+                    }
+                }
+            }
+        }
+
+        if (bestFootProp.has_value()) {
+            const auto it = columnGroundProps_.find(bestFootProp->first);
+            if (it != columnGroundProps_.end() && registry_.valid(it->second)) {
+                auto& gp = registry_.get<ColumnGroundProps>(it->second);
+                const std::size_t idx = bestFootProp->second;
+                if (idx < gp.props.size()) {
+                    const GroundPropData picked = gp.props[idx];
+                    const ToolKind rk = (picked.kind == GroundPropKind::Cobblestone)
+                        ? ToolKind::Cobblestone
+                        : ((picked.kind == GroundPropKind::Flint) ? ToolKind::Flint : ToolKind::Stick);
+                    if (!addItemToHotbar(HotbarItem::fromResource(rk, 1U)) && activeGameMode_ == GameMode::Survival) {
+                        showToast("HOTBAR FULL", 1.2f);
+                        return false;
+                    }
+                    pickedGroundPropKeys_.insert(picked.key);
+                    gp.props[idx] = gp.props.back();
+                    gp.props.pop_back();
+                    startPlayerAction(PlayerActionAnim::GenericSwing, 0.28f);
+                    const char* msg = (picked.kind == GroundPropKind::Cobblestone)
+                        ? "PICKED UP COBBLESTONE"
+                        : ((picked.kind == GroundPropKind::Flint) ? "PICKED UP FLINT" : "PICKED UP STICK");
+                    showToast(msg, 1.5f);
+                    return true;
+                }
+            }
+        }
+    }
+
+    if (!pickLogIdx.has_value() || *pickLogIdx >= droppedLogs_.size()) {
+        return false;
+    }
+
+    const u8 species = droppedLogs_[*pickLogIdx].species;
+    const BlockId pickedLog = blockForLogSpecies(species);
+    const HotbarItem logItem = HotbarItem::fromBlock(pickedLog, 1U);
+    if (!addItemToHotbar(logItem) && activeGameMode_ == GameMode::Survival) {
+        showToast("HOTBAR FULL", 1.2f);
+        return false;
+    }
+
+    droppedLogs_[*pickLogIdx] = droppedLogs_.back();
+    droppedLogs_.pop_back();
+    startPlayerAction(PlayerActionAnim::GenericSwing, 0.28f);
+
+    char buf[64]{};
+    std::snprintf(buf, sizeof(buf), "PICKED UP %s LOG", logSpeciesUpperName(species));
+    showToast(buf, 1.5f);
+    return true;
+}
+
+void App::updateFallingTrees(f32 dt) {
+    if (!world_ || dt <= 0.0f) {
+        return;
+    }
+    const f32 stepDt = std::min(dt, 0.05f);
+
+    // Decay short-lived 3D combat spark/parry bursts, floating damage numbers & HUD feedback flash
+    playerCombatFeedbackFlash_ = std::max(0.0f, playerCombatFeedbackFlash_ - stepDt * 3.4f);
+    for (std::size_t fi = 0U; fi < combatFlashes_.size(); ) {
+        combatFlashes_[fi].ageSec += stepDt;
+        if (combatFlashes_[fi].ageSec >= combatFlashes_[fi].durationSec) {
+            combatFlashes_[fi] = combatFlashes_.back();
+            combatFlashes_.pop_back();
+        } else {
+            ++fi;
+        }
+    }
+    for (std::size_t pi = 0U; pi < damagePopups_.size(); ) {
+        FloatingDamagePopup& dp = damagePopups_[pi];
+        dp.ageSec += stepDt;
+        if (dp.ageSec >= dp.maxAgeSec) {
+            damagePopups_[pi] = std::move(damagePopups_.back());
+            damagePopups_.pop_back();
+        } else {
+            dp.worldPos += dp.vel * stepDt;
+            dp.vel.x *= std::exp(-4.5f * stepDt);
+            dp.vel.z *= std::exp(-4.5f * stepDt);
+            dp.vel.y -= 2.9f * stepDt;
+            ++pi;
+        }
+    }
+
+    auto view = registry_.view<TreeEntity>();
+    for (const auto [te, tree] : view.each()) {
+        (void)te;
+        if (tree.shakeTimer > 0.0f) {
+            tree.shakeTimer = std::max(0.0f, tree.shakeTimer - stepDt);
+        }
+        if (!tree.falling) {
+            continue;
+        }
+        // Estimate ground landing angle along fall direction (~86 deg on flat ground)
+        const f32 sampleDist = std::clamp(tree.treeHeight * 0.55f, 2.5f, 6.0f);
+        const f32 landY = static_cast<f32>(world_->sampleSurfaceHeight(
+            static_cast<i32>(std::floor(tree.basePos.x + tree.fallDirXZ.x * sampleDist)),
+            static_cast<i32>(std::floor(tree.basePos.z + tree.fallDirXZ.y * sampleDist))) + 1);
+        const f32 dropY = (tree.basePos.y + tree.chopCutY) - landY;
+        const f32 maxFallAngle = std::clamp(1.50f + std::atan2(dropY, sampleDist) * 0.45f, 1.25f, 1.72f);
+
+        if (tree.fallAngleRad < maxFallAngle) {
+            // Accelerating gravity torque: slow initial crack -> dramatic accelerating crash!
+            const f32 angAccel = 2.95f * std::sin(std::max(0.14f, tree.fallAngleRad)) + 0.62f;
+            tree.fallAngVel += angAccel * stepDt;
+            tree.fallAngleRad += tree.fallAngVel * stepDt;
+            if (tree.fallAngleRad >= maxFallAngle) {
+                tree.fallAngleRad = maxFallAngle;
+                tree.fallAngVel = 0.0f;
+                // Ground slam burst: wood + leaf Voronoi shards + subtle camera thud!
+                const glm::vec3 slamPos{
+                    tree.basePos.x + tree.fallDirXZ.x * std::min(tree.treeHeight * 0.45f, 3.6f),
+                    landY + 0.4f,
+                    tree.basePos.z + tree.fallDirXZ.y * std::min(tree.treeHeight * 0.45f, 3.6f),
+                };
+                const glm::ivec3 slamCell{
+                    static_cast<i32>(std::floor(slamPos.x)),
+                    static_cast<i32>(std::floor(slamPos.y)),
+                    static_cast<i32>(std::floor(slamPos.z)),
+                };
+                particleRng_ ^= (particleRng_ << 13U);
+                particleRng_ ^= (particleRng_ >> 17U);
+                particleRng_ ^= (particleRng_ << 5U);
+                const BlockId leafBlk = (tree.species == TreeSpecies::Pine || tree.species == TreeSpecies::Redwood || tree.species == TreeSpecies::Cypress)
+                    ? BlockId::PineLeaves
+                    : ((tree.species == TreeSpecies::Maple) ? BlockId::AutumnLeaves : BlockId::OakLeaves);
+                spawnVoronoiBlockFracture(slamCell, leafBlk, particleRng_, fractureShards_);
+                const glm::vec3 toPlayer = playerPos_ - slamPos;
+                if (glm::dot(toPlayer, toPlayer) < 16.0f * 16.0f) {
+                    cameraPunchPitch_ = -1.8f;
+                }
+            }
+        } else {
+            tree.fallenRestTimer += stepDt;
+            if (tree.fallenRestTimer >= 0.45f) {
+                // Split fallen trunk into individual physical ground logs along the exact direction the tree fell!
+                tree.falling = false;
+                tree.stumpOnly = true;
+                ++tree.visualVersion;
+
+                const u8 sp = static_cast<u8>(tree.species);
+                const i32 logCount = std::clamp(static_cast<i32>(std::lround(tree.treeHeight * 0.42f)), 3, 6);
+                const f32 logScale = std::clamp(tree.baseTrunkRadius * 4.8f, 1.25f, 1.68f);
+                const f32 spacing = 1.02f * logScale;
+                const f32 baseYaw = std::atan2(tree.fallDirXZ.x, tree.fallDirXZ.y);
+                const glm::vec2 perpXZ{-tree.fallDirXZ.y, tree.fallDirXZ.x};
+
+                auto nextRand01 = [&]() noexcept -> f32 {
+                    particleRng_ ^= (particleRng_ << 13U);
+                    particleRng_ ^= (particleRng_ >> 17U);
+                    particleRng_ ^= (particleRng_ << 5U);
+                    return static_cast<f32>(particleRng_ & 0x00FFFFFFU) / 16777215.0f;
+                };
+
+                for (i32 li = 0; li < logCount; ++li) {
+                    const f32 along = 1.15f + static_cast<f32>(li) * spacing;
+                    const f32 latJitter = (nextRand01() - 0.5f) * 0.34f;
+                    const f32 lx = tree.basePos.x + tree.fallDirXZ.x * along + perpXZ.x * latJitter;
+                    const f32 lz = tree.basePos.z + tree.fallDirXZ.y * along + perpXZ.y * latJitter;
+                    const i32 ix = static_cast<i32>(std::floor(lx));
+                    const i32 iz = static_cast<i32>(std::floor(lz));
+                    const i32 surfY = world_->sampleSurfaceHeight(ix, iz);
+                    const BlockId topB = world_->getBlock(ix, surfY, iz);
+                    const f32 groundY = static_cast<f32>(surfY) + (isSolidBlock(topB) ? blockTopHeight(topB) : 1.0f);
+
+                    const f32 sideRoll = (nextRand01() - 0.5f) * 1.45f;
+                    const f32 yawJit = (nextRand01() - 0.5f) * 0.32f;
+                    droppedLogs_.push_back(DroppedLogEntity{
+                        glm::vec3{lx, groundY + 0.14f, lz},
+                        glm::vec3{
+                            tree.fallDirXZ.x * 0.35f + perpXZ.x * sideRoll,
+                            0.85f + nextRand01() * 0.80f,
+                            tree.fallDirXZ.y * 0.35f + perpXZ.y * sideRoll,
+                        },
+                        baseYaw + yawJit,
+                        sp,
+                        logScale,
+                    });
+                }
+            }
+        }
+    }
+
+    // Advance ground settling & gentle roll physics for all dropped tree logs!
+    for (DroppedLogEntity& dl : droppedLogs_) {
+        if (glm::dot(dl.vel, dl.vel) < 1e-4f) {
+            // Still verify ground support below in case a block underneath was broken
+            const i32 ix = static_cast<i32>(std::floor(dl.pos.x));
+            const i32 iy = static_cast<i32>(std::floor(dl.pos.y - 0.04f));
+            const i32 iz = static_cast<i32>(std::floor(dl.pos.z));
+            const BlockId below = world_->getBlock(ix, iy, iz);
+            if (isSolidBlock(below) && dl.pos.y <= static_cast<f32>(iy) + blockTopHeight(below) + 0.04f) {
+                continue;
+            }
+        }
+        dl.vel.y = std::max(-24.0f, dl.vel.y - 18.5f * stepDt);
+        dl.pos += dl.vel * stepDt;
+
+        const i32 ix = static_cast<i32>(std::floor(dl.pos.x));
+        const i32 iz = static_cast<i32>(std::floor(dl.pos.z));
+        // Scan down a few voxels from current Y to find exact solid ground / slab top
+        const i32 startY = static_cast<i32>(std::floor(dl.pos.y + 0.35f));
+        f32 supportY = static_cast<f32>(world_->sampleSurfaceHeight(ix, iz) + 1);
+        for (i32 sy = startY; sy >= startY - 4; --sy) {
+            const BlockId b = world_->getBlock(ix, sy, iz);
+            if (isSolidBlock(b)) {
+                supportY = static_cast<f32>(sy) + blockTopHeight(b);
+                break;
+            }
+        }
+        if (dl.pos.y <= supportY) {
+            dl.pos.y = supportY;
+            if (dl.vel.y < -1.1f) {
+                dl.vel.y = -dl.vel.y * 0.22f;
+            } else {
+                dl.vel.y = 0.0f;
+            }
+            const f32 damp = std::exp(-7.5f * stepDt);
+            dl.vel.x *= damp;
+            dl.vel.z *= damp;
+            if (std::abs(dl.vel.x) < 0.03f && std::abs(dl.vel.z) < 0.03f && dl.vel.y == 0.0f) {
+                dl.vel = glm::vec3{0.0f};
+            }
+        }
+    }
+    if (droppedLogs_.size() > 160U) {
+        const std::size_t excess = droppedLogs_.size() - 160U;
+        droppedLogs_.erase(droppedLogs_.begin(), droppedLogs_.begin() + static_cast<std::ptrdiff_t>(excess));
+    }
+}
+
+bool App::breakVoxelBlock(const glm::ivec3& blockPos) {
+    if (!world_) {
+        return false;
+    }
+    const BlockId brokenBlock = world_->getBlock(blockPos.x, blockPos.y, blockPos.z);
+    if (!isSolidBlock(brokenBlock)) {
+        return false;
+    }
+    std::vector<CompletedChunkMesh> immediate;
+    if (!world_->setBlock(blockPos.x, blockPos.y, blockPos.z, BlockId::Air, immediate)) {
+        return false;
+    }
+    applyImmediateChunkMeshes(immediate);
+    soilSystem_.clearSoilAt(blockPos);
+    const f32 by = static_cast<f32>(blockPos.y);
+    clearPlantsInCell(blockPos, by - 0.1f, by + 1.35f);
+    clearGroundPropsInCell(blockPos, by - 0.1f, by + 1.35f);
+    particleRng_ ^= (particleRng_ << 13U);
+    particleRng_ ^= (particleRng_ >> 17U);
+    particleRng_ ^= (particleRng_ << 5U);
+    spawnVoronoiBlockFracture(blockPos, brokenBlock, particleRng_, fractureShards_);
+    const BlockId dropBlock = isWall(brokenBlock)
+        ? baseBlock(brokenBlock)
+        : canonicalItemBlock(brokenBlock);
+    const HotbarItem brokenItem = HotbarItem::fromBlock(dropBlock, 1U);
+    if (!brokenItem.isEmpty()) {
+        addItemToHotbar(brokenItem);
+    }
+    dynamicWater_.onBlockBroken(
+        blockPos,
+        [this](i32 bx, i32 by2, i32 bz) noexcept { return world_->getBlock(bx, by2, bz); },
+        [this](f32 wx, f32 wz) { return world_->sampleWaterForce(wx, wz); });
+    return true;
+}
+
+void App::updateCamera(f32 dt) {
+    const bool* keys = SDL_GetKeyboardState(nullptr);
+    if (!keys || !world_) {
+        return;
+    }
+    const f32 stepDt = std::min(dt, 0.05f);
+
+    // Decay short-lived 3D combat spark/parry bursts, floating damage numbers & HUD feedback flash
+    playerCombatFeedbackFlash_ = std::max(0.0f, playerCombatFeedbackFlash_ - stepDt * 3.4f);
+    for (std::size_t fi = 0U; fi < combatFlashes_.size(); ) {
+        combatFlashes_[fi].ageSec += stepDt;
+        if (combatFlashes_[fi].ageSec >= combatFlashes_[fi].durationSec) {
+            combatFlashes_[fi] = combatFlashes_.back();
+            combatFlashes_.pop_back();
+        } else {
+            ++fi;
+        }
+    }
+    for (std::size_t pi = 0U; pi < damagePopups_.size(); ) {
+        FloatingDamagePopup& dp = damagePopups_[pi];
+        dp.ageSec += stepDt;
+        if (dp.ageSec >= dp.maxAgeSec) {
+            damagePopups_[pi] = std::move(damagePopups_.back());
+            damagePopups_.pop_back();
+        } else {
+            dp.worldPos += dp.vel * stepDt;
+            dp.vel.x *= std::exp(-4.5f * stepDt);
+            dp.vel.z *= std::exp(-4.5f * stepDt);
+            dp.vel.y -= 2.9f * stepDt;
+            ++pi;
+        }
+    }
+    if (topDownMode_) {
+        lmbHeld_ = false;
+        axePendingImpact_ = false;
+        pickaxePendingImpact_ = false;
+        shovelPendingImpact_ = false;
+        hoePendingImpact_ = false;
+        knifePendingImpact_ = false;
+        clearActiveBlockDamage();
+        const f32 panSpeed = (keys[SDL_SCANCODE_LSHIFT] ? 38.0f : 18.0f) * (topDownHeight_ / 28.0f);
+        if (keys[SDL_SCANCODE_W]) topDownCenterXZ_.y -= panSpeed * stepDt;
+        if (keys[SDL_SCANCODE_S]) topDownCenterXZ_.y += panSpeed * stepDt;
+        if (keys[SDL_SCANCODE_A]) topDownCenterXZ_.x -= panSpeed * stepDt;
+        if (keys[SDL_SCANCODE_D]) topDownCenterXZ_.x += panSpeed * stepDt;
+        if (keys[SDL_SCANCODE_SPACE]) topDownHeight_ = std::clamp(topDownHeight_ + 20.0f * stepDt, 12.0f, 72.0f);
+        if (keys[SDL_SCANCODE_LCTRL]) topDownHeight_ = std::clamp(topDownHeight_ - 20.0f * stepDt, 12.0f, 72.0f);
+        syncCameraToPlayer();
+        return;
+    }
+
+    // Smooth damped camera punch decay (tactile axe chop impact recoil in FPS)
+    const f32 punchDecay = std::exp(-16.0f * stepDt);
+    cameraPunchPitch_ *= punchDecay;
+    cameraPunchYaw_ *= punchDecay;
+    if (std::abs(cameraPunchPitch_) < 0.02f) cameraPunchPitch_ = 0.0f;
+    if (std::abs(cameraPunchYaw_) < 0.02f) cameraPunchYaw_ = 0.0f;
+
+    const HotbarItem activeSlotItem = activeHeldHotbarItem();
+    const bool holdingAxeNow = activeSlotItem.isTool() && isAxeTool(activeSlotItem.tool);
+    const bool holdingPickaxeNow = activeSlotItem.isTool() && isPickaxeTool(activeSlotItem.tool);
+    const bool holdingShovelNow = activeSlotItem.isTool() && isShovelTool(activeSlotItem.tool);
+    const bool holdingHoeNow = activeSlotItem.isTool() && isHoeTool(activeSlotItem.tool);
+    const bool holdingKnifeNow = activeSlotItem.isTool() && isKnifeTool(activeSlotItem.tool);
+    if (!holdingAxeNow && (playerActionAnim_ == PlayerActionAnim::AxeChop || playerActionAnim_ == PlayerActionAnim::AxeAttack)) {
+        axePendingImpact_ = false;
+        playerActionAnim_ = PlayerActionAnim::GenericSwing;
+    }
+    if (!holdingPickaxeNow && playerActionAnim_ == PlayerActionAnim::PickaxeMine) {
+        pickaxePendingImpact_ = false;
+        playerActionAnim_ = PlayerActionAnim::GenericSwing;
+    }
+    if (!holdingShovelNow && playerActionAnim_ == PlayerActionAnim::ShovelDig) {
+        shovelPendingImpact_ = false;
+        playerActionAnim_ = PlayerActionAnim::GenericSwing;
+    }
+    if (!holdingHoeNow && playerActionAnim_ == PlayerActionAnim::HoeTill) {
+        hoePendingImpact_ = false;
+        playerActionAnim_ = PlayerActionAnim::GenericSwing;
+    }
+    if (!holdingKnifeNow && playerActionAnim_ == PlayerActionAnim::KnifeCut) {
+        knifePendingImpact_ = false;
+        playerActionAnim_ = PlayerActionAnim::GenericSwing;
+    }
+
+    // Auto-clear partial 3D block fracture damage after 4.0s idle or if the block changed/vanished (3A)
+    if (activeBlockDamage_.has_value()) {
+        activeBlockDamage_->idleSec += stepDt;
+        const BlockId liveB = world_->getBlock(
+            activeBlockDamage_->blockPos.x,
+            activeBlockDamage_->blockPos.y,
+            activeBlockDamage_->blockPos.z);
+        if (activeBlockDamage_->idleSec >= 4.0f || liveB != activeBlockDamage_->blockId || !isSolidBlock(liveB)) {
+            clearActiveBlockDamage();
+        }
+    }
+
+    if (lmbHeld_) {
+        lmbHoldSec_ += stepDt;
+    }
+
+    // Advance player action animation with crisp Hit-Stop right at axe wood impact!
+    if (playerHitStopTimer_ > 0.0f) {
+        playerHitStopTimer_ = std::max(0.0f, playerHitStopTimer_ - stepDt);
+    } else if (playerSwingTimer_ > 0.0f) {
+        playerSwingTimer_ = std::max(0.0f, playerSwingTimer_ - stepDt);
+        const f32 prog = 1.0f - (playerSwingTimer_ / std::max(0.05f, playerActionDuration_));
+        if (playerActionAnim_ == PlayerActionAnim::AxeChop && axePendingImpact_ && prog >= 0.57f) {
+            axePendingImpact_ = false;
+            bool landedImpact = false;
+            const glm::vec3 eyePos = playerEyePos();
+            const glm::vec3 lookDir = playerLookDir();
+            const MetalType axeMetal = isFlintOnlyTool(activeSlotItem.tool) ? MetalType::Flint : activeSlotItem.metal;
+            if (axeImpactTreeEntity_ != entt::null) {
+                const entt::entity targetTree = axeImpactTreeEntity_;
+                const glm::vec3 targetPt = axeImpactTreePoint_;
+                axeImpactTreeEntity_ = entt::null;
+                // Re-check live tree aim first; fallback to original tree if still within chopping reach
+                if (const auto liveTree = raycastTree(eyePos, lookDir, 7.5f); liveTree.has_value()) {
+                    landedImpact = applyAxeChopToTree(liveTree->entity, liveTree->hitPoint, axeMetal);
+                } else if (registry_.valid(targetTree) && registry_.all_of<TreeEntity>(targetTree)) {
+                    const auto& tr = registry_.get<TreeEntity>(targetTree);
+                    const glm::vec3 d = tr.basePos - playerPos_;
+                    if (d.x * d.x + d.z * d.z <= 8.0f * 8.0f) {
+                        landedImpact = applyAxeChopToTree(targetTree, targetPt, axeMetal);
+                    }
+                }
+            } else if (axeImpactIsLogPile_) {
+                if (const auto lpHit = raycastLogPile(eyePos, lookDir, 16.0f); lpHit.has_value()) {
+                    const bool shiftHeld = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0U;
+                    LogPileEntity& lp = logPiles_[lpHit->index];
+                    if (shiftHeld || lp.count <= 1U) {
+                        logPiles_[lpHit->index] = logPiles_.back();
+                        logPiles_.pop_back();
+                    } else {
+                        --lp.count;
+                    }
+                    landedImpact = true;
+                }
+            } else {
+                // Prefer live aimed wood block if still aiming at wood; otherwise chop original target if still in reach
+                glm::ivec3 chopTarget = axeImpactBlockPos_;
+                if (const auto liveHit = world_->raycastBlock(eyePos, lookDir, 16.0f);
+                    liveHit.has_value() && isWoodBlock(liveHit->block)) {
+                    chopTarget = liveHit->blockPos;
+                }
+                const glm::vec3 diff = (glm::vec3{chopTarget} + glm::vec3{0.5f}) - eyePos;
+                if (glm::dot(diff, diff) <= 16.5f * 16.5f &&
+                    isWoodBlock(world_->getBlock(chopTarget.x, chopTarget.y, chopTarget.z))) {
+                    landedImpact = breakVoxelBlock(chopTarget);
+                }
+            }
+            if (landedImpact) {
+                playerHitStopTimer_ = 0.048f; // Tactile 48ms impact freeze as the axe bites into wood!
+                cameraPunchPitch_ = -2.4f;
+                cameraPunchYaw_ = -2.2f;
+            }
+        } else if (playerActionAnim_ == PlayerActionAnim::PickaxeMine && pickaxePendingImpact_ && prog >= 0.56f) {
+            pickaxePendingImpact_ = false;
+            const glm::vec3 eyePos = playerEyePos();
+            const glm::vec3 lookDir = playerLookDir();
+            glm::ivec3 mineTarget = pickaxeImpactBlockPos_;
+            glm::ivec3 mineNormal = pickaxeImpactFaceNormal_;
+            if (const auto liveHit = world_->raycastBlock(eyePos, lookDir, 16.0f); liveHit.has_value()) {
+                mineTarget = liveHit->blockPos;
+                mineNormal = liveHit->faceNormal;
+            }
+            const glm::vec3 diff = (glm::vec3{mineTarget} + glm::vec3{0.5f}) - eyePos;
+            if (glm::dot(diff, diff) <= 16.5f * 16.5f) {
+                bool brokeBlock = false;
+                if (applyPickaxeHitToBlock(mineTarget, mineNormal, activeSlotItem.metal, brokeBlock)) {
+                    playerHitStopTimer_ = brokeBlock ? 0.054f : 0.044f;
+                    cameraPunchPitch_ = brokeBlock ? -2.8f : -2.1f;
+                    cameraPunchYaw_ = 0.0f;
+                }
+            }
+        } else if (playerActionAnim_ == PlayerActionAnim::ShovelDig && shovelPendingImpact_ && prog >= 0.50f) {
+            shovelPendingImpact_ = false;
+            const glm::vec3 eyePos = playerEyePos();
+            const glm::vec3 lookDir = playerLookDir();
+            glm::ivec3 digTarget = shovelImpactBlockPos_;
+            glm::ivec3 digNormal = shovelImpactFaceNormal_;
+            if (const auto liveHit = world_->raycastBlock(eyePos, lookDir, 16.0f); liveHit.has_value()) {
+                digTarget = liveHit->blockPos;
+                digNormal = liveHit->faceNormal;
+            }
+            const glm::vec3 diff = (glm::vec3{digTarget} + glm::vec3{0.5f}) - eyePos;
+            if (glm::dot(diff, diff) <= 16.5f * 16.5f) {
+                bool brokeBlock = false;
+                if (applyShovelHitToBlock(digTarget, digNormal, activeSlotItem.metal, brokeBlock)) {
+                    playerHitStopTimer_ = brokeBlock ? 0.040f : 0.032f;
+                    cameraPunchPitch_ = brokeBlock ? -1.8f : -1.2f;
+                    cameraPunchYaw_ = 0.8f;
+                }
+            }
+        } else if (playerActionAnim_ == PlayerActionAnim::HoeTill && hoePendingImpact_ && prog >= 0.52f) {
+            hoePendingImpact_ = false;
+            const glm::vec3 eyePos = playerEyePos();
+            const glm::vec3 lookDir = playerLookDir();
+            glm::ivec3 hoeTarget = hoeImpactBlockPos_;
+            glm::ivec3 hoeNormal = hoeImpactFaceNormal_;
+            if (const auto liveHit = world_->raycastBlock(eyePos, lookDir, 16.0f); liveHit.has_value()) {
+                hoeTarget = liveHit->blockPos;
+                hoeNormal = liveHit->faceNormal;
+            }
+            const glm::vec3 diff = (glm::vec3{hoeTarget} + glm::vec3{0.5f}) - eyePos;
+            if (glm::dot(diff, diff) <= 16.5f * 16.5f) {
+                bool acted = false;
+                if (hoeImpactIsTill_) {
+                    acted = applyHoeTillAt(hoeTarget, hoeNormal);
+                } else if (activeGameMode_ == GameMode::Survival) {
+                    bool broke = false;
+                    acted = applySurvivalHandHitToBlock(hoeTarget, hoeNormal, broke);
+                } else {
+                    acted = breakVoxelBlock(hoeTarget);
+                }
+                if (acted) {
+                    playerHitStopTimer_ = 0.032f;
+                    cameraPunchPitch_ = -1.6f;
+                    cameraPunchYaw_ = 0.0f;
+                }
+            }
+        } else if (playerActionAnim_ == PlayerActionAnim::KnifeCut && knifePendingImpact_ && prog >= 0.54f) {
+            knifePendingImpact_ = false;
+            if (applyKnifeCutInFront()) {
+                playerHitStopTimer_ = 0.024f;
+                cameraPunchPitch_ = -0.7f;
+                cameraPunchYaw_ = -1.1f;
+            }
+        }
+        if (playerSwingTimer_ <= 0.0f) {
+            playerActionAnim_ = PlayerActionAnim::None;
+            playerActionDuration_ = 0.32f;
+            axePendingImpact_ = false;
+            pickaxePendingImpact_ = false;
+            shovelPendingImpact_ = false;
+            hoePendingImpact_ = false;
+            knifePendingImpact_ = false;
+        }
+    }
+
+    // Continuous two-handed overhead mining while holding LMB with a Pickaxe
+    if (lmbHeld_ && holdingPickaxeNow && mouseCaptured_ && !radialWheelOpen_ &&
+        playerSwingTimer_ <= 0.0f && playerHitStopTimer_ <= 0.0f) {
+        const glm::vec3 eyePos = playerEyePos();
+        const glm::vec3 lookDir = playerLookDir();
+        const auto hit = world_->raycastBlock(eyePos, lookDir, 16.0f);
+        if (hit.has_value()) {
+            startPlayerAction(PlayerActionAnim::PickaxeMine, 0.76f);
+            pickaxePendingImpact_ = true;
+            pickaxeImpactBlockPos_ = hit->blockPos;
+            pickaxeImpactFaceNormal_ = hit->faceNormal;
+        } else if (lmbHoldSec_ >= 0.22f) {
+            startPlayerAction(PlayerActionAnim::PickaxeMine, 0.76f);
+            pickaxePendingImpact_ = false;
+        }
+    }
+
+    // Continuous Shovel digging while holding LMB
+    if (lmbHeld_ && holdingShovelNow && mouseCaptured_ && !radialWheelOpen_ &&
+        playerSwingTimer_ <= 0.0f && playerHitStopTimer_ <= 0.0f) {
+        const glm::vec3 eyePos = playerEyePos();
+        const glm::vec3 lookDir = playerLookDir();
+        const auto hit = world_->raycastBlock(eyePos, lookDir, 16.0f);
+        if (hit.has_value()) {
+            startPlayerAction(PlayerActionAnim::ShovelDig, 0.72f);
+            shovelPendingImpact_ = true;
+            shovelImpactBlockPos_ = hit->blockPos;
+            shovelImpactFaceNormal_ = hit->faceNormal;
+        } else if (lmbHoldSec_ >= 0.22f) {
+            startPlayerAction(PlayerActionAnim::ShovelDig, 0.72f);
+            shovelPendingImpact_ = false;
+        }
+    }
+
+    // Continuous Hoe chopping while holding LMB
+    if (lmbHeld_ && holdingHoeNow && mouseCaptured_ && !radialWheelOpen_ &&
+        playerSwingTimer_ <= 0.0f && playerHitStopTimer_ <= 0.0f) {
+        const glm::vec3 eyePos = playerEyePos();
+        const glm::vec3 lookDir = playerLookDir();
+        const auto hit = world_->raycastBlock(eyePos, lookDir, 16.0f);
+        if (hit.has_value()) {
+            startPlayerAction(PlayerActionAnim::HoeTill, 0.64f);
+            hoePendingImpact_ = true;
+            hoeImpactIsTill_ = false;
+            hoeImpactBlockPos_ = hit->blockPos;
+            hoeImpactFaceNormal_ = hit->faceNormal;
+        }
+    }
+
+    // Continuous Knife stalk-cutting while holding LMB over Cattails / Reeds / Grass / Rice!
+    if (lmbHeld_ && holdingKnifeNow && mouseCaptured_ && !radialWheelOpen_ &&
+        playerSwingTimer_ <= 0.0f && playerHitStopTimer_ <= 0.0f) {
+        const glm::vec3 eyePos = playerEyePos();
+        const glm::vec3 lookDir = playerLookDir();
+        const auto blkHit = world_->raycastBlock(eyePos, lookDir, 10.0f);
+        const f32 maxD = blkHit.has_value() ? blkHit->distance : 10.0f;
+        const auto plantHit = raycastPlant(eyePos, lookDir, maxD);
+        const f32 cropMaxD = plantHit.has_value() ? plantHit->distance : maxD;
+        const auto cropHit = cropSystem_.raycast(eyePos, lookDir, cropMaxD);
+        if (cropHit.has_value() || plantHit.has_value()) {
+            startPlayerAction(PlayerActionAnim::KnifeCut, 0.52f);
+            knifePendingImpact_ = true;
+        }
+    }
+
+    // Continuous two-handed wood chopping while holding LMB with an Axe (or heavy chop if held > 0.22s!)
+    if (lmbHeld_ && holdingAxeNow && mouseCaptured_ && !radialWheelOpen_ &&
+        playerSwingTimer_ <= 0.0f && playerHitStopTimer_ <= 0.0f) {
+        const glm::vec3 eyePos = playerEyePos();
+        const glm::vec3 lookDir = playerLookDir();
+        const auto hit = world_->raycastBlock(eyePos, lookDir, 16.0f);
+        const f32 lpMax = hit.has_value() ? hit->distance : 16.0f;
+        const auto lpHit = raycastLogPile(eyePos, lookDir, lpMax);
+        const f32 trMax = std::min(7.5f, lpHit.has_value() ? lpHit->distance : lpMax);
+        const auto trHit = raycastTree(eyePos, lookDir, trMax);
+        if (trHit.has_value()) {
+            startPlayerAction(PlayerActionAnim::AxeChop, 0.78f);
+            axePendingImpact_ = true;
+            axeImpactIsLogPile_ = false;
+            axeImpactTreeEntity_ = trHit->entity;
+            axeImpactTreePoint_ = trHit->hitPoint;
+        } else if (lpHit.has_value()) {
+            startPlayerAction(PlayerActionAnim::AxeChop, 0.78f);
+            axePendingImpact_ = true;
+            axeImpactIsLogPile_ = true;
+            axeImpactBlockPos_ = lpHit->blockPos;
+        } else if (hit.has_value() && isWoodBlock(hit->block)) {
+            startPlayerAction(PlayerActionAnim::AxeChop, 0.78f);
+            axePendingImpact_ = true;
+            axeImpactIsLogPile_ = false;
+            axeImpactBlockPos_ = hit->blockPos;
+        } else if (lmbHoldSec_ >= 0.22f) {
+            // Holding LMB in air also performs the two-handed heavy chop cleanly!
+            startPlayerAction(PlayerActionAnim::AxeChop, 0.78f);
+        }
+    }
+
+    // Continuous bare-hand / non-specialized digging while holding LMB in Survival mode!
+    if (lmbHeld_ && activeGameMode_ == GameMode::Survival &&
+        !holdingPickaxeNow && !holdingShovelNow && !holdingHoeNow && !holdingKnifeNow && !holdingAxeNow &&
+        mouseCaptured_ && !radialWheelOpen_ &&
+        playerSwingTimer_ <= 0.0f && playerHitStopTimer_ <= 0.0f) {
+        const glm::vec3 eyePos = playerEyePos();
+        const glm::vec3 lookDir = playerLookDir();
+        const auto hit = world_->raycastBlock(eyePos, lookDir, 16.0f);
+        if (hit.has_value()) {
+            startPlayerAction(PlayerActionAnim::GenericSwing, 0.40f);
+            bool broke = false;
+            applySurvivalHandHitToBlock(hit->blockPos, hit->faceNormal, broke);
+        }
+    }
+
+    const f32 yawRad = glm::radians(playerLookYawDeg_);
+    const glm::vec3 horizFwd{std::cos(yawRad), 0.0f, std::sin(yawRad)};
+    const glm::vec3 horizRight{-horizFwd.z, 0.0f, horizFwd.x};
+    const bool ctrlHeld = keys[SDL_SCANCODE_LCTRL] || keys[SDL_SCANCODE_RCTRL];
+    const bool shiftHeld = keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT];
+
+    glm::vec3 wishDir{0.0f};
+    if (keys[SDL_SCANCODE_W]) wishDir += horizFwd;
+    if (keys[SDL_SCANCODE_S]) wishDir -= horizFwd;
+    if (keys[SDL_SCANCODE_D]) wishDir += horizRight;
+    if (keys[SDL_SCANCODE_A]) wishDir -= horizRight;
+
+    const bool hasHorizInput = glm::dot(wishDir, wishDir) > 1e-4f;
+    if (hasHorizInput) {
+        wishDir = glm::normalize(wishDir);
+    }
+
+    // Resolve effective movement stance with ceiling clearance protection:
+    //   Ctrl  = Sprint (cancels Crouch/Prone if headroom allows)
+    //   Shift = Sneak (Hold, quiet + ledge edge-guard)
+    //   X     = Crouch (Toggle, 1.28m hitbox)
+    //   Z     = Prone  (Toggle, 0.62m hitbox)
+    bool sprinting = false;
+    if (playerFlyMode_) {
+        playerToggleStance_ = PlayerStance::Standing;
+        playerStance_ = PlayerStance::Standing;
+        playerCurrentHeight_ = 1.78f;
+        sprinting = ctrlHeld;
+    } else {
+        if (ctrlHeld && hasHorizInput &&
+            (playerToggleStance_ == PlayerStance::Crouching || playerToggleStance_ == PlayerStance::Prone)) {
+            if (!playerCollidesAt(playerPos_, 1.78f)) {
+                playerToggleStance_ = PlayerStance::Standing;
+            }
+        }
+
+        PlayerStance desiredStance = playerToggleStance_;
+        if (desiredStance == PlayerStance::Standing && shiftHeld) {
+            desiredStance = PlayerStance::Sneaking;
+        }
+
+        auto stanceHitboxHeight = [](PlayerStance st) noexcept -> f32 {
+            switch (st) {
+            case PlayerStance::Prone:     return 0.62f;
+            case PlayerStance::Crouching: return 1.28f;
+            case PlayerStance::Sneaking:  return 1.58f;
+            case PlayerStance::Standing:  break;
+            }
+            return 1.78f;
+        };
+
+        // Enforce ceiling headroom: never expand hitbox into solid blocks/trees overhead
+        PlayerStance resolvedStance = desiredStance;
+        const f32 desiredH = stanceHitboxHeight(desiredStance);
+        if (desiredH > playerCurrentHeight_ + 1e-3f && playerCollidesAt(playerPos_, desiredH)) {
+            if (desiredStance == PlayerStance::Standing && !playerCollidesAt(playerPos_, 1.58f)) {
+                resolvedStance = PlayerStance::Sneaking;
+            } else if (!playerCollidesAt(playerPos_, 1.28f)) {
+                resolvedStance = PlayerStance::Crouching;
+            } else {
+                resolvedStance = PlayerStance::Prone;
+            }
+        }
+        playerStance_ = resolvedStance;
+        playerCurrentHeight_ = stanceHitboxHeight(playerStance_);
+        sprinting = ctrlHeld && (playerStance_ == PlayerStance::Standing) && !shiftHeld;
+    }
+
+    if (playerFlyMode_) {
+        glm::vec3 flyMove = wishDir;
+        if (keys[SDL_SCANCODE_SPACE]) flyMove.y += 1.0f;
+        if (shiftHeld) flyMove.y -= 1.0f;
+        const f32 flySpeed = sprinting ? 72.0f : 20.0f;
+        if (glm::dot(flyMove, flyMove) > 1e-4f) {
+            playerVel_ = glm::normalize(flyMove) * flySpeed;
+        } else {
+            playerVel_ *= std::exp(-12.0f * stepDt);
+        }
+        playerPos_ += playerVel_ * stepDt;
+        playerOnGround_ = false;
+    } else {
+        f32 targetSpeed = 4.6f;
+        if (sprinting) {
+            targetSpeed = 7.6f;
+        } else if (playerStance_ == PlayerStance::Sneaking) {
+            targetSpeed = 2.1f;
+        } else if (playerStance_ == PlayerStance::Crouching) {
+            targetSpeed = 1.8f;
+        } else if (playerStance_ == PlayerStance::Prone) {
+            targetSpeed = 1.15f;
+        }
+        const glm::vec2 targetXZ = hasHorizInput ? glm::vec2{wishDir.x, wishDir.z} * targetSpeed : glm::vec2{0.0f};
+        const f32 accel = playerOnGround_ ? 16.0f : 5.5f;
+        const f32 blend = 1.0f - std::exp(-accel * stepDt);
+        playerVel_.x += (targetXZ.x - playerVel_.x) * blend;
+        playerVel_.z += (targetXZ.y - playerVel_.z) * blend;
+
+        // Climbable Medieval Scaffolding: touching a Scaffold lets you climb smoothly upward with [Space] or descend with [Shift]!
+        bool touchingScaffold = false;
+        if (world_) {
+            constexpr std::array<glm::vec2, 5> kCheckOffsets{{
+                {0.0f, 0.0f}, {0.48f, 0.0f}, {-0.48f, 0.0f}, {0.0f, 0.48f}, {0.0f, -0.48f}
+            }};
+            for (const glm::vec2& off : kCheckOffsets) {
+                const i32 sx = static_cast<i32>(std::floor(playerPos_.x + off.x));
+                const i32 sz = static_cast<i32>(std::floor(playerPos_.z + off.y));
+                const i32 sy0 = static_cast<i32>(std::floor(playerPos_.y + 0.15f));
+                const i32 sy1 = static_cast<i32>(std::floor(playerPos_.y + std::min(1.05f, playerCurrentHeight_)));
+                if (isScaffold(world_->getBlock(sx, sy0, sz)) || isScaffold(world_->getBlock(sx, sy1, sz))) {
+                    touchingScaffold = true;
+                    break;
+                }
+            }
+        }
+        if (touchingScaffold && keys[SDL_SCANCODE_SPACE]) {
+            playerVel_.y = 4.6f;
+            playerOnGround_ = false;
+        } else if (touchingScaffold && shiftHeld) {
+            playerVel_.y = std::max(playerVel_.y, -2.6f);
+        } else {
+            // Gravity
+            playerVel_.y = std::max(-48.0f, playerVel_.y - 24.0f * stepDt);
+        }
+
+        const bool edgeGuardActive =
+            (playerStance_ == PlayerStance::Sneaking) &&
+            playerOnGround_ &&
+            playerHasGroundSupportAt(playerPos_);
+
+        // Move X with automatic 0.55m Slab step-up & Sneak ledge edge-guard!
+        const glm::vec3 tryX{playerPos_.x + playerVel_.x * stepDt, playerPos_.y, playerPos_.z};
+        if (!playerCollidesAt(tryX)) {
+            if (edgeGuardActive && !playerHasGroundSupportAt(tryX)) {
+                playerVel_.x = 0.0f;
+            } else {
+                playerPos_.x = tryX.x;
+            }
+        } else if (playerOnGround_ && playerStance_ != PlayerStance::Prone &&
+                   !playerCollidesAt(tryX + glm::vec3{0.0f, 0.55f, 0.0f})) {
+            playerPos_.x = tryX.x;
+            playerPos_.y += 0.55f;
+            // Settle onto slab top cleanly
+            while (playerPos_.y > tryX.y + 0.02f && !playerCollidesAt(playerPos_ - glm::vec3{0.0f, 0.02f, 0.0f})) {
+                playerPos_.y -= 0.02f;
+            }
+        } else {
+            playerVel_.x = 0.0f;
+        }
+
+        // Move Z with automatic 0.55m Slab step-up & Sneak ledge edge-guard!
+        const glm::vec3 tryZ{playerPos_.x, playerPos_.y, playerPos_.z + playerVel_.z * stepDt};
+        if (!playerCollidesAt(tryZ)) {
+            if (edgeGuardActive && !playerHasGroundSupportAt(tryZ)) {
+                playerVel_.z = 0.0f;
+            } else {
+                playerPos_.z = tryZ.z;
+            }
+        } else if (playerOnGround_ && playerStance_ != PlayerStance::Prone &&
+                   !playerCollidesAt(tryZ + glm::vec3{0.0f, 0.55f, 0.0f})) {
+            playerPos_.z = tryZ.z;
+            playerPos_.y += 0.55f;
+            while (playerPos_.y > tryZ.y + 0.02f && !playerCollidesAt(playerPos_ - glm::vec3{0.0f, 0.02f, 0.0f})) {
+                playerPos_.y -= 0.02f;
+            }
+        } else {
+            playerVel_.z = 0.0f;
+        }
+
+        // Move Y (ground landing / ceiling bump)
+        const f32 dy = playerVel_.y * stepDt;
+        const glm::vec3 tryY{playerPos_.x, playerPos_.y + dy, playerPos_.z};
+        if (!playerCollidesAt(tryY)) {
+            playerPos_.y = tryY.y;
+            playerOnGround_ = false;
+        } else {
+            if (dy < 0.0f) {
+                // Binary-search exact landing height onto Full Block or 0.5m Slab
+                f32 lo = tryY.y;
+                f32 hi = playerPos_.y;
+                for (int it = 0; it < 6; ++it) {
+                    const f32 mid = 0.5f * (lo + hi);
+                    if (playerCollidesAt(glm::vec3{playerPos_.x, mid, playerPos_.z})) {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                playerPos_.y = hi;
+                playerOnGround_ = true;
+            }
+            playerVel_.y = 0.0f;
+        }
+
+        // Safety floor if chunks directly underneath haven't streamed yet
+        const f32 minSafeY = static_cast<f32>(world_->sampleSurfaceHeight(
+            static_cast<i32>(std::floor(playerPos_.x)),
+            static_cast<i32>(std::floor(playerPos_.z)))) - 12.0f;
+        if (playerPos_.y < minSafeY && !isSolidBlock(world_->getBlock(
+                static_cast<i32>(std::floor(playerPos_.x)),
+                static_cast<i32>(std::floor(playerPos_.y - 0.1f)),
+                static_cast<i32>(std::floor(playerPos_.z))))) {
+            playerPos_.y = static_cast<f32>(world_->sampleSurfaceHeight(
+                static_cast<i32>(std::floor(playerPos_.x)),
+                static_cast<i32>(std::floor(playerPos_.z))) + 1) + 0.05f;
+            playerVel_.y = 0.0f;
+            playerOnGround_ = true;
+        }
+    }
+
+    // Smooth body yaw follow & animation state
+    auto wrapAngleDeg = [](f32 a) noexcept -> f32 {
+        while (a > 180.0f) a -= 360.0f;
+        while (a < -180.0f) a += 360.0f;
+        return a;
+    };
+    const f32 horizSpeed = std::sqrt(playerVel_.x * playerVel_.x + playerVel_.z * playerVel_.z);
+    const f32 yawDiff = wrapAngleDeg(playerLookYawDeg_ - playerBodyYawDeg_);
+    if (horizSpeed > 0.25f || cameraMode_ == CameraMode::FirstPerson) {
+        const f32 followRate = (cameraMode_ == CameraMode::FirstPerson) ? 14.0f : 10.0f;
+        playerBodyYawDeg_ += yawDiff * (1.0f - std::exp(-followRate * stepDt));
+    } else if (std::abs(yawDiff) > 48.0f) {
+        const f32 excess = (yawDiff > 0.0f) ? (yawDiff - 48.0f) : (yawDiff + 48.0f);
+        playerBodyYawDeg_ += excess * (1.0f - std::exp(-9.0f * stepDt));
+    }
+
+    // Smooth eye height & stance blend weights (Stand <-> Sneak <-> Crouch <-> Prone)
+    f32 targetEyeH = 1.62f;
+    f32 stanceLocoNorm = 4.4f;
+    if (playerStance_ == PlayerStance::Sneaking) {
+        targetEyeH = 1.42f;
+        stanceLocoNorm = 1.95f;
+    } else if (playerStance_ == PlayerStance::Crouching) {
+        targetEyeH = 1.12f;
+        stanceLocoNorm = 1.65f;
+    } else if (playerStance_ == PlayerStance::Prone) {
+        targetEyeH = 0.42f;
+        stanceLocoNorm = 1.05f;
+    }
+    const f32 stanceBlendRate = 1.0f - std::exp(-12.5f * stepDt);
+    playerCurrentEyeHeight_ += (targetEyeH - playerCurrentEyeHeight_) * stanceBlendRate;
+    playerSneakBlend_ += ((playerStance_ == PlayerStance::Sneaking ? 1.0f : 0.0f) - playerSneakBlend_) * stanceBlendRate;
+    playerCrouchBlend_ += ((playerStance_ == PlayerStance::Crouching ? 1.0f : 0.0f) - playerCrouchBlend_) * stanceBlendRate;
+    playerProneBlend_ += ((playerStance_ == PlayerStance::Prone ? 1.0f : 0.0f) - playerProneBlend_) * stanceBlendRate;
+
+    const f32 targetLoco = std::clamp(horizSpeed / stanceLocoNorm, 0.0f, 1.0f);
+    playerLocomotion01_ += (targetLoco - playerLocomotion01_) * (1.0f - std::exp(-12.0f * stepDt));
+    playerIsRunning_ = sprinting && (horizSpeed > 5.4f);
+    const f32 animRate = playerIsRunning_
+        ? 1.18f
+        : ((playerStance_ == PlayerStance::Standing) ? 1.0f : 0.96f);
+    playerAnimTimeSec_ += stepDt * animRate;
+
+    // Survival Mode Vitals: Fall Damage, Hunger Drain / Natural Regen, Starvation & Thermal Exposure
+    if (damageFlashAlpha_ > 0.0f) {
+        damageFlashAlpha_ = std::max(0.0f, damageFlashAlpha_ - stepDt * 2.4f);
+    }
+    if (activeGameMode_ == GameMode::Survival && !config_.smokeTest && gameState_ == GameState::Playing) {
+        const WaterForceSample feetWater = world_->sampleWaterForce(playerPos_.x, playerPos_.z);
+        const bool inDeepWater = feetWater.hasWater && playerPos_.y < feetWater.waterSurfaceY - 0.35f;
+        if (!playerOnGround_) {
+            if (!wasAirborne_) {
+                wasAirborne_ = true;
+                fallStartY_ = playerPos_.y;
+            } else {
+                fallStartY_ = std::max(fallStartY_, playerPos_.y);
+            }
+            if (inDeepWater) {
+                fallStartY_ = playerPos_.y;
+            }
+        } else if (wasAirborne_) {
+            wasAirborne_ = false;
+            const f32 fallDist = fallStartY_ - playerPos_.y;
+            if (fallDist > 3.8f && !inDeepWater) {
+                applySurvivalDamage((fallDist - 3.8f) * 8.5f, "FELL FROM A HIGH PLACE");
+            }
+        }
+
+        f32 hungerDrain = (horizSpeed > 0.4f) ? 0.08f : 0.025f;
+        if (playerIsRunning_) {
+            hungerDrain = 0.22f;
+        } else if (playerStance_ == PlayerStance::Sneaking && horizSpeed > 0.2f) {
+            hungerDrain = 0.05f;
+        } else if (playerStance_ == PlayerStance::Crouching && horizSpeed > 0.2f) {
+            hungerDrain = 0.04f;
+        } else if (playerStance_ == PlayerStance::Prone && horizSpeed > 0.2f) {
+            hungerDrain = 0.06f;
+        }
+        playerHunger_ = std::max(0.0f, playerHunger_ - hungerDrain * stepDt);
+
+        if (playerHunger_ >= 75.0f && playerHealth_ > 0.0f && playerHealth_ < 100.0f) {
+            playerHealth_ = std::min(100.0f, playerHealth_ + 1.2f * stepDt);
+        } else if (playerHunger_ <= 0.01f) {
+            applySurvivalDamage(1.8f * stepDt, "STARVED TO DEATH");
+        }
+
+        if (thermoSmoothedInit_) {
+            if (smoothedFeelsLikeC_ < -5.0f) {
+                applySurvivalDamage(1.6f * stepDt, "FROZE TO DEATH (HYPOTHERMIA)");
+            } else if (smoothedFeelsLikeC_ > 46.0f) {
+                applySurvivalDamage(1.4f * stepDt, "OVERHEATED (HEATSTROKE)");
+            }
+        }
+    }
+
+    syncCameraToPlayer();
+}
+
+HotbarItem App::activeHeldHotbarItem() const noexcept {
+    if (hotbar_.slots.empty() || toolHolstered_ || equipAnimPhase_ != EquipAnimPhase::None) {
+        return HotbarItem{};
+    }
+    return hotbar_.slots[std::min(hotbar_.selectedSlot, hotbar_.slots.size() - 1U)];
+}
+
+u8 App::holsterShoulderForSlot(std::size_t slotIdx) const noexcept {
+    return (slotIdx == backHolster_.hotbarSlot[1]) ? 1U : 0U;
+}
+
+void App::selectHotbarSlot(std::size_t newSlot, bool allowToggleHolster) {
+    if (hotbar_.slots.empty()) {
+        return;
+    }
+    const std::size_t targetSlot = std::min<std::size_t>(newSlot, hotbar_.slots.size() - 1U);
+    backHolster_ = resolveSmartBackHolsterSlots(hotbar_.slots, backHolster_);
+
+    const std::size_t prevSlot = std::min<std::size_t>(hotbar_.selectedSlot, hotbar_.slots.size() - 1U);
+    bool wasHoldingTool = false;
+    HotbarItem prevToolItem{};
+    std::size_t prevToolSlot = BackHolsterAssignment::kNone;
+    if (equipAnimPhase_ != EquipAnimPhase::None) {
+        if (equipVisualInHand_ && equipVisualHeldItem_.isTool()) {
+            wasHoldingTool = true;
+            prevToolItem = equipVisualHeldItem_;
+            prevToolSlot = equipVisualHeldSlot_;
+        }
+    } else if (!toolHolstered_ && hotbar_.slots[prevSlot].isTool()) {
+        wasHoldingTool = true;
+        prevToolItem = hotbar_.slots[prevSlot];
+        prevToolSlot = prevSlot;
+    }
+
+    auto cancelCombatOnSwap = [&]() noexcept {
+        lmbHeld_ = false;
+        rmbHeld_ = false;
+        combatLmbPressed_ = false;
+        combatLmbReleased_ = false;
+        combatStabPulse_ = false;
+        playerSwingTimer_ = 0.0f;
+        if (playerCombat_.state != CombatState::Idle && playerCombat_.state != CombatState::Stagger) {
+            playerCombat_.state = CombatState::Idle;
+            playerCombat_.activeAttack = MeleeAttackKind::None;
+            playerCombat_.chargeRatio = 0.0f;
+        }
+    };
+
+    auto startDraw = [&](std::size_t slotIdx, f32 durSec) noexcept {
+        equipAnimPhase_ = EquipAnimPhase::Drawing;
+        equipAnimTimerSec_ = 0.0f;
+        equipAnimDurationSec_ = durSec;
+        equipAnimHolsterSlot_ = holsterShoulderForSlot(slotIdx);
+        equipVisualHeldItem_ = hotbar_.slots[slotIdx];
+        equipVisualHeldSlot_ = slotIdx;
+        equipVisualInHand_ = false;
+        equipHandoffDone_ = false;
+        equipDrawAfterHolster_ = false;
+        equipDrawTargetSlot_ = slotIdx;
+    };
+
+    auto startHolster = [&](const HotbarItem& item, std::size_t slotIdx, f32 durSec, bool chainDraw, std::size_t nextSlot) noexcept {
+        equipAnimPhase_ = EquipAnimPhase::Holstering;
+        equipAnimTimerSec_ = 0.0f;
+        equipAnimDurationSec_ = durSec;
+        equipAnimHolsterSlot_ = holsterShoulderForSlot(slotIdx);
+        equipVisualHeldItem_ = item;
+        equipVisualHeldSlot_ = slotIdx;
+        equipVisualInHand_ = true;
+        equipHandoffDone_ = false;
+        equipDrawAfterHolster_ = chainDraw;
+        equipDrawTargetSlot_ = nextSlot;
+    };
+
+    // Quick-Holster Toggle: pressing the same tool slot key again sheathes/unsheathes smoothly!
+    if (targetSlot == prevSlot) {
+        if (allowToggleHolster && hotbar_.slots[targetSlot].isTool()) {
+            cancelCombatOnSwap();
+            if (!toolHolstered_) {
+                toolHolstered_ = true;
+                if (wasHoldingTool) {
+                    startHolster(prevToolItem, prevToolSlot, 0.28f, false, targetSlot);
+                } else {
+                    equipAnimPhase_ = EquipAnimPhase::None;
+                }
+            } else {
+                toolHolstered_ = false;
+                startDraw(targetSlot, 0.32f);
+            }
+        }
+        return;
+    }
+
+    hotbar_.selectedSlot = targetSlot;
+    toolHolstered_ = false;
+    const bool targetIsTool = hotbar_.slots[targetSlot].isTool();
+    if (wasHoldingTool || targetIsTool) {
+        cancelCombatOnSwap();
+    }
+
+    if (wasHoldingTool && targetIsTool) {
+        // Seamless 2-stage swap: sheath old tool onto back -> draw new tool off back!
+        startHolster(prevToolItem, prevToolSlot, 0.23f, true, targetSlot);
+    } else if (wasHoldingTool && !targetIsTool) {
+        startHolster(prevToolItem, prevToolSlot, 0.28f, false, targetSlot);
+    } else if (!wasHoldingTool && targetIsTool) {
+        startDraw(targetSlot, 0.32f);
+    } else {
+        equipAnimPhase_ = EquipAnimPhase::None;
+    }
+}
+
+void App::updateWeaponEquipAnim(f32 dt) {
+    backHolster_ = resolveSmartBackHolsterSlots(hotbar_.slots, backHolster_);
+    if (toolHolstered_ && !hotbar_.slots[std::min(hotbar_.selectedSlot, hotbar_.slots.size() - 1U)].isTool()) {
+        toolHolstered_ = false;
+    }
+    if (equipAnimPhase_ == EquipAnimPhase::None || dt <= 0.0f) {
+        return;
+    }
+    equipAnimTimerSec_ += std::min(dt, 0.05f);
+    const f32 dur = std::max(0.05f, equipAnimDurationSec_);
+    const f32 p = std::clamp(equipAnimTimerSec_ / dur, 0.0f, 1.0f);
+
+    // Exact midpoint handoff (t = 0.50) right when the player's palm meets the back-mounted hilt!
+    if (p >= 0.50f && !equipHandoffDone_) {
+        equipHandoffDone_ = true;
+        if (equipAnimPhase_ == EquipAnimPhase::Holstering) {
+            equipVisualInHand_ = false;
+        } else if (equipAnimPhase_ == EquipAnimPhase::Drawing) {
+            equipVisualInHand_ = true;
+        }
+    }
+
+    if (p >= 1.0f) {
+        if (equipAnimPhase_ == EquipAnimPhase::Holstering && equipDrawAfterHolster_) {
+            const std::size_t dst = std::min<std::size_t>(equipDrawTargetSlot_, hotbar_.slots.size() - 1U);
+            if (dst == hotbar_.selectedSlot && !toolHolstered_ && hotbar_.slots[dst].isTool()) {
+                equipAnimPhase_ = EquipAnimPhase::Drawing;
+                equipAnimTimerSec_ = 0.0f;
+                equipAnimDurationSec_ = 0.30f;
+                equipAnimHolsterSlot_ = holsterShoulderForSlot(dst);
+                equipVisualHeldItem_ = hotbar_.slots[dst];
+                equipVisualHeldSlot_ = dst;
+                equipVisualInHand_ = false;
+                equipHandoffDone_ = false;
+                equipDrawAfterHolster_ = false;
+                return;
+            }
+        }
+        equipAnimPhase_ = EquipAnimPhase::None;
+        equipAnimTimerSec_ = 0.0f;
+        equipDrawAfterHolster_ = false;
+    }
+}
+
+const WeaponMeleeConfig* App::activePlayerMeleeWeapon() const noexcept {
+    const HotbarItem item = activeHeldHotbarItem();
+    if (!item.isTool()) {
+        return nullptr;
+    }
+    switch (item.tool) {
+    case ToolKind::MetalSword:
+        return meleeDb_.findWeapon("longsword");
+    case ToolKind::MetalAxe:
+    case ToolKind::FlintAxe:
+        return meleeDb_.findWeapon("battle_axe");
+    case ToolKind::FlintKnife:
+        return meleeDb_.findWeapon("stone_spear");
+    default:
+        return nullptr;
+    }
+}
+
+const ShieldConfig* App::activePlayerCombatShield() const noexcept {
+    if (playerShieldMode_ == 1U) {
+        return meleeDb_.findShield("wooden_shield");
+    }
+    if (playerShieldMode_ == 2U) {
+        return meleeDb_.findShield("iron_shield");
+    }
+    return nullptr;
+}
+
+void App::openConsole(bool prefillSlash) {
+    consoleOpen_ = true;
+    consoleIgnoreFirstText_ = prefillSlash;
+    consoleInput_ = prefillSlash ? "/" : "";
+    consoleHistoryIdx_ = -1;
+    lmbHeld_ = false;
+    rmbHeld_ = false;
+    mouseCaptured_ = false;
+    SDL_SetWindowRelativeMouseMode(window_.get(), false);
+    SDL_StartTextInput(window_.get());
+}
+
+void App::closeConsole() {
+    consoleOpen_ = false;
+    consoleIgnoreFirstText_ = false;
+    SDL_StopTextInput(window_.get());
+    if (gameState_ == GameState::Playing && !topDownMode_) {
+        mouseCaptured_ = true;
+        SDL_SetWindowRelativeMouseMode(window_.get(), true);
+    }
+}
+
+void App::pushConsoleLog(std::string line) {
+    consoleLog_.push_back(std::move(line));
+    if (consoleLog_.size() > 6U) {
+        consoleLog_.erase(consoleLog_.begin());
+    }
+    consoleLogTimerSec_ = 6.5f;
+}
+
+void App::executeConsoleCommand(std::string_view raw) {
+    std::string trimmed(raw);
+    while (!trimmed.empty() && std::isspace(static_cast<unsigned char>(trimmed.front()))) {
+        trimmed.erase(trimmed.begin());
+    }
+    while (!trimmed.empty() && std::isspace(static_cast<unsigned char>(trimmed.back()))) {
+        trimmed.pop_back();
+    }
+    if (trimmed.empty()) {
+        return;
+    }
+    if (consoleHistory_.empty() || consoleHistory_.back() != trimmed) {
+        consoleHistory_.push_back(trimmed);
+        if (consoleHistory_.size() > 32U) {
+            consoleHistory_.erase(consoleHistory_.begin());
+        }
+    }
+
+    std::string cleaned = trimmed;
+    if (!cleaned.empty() && cleaned.front() == '/') {
+        cleaned.erase(cleaned.begin());
+    }
+    std::vector<std::string> tokens;
+    {
+        std::string cur;
+        for (char c : cleaned) {
+            if (std::isspace(static_cast<unsigned char>(c))) {
+                if (!cur.empty()) {
+                    tokens.push_back(std::move(cur));
+                    cur.clear();
+                }
+            } else {
+                cur.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+            }
+        }
+        if (!cur.empty()) {
+            tokens.push_back(std::move(cur));
+        }
+    }
+    if (tokens.empty()) {
+        return;
+    }
+
+    const std::string& cmd = tokens[0];
+    if (cmd == "summon") {
+        if (tokens.size() < 2U) {
+            pushConsoleLog("USAGE: summon skeleton_warrior [count] | summon clear");
+            return;
+        }
+        const std::string& target = tokens[1];
+        if (target == "clear") {
+            const std::size_t n = skeletons_.size();
+            const std::size_t d = skeletonDebris_.size();
+            skeletons_.clear();
+            skeletonDebris_.clear();
+            char buf[96]{};
+            std::snprintf(buf, sizeof(buf), "CLEARED %zu MOB(S) AND %zu BONE DEBRIS", n, d);
+            pushConsoleLog(buf);
+            showToast(buf, 2.5f);
+            return;
+        }
+        if (target == "skeleton_warrior" || target == "skeleton") {
+            int count = 1;
+            if (tokens.size() >= 3U) {
+                count = std::clamp(std::atoi(tokens[2].c_str()), 1, 10);
+            }
+            for (int i = 0; i < count; ++i) {
+                const f32 spread = (count == 1)
+                    ? 0.0f
+                    : (-1.4f * static_cast<f32>(count - 1) * 0.5f + 1.4f * static_cast<f32>(i));
+                spawnSkeletonInFrontOfPlayer(4.5f + 0.35f * static_cast<f32>(i % 2), spread);
+            }
+            char buf[96]{};
+            std::snprintf(buf, sizeof(buf), "SUMMONED %d SKELETON_WARRIOR", count);
+            pushConsoleLog(buf);
+            showToast(buf, 2.8f);
+            return;
+        }
+        pushConsoleLog("UNKNOWN ENTITY: " + target + " (TRY: skeleton_warrior)");
+        return;
+    }
+    if (cmd == "shield") {
+        const std::string arg = (tokens.size() >= 2U) ? tokens[1] : "";
+        if (arg == "none" || arg == "off" || arg == "0") {
+            playerShieldMode_ = 0U;
+            playerCombat_.shieldDurability = 0.0f;
+            playerCombat_.shieldBrokenCooldownSec = 0.0f;
+            pushConsoleLog("SHIELD UNEQUIPPED (WEAPON GUARD ONLY)");
+            showToast("SHIELD UNEQUIPPED", 2.4f);
+        } else if (arg == "wooden" || arg == "wood" || arg == "wooden_shield" || arg == "1") {
+            playerShieldMode_ = 1U;
+            if (const ShieldConfig* sh = activePlayerCombatShield()) {
+                playerCombat_.shieldDurability = sh->maxDurability;
+                playerCombat_.shieldBrokenCooldownSec = 0.0f;
+            }
+            pushConsoleLog("EQUIPPED WOODEN SHIELD (TIER 1 | DUR 120)");
+            showToast("EQUIPPED WOODEN SHIELD", 2.4f);
+        } else if (arg == "iron" || arg == "iron_shield" || arg == "heavy" || arg == "2") {
+            playerShieldMode_ = 2U;
+            if (const ShieldConfig* sh = activePlayerCombatShield()) {
+                playerCombat_.shieldDurability = sh->maxDurability;
+                playerCombat_.shieldBrokenCooldownSec = 0.0f;
+            }
+            pushConsoleLog("EQUIPPED HEAVY IRON SHIELD (TIER 3 | DUR 320)");
+            showToast("EQUIPPED HEAVY IRON SHIELD", 2.4f);
+        } else {
+            pushConsoleLog("USAGE: shield none | shield wooden | shield iron");
+        }
+        return;
+    }
+    if (cmd == "time" && tokens.size() >= 2U) {
+        if (tokens[1] == "day")        { skyCycle_.setTimeOfDay01(0.32f); pushConsoleLog("TIME SET TO DAY"); }
+        else if (tokens[1] == "night") { skyCycle_.setTimeOfDay01(0.84f); pushConsoleLog("TIME SET TO NIGHT"); }
+        else if (tokens[1] == "dawn")  { skyCycle_.setTimeOfDay01(0.06f); pushConsoleLog("TIME SET TO DAWN"); }
+        else if (tokens[1] == "dusk")  { skyCycle_.setTimeOfDay01(0.56f); pushConsoleLog("TIME SET TO DUSK"); }
+        else                           { pushConsoleLog("USAGE: time day | night | dawn | dusk"); }
+        return;
+    }
+    if (cmd == "help") {
+        pushConsoleLog("COMMANDS: summon skeleton_warrior [n] | summon clear");
+        pushConsoleLog("          shield none|wooden|iron | time day|night");
+        return;
+    }
+    pushConsoleLog("UNKNOWN COMMAND: " + cmd + " (TYPE 'help')");
+}
+
+void App::spawnSkeletonInFrontOfPlayer(f32 distMeters, f32 lateralOffset) {
+    if (!world_) {
+        return;
+    }
+    constexpr f32 kSkelHeight = 1.85f;
+    const f32 yawRad = glm::radians(playerLookYawDeg_);
+    const glm::vec3 fwd{std::cos(yawRad), 0.0f, std::sin(yawRad)};
+    const glm::vec3 right{-fwd.z, 0.0f, fwd.x};
+    const glm::vec3 spawnXZ = playerPos_ + fwd * distMeters + right * lateralOffset;
+    const i32 gx = static_cast<i32>(std::floor(spawnXZ.x));
+    const i32 gz = static_cast<i32>(std::floor(spawnXZ.z));
+
+    // Scan actual carved voxel blocks (never uncarved sampleSurfaceHeight!) so skeletons land
+    // cleanly on riverbanks, riverbeds, 0.5m smooth slabs, stairs, caves, and dug terrain.
+    f32 spawnY = playerPos_.y + 0.05f;
+    bool foundGround = false;
+    const i32 startY = static_cast<i32>(std::floor(playerPos_.y)) + 4;
+    for (i32 y = startY; y >= startY - 24; --y) {
+        const BlockId b = world_->getBlock(gx, y, gz);
+        if (!isSolidBlock(b)) {
+            continue;
+        }
+        const f32 topY = static_cast<f32>(y) + blockLocalBounds(b).maxY;
+        const glm::vec3 cand{spawnXZ.x, topY + 0.01f, spawnXZ.z};
+        if (!playerCollidesAt(cand, kSkelHeight)) {
+            // Settle flush onto slanted/partial geometry (stairs, roofs, slabs)
+            f32 lo = static_cast<f32>(y);
+            f32 hi = cand.y;
+            for (int it = 0; it < 6; ++it) {
+                const f32 mid = 0.5f * (lo + hi);
+                if (playerCollidesAt(glm::vec3{spawnXZ.x, mid, spawnXZ.z}, kSkelHeight)) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            spawnY = hi;
+            foundGround = true;
+            break;
+        }
+    }
+
+    SkeletonNpc sk{};
+    sk.id = nextSkeletonId_++;
+    sk.pos = glm::vec3{spawnXZ.x, spawnY, spawnXZ.z};
+    sk.onGround = foundGround;
+    sk.yawDeg = playerLookYawDeg_ + 180.0f;
+    sk.hp = 260.0f;
+    sk.maxHp = 260.0f;
+    sk.weaponId = (skeletons_.size() % 2U == 0U) ? "longsword" : "battle_axe";
+    sk.shieldId = "wooden_shield";
+    if (const ShieldConfig* sh = meleeDb_.findShield(sk.shieldId)) {
+        sk.combat.shieldDurability = sh->maxDurability;
+    }
+    skeletons_.push_back(std::move(sk));
+}
+
+void App::updateMeleeCombatAndSkeletons(f32 dt) {
+    if (dt <= 0.0f || !world_) {
+        combatLmbPressed_ = false;
+        combatLmbReleased_ = false;
+        combatStabPulse_ = false;
+        return;
+    }
+    const f32 stepDt = std::min(dt, 0.05f);
+
+    // Decay short-lived 3D combat spark/parry bursts, floating damage numbers & HUD feedback flash
+    playerCombatFeedbackFlash_ = std::max(0.0f, playerCombatFeedbackFlash_ - stepDt * 3.4f);
+    for (std::size_t fi = 0U; fi < combatFlashes_.size(); ) {
+        combatFlashes_[fi].ageSec += stepDt;
+        if (combatFlashes_[fi].ageSec >= combatFlashes_[fi].durationSec) {
+            combatFlashes_[fi] = combatFlashes_.back();
+            combatFlashes_.pop_back();
+        } else {
+            ++fi;
+        }
+    }
+    for (std::size_t pi = 0U; pi < damagePopups_.size(); ) {
+        FloatingDamagePopup& dp = damagePopups_[pi];
+        dp.ageSec += stepDt;
+        if (dp.ageSec >= dp.maxAgeSec) {
+            damagePopups_[pi] = std::move(damagePopups_.back());
+            damagePopups_.pop_back();
+        } else {
+            dp.worldPos += dp.vel * stepDt;
+            dp.vel.x *= std::exp(-4.5f * stepDt);
+            dp.vel.z *= std::exp(-4.5f * stepDt);
+            dp.vel.y -= 2.9f * stepDt;
+            ++pi;
+        }
+    }
+
+    // Helper: ray-vs-vertical-capsule intersection for Skeleton hitboxes
+    auto raycastSkeletonCapsule = [&](
+        const glm::vec3& origin,
+        const glm::vec3& dir,
+        f32 maxDist,
+        f32 extraRadius,
+        u64& outId,
+        f32& outDist,
+        glm::vec3& outPt) noexcept -> bool {
+        bool found = false;
+        f32 bestT = maxDist;
+        const f32 capR = 0.42f + extraRadius;
+        for (const SkeletonNpc& sk : skeletons_) {
+            if (sk.hp <= 0.0f) continue;
+            // Test 3 vertical spheres along skeleton torso/head/pelvis (0.45m, 1.05m, 1.60m)
+            for (const f32 hOff : {0.48f, 1.05f, 1.58f}) {
+                const glm::vec3 center = sk.pos + glm::vec3{0.0f, hOff, 0.0f};
+                const glm::vec3 oc = origin - center;
+                const f32 b = glm::dot(oc, dir);
+                const f32 c = glm::dot(oc, oc) - capR * capR;
+                const f32 disc = b * b - c;
+                if (disc < 0.0f) continue;
+                const f32 t = -b - std::sqrt(disc);
+                if (t >= 0.0f && t <= bestT) {
+                    bestT = t;
+                    outId = sk.id;
+                    outDist = t;
+                    outPt = origin + dir * t;
+                    found = true;
+                }
+            }
+        }
+        return found;
+    };
+
+    // -----------------------------------------------------------------------
+    // 1) Update Player Melee Combat FSM (Data-Oriented, Shared with NPCs)
+    // -----------------------------------------------------------------------
+    const WeaponMeleeConfig* pWeapon = activePlayerMeleeWeapon();
+    const ShieldConfig* pShield = activePlayerCombatShield();
+    const HotbarItem& activeSlot = hotbar_.slots[std::min(hotbar_.selectedSlot, hotbar_.slots.size() - 1U)];
+    const bool holdingSword = activeSlot.isTool() && activeSlot.tool == ToolKind::MetalSword;
+
+    if (pWeapon != nullptr && mouseCaptured_ && !radialWheelOpen_ && !topDownMode_) {
+        CombatInput pInput{};
+        pInput.lmbPressed  = combatLmbPressed_;
+        pInput.lmbReleased = combatLmbReleased_;
+        pInput.lmbHeld     = lmbHeld_ && (holdingSword || playerCombat_.state == CombatState::Windup);
+        pInput.stabPulse   = combatStabPulse_;
+        pInput.rmbHeld     = rmbHeld_;
+
+        const glm::vec3 eyePos = playerEyePos();
+        const glm::vec3 lookDir = playerLookDir();
+        const f32 yawRad = glm::radians(playerLookYawDeg_);
+        const glm::vec3 rightDir{-std::sin(yawRad), 0.0f, std::cos(yawRad)};
+
+        CombatWorldHooks pHooks{};
+        pHooks.sweepSlashArc = [&](f32 rangeMeters, f32 arcDeg, f32 sphereRadius) -> SweepHitQueryResult {
+            SweepHitQueryResult res{};
+            const f32 halfArcRad = glm::radians(arcDeg * 0.5f);
+            constexpr int kArcSamples = 5;
+            bool wallHit = false;
+            f32 closestWallDist = rangeMeters + 1.0f;
+            glm::vec3 closestWallPt{0.0f};
+            bool targetHit = false;
+            f32 closestTargetDist = rangeMeters + 1.0f;
+            u64 closestTargetId = 0ULL;
+            glm::vec3 closestTargetPt{0.0f};
+
+            for (int si = 0; si < kArcSamples; ++si) {
+                const f32 frac = -1.0f + 2.0f * (static_cast<f32>(si) / static_cast<f32>(kArcSamples - 1));
+                const f32 ang = frac * halfArcRad;
+                const glm::vec3 rayDir = glm::normalize(lookDir * std::cos(ang) + rightDir * std::sin(ang));
+
+                if (const auto wHit = world_->raycastBlock(eyePos, rayDir, rangeMeters); wHit.has_value()) {
+                    if (wHit->distance < closestWallDist) {
+                        wallHit = true;
+                        closestWallDist = wHit->distance;
+                        closestWallPt = eyePos + rayDir * wHit->distance;
+                    }
+                }
+                u64 skId = 0ULL;
+                f32 skDist = 0.0f;
+                glm::vec3 skPt{0.0f};
+                if (raycastSkeletonCapsule(eyePos, rayDir, rangeMeters, sphereRadius, skId, skDist, skPt)) {
+                    if (skDist < closestTargetDist) {
+                        targetHit = true;
+                        closestTargetDist = skDist;
+                        closestTargetId = skId;
+                        closestTargetPt = skPt;
+                    }
+                }
+            }
+
+            // Narrow Mine-Tunnel Wall Clank: if an outer/inner arc ray strikes a solid wall closer than any enemy!
+            if (wallHit && (!targetHit || closestWallDist < closestTargetDist - 0.08f)) {
+                res.hitWallFirst = true;
+                res.hitDistance = closestWallDist;
+                res.hitPoint = closestWallPt;
+                return res;
+            }
+            if (targetHit) {
+                res.hitTarget = true;
+                res.targetEntityId = closestTargetId;
+                res.hitDistance = closestTargetDist;
+                res.hitPoint = closestTargetPt;
+            }
+            return res;
+        };
+
+        pHooks.sphereCastStab = [&](f32 rangeMeters, f32 sphereRadius) -> SweepHitQueryResult {
+            SweepHitQueryResult res{};
+            // Stab: Single center SphereCast (can_clank = false -> tunnel king!)
+            f32 maxT = rangeMeters;
+            if (const auto wHit = world_->raycastBlock(eyePos, lookDir, rangeMeters); wHit.has_value()) {
+                maxT = wHit->distance;
+            }
+            u64 skId = 0ULL;
+            f32 skDist = 0.0f;
+            glm::vec3 skPt{0.0f};
+            if (raycastSkeletonCapsule(eyePos, lookDir, maxT, sphereRadius, skId, skDist, skPt)) {
+                res.hitTarget = true;
+                res.targetEntityId = skId;
+                res.hitDistance = skDist;
+                res.hitPoint = skPt;
+            }
+            return res;
+        };
+
+        const CombatStepEvents ev = updateCombat(stepDt, pInput, *pWeapon, pShield, pHooks, playerCombat_);
+        if (ev.wallClanked) {
+            cameraPunchPitch_ += 3.8f;
+            cameraPunchYaw_ += -4.5f;
+            combatFlashes_.push_back(CombatFlashBurst{
+                ev.impactPoint, glm::vec3{1.0f, 0.62f, 0.18f}, 0.0f, 0.24f, 0.75f});
+            playerCombatFeedbackFlash_ = 0.85f;
+            playerCombatFeedbackColor_ = glm::vec3{1.0f, 0.62f, 0.18f};
+            showToast("WALL CLANK! (0 DMG) - USE STAB [Q / MMB] IN NARROW TUNNELS", 2.6f);
+        }
+        if (ev.targetHit) {
+            playerHitStopTimer_ = std::max(playerHitStopTimer_, playerCombat_.hitstopTimerSec);
+            const f32 heavyScale = (ev.attackClass == AttackClass::HeavyCharged) ? 1.75f : 1.0f;
+            if (ev.attackClass == AttackClass::MeleeStab) {
+                cameraPunchPitch_ += 1.4f;
+            } else {
+                switch (playerCombat_.slashComboStep & 3U) {
+                case 1U: // Low-Left -> High-Right backhand kick
+                    cameraPunchPitch_ += 1.2f * heavyScale;
+                    cameraPunchYaw_   += 2.2f * heavyScale;
+                    break;
+                case 2U: // Wide horizontal right -> left sweep
+                    cameraPunchYaw_   -= 2.6f * heavyScale;
+                    break;
+                case 3U: // Overhead vertical chop smash
+                    cameraPunchPitch_ -= 2.8f * heavyScale;
+                    break;
+                default: // High-Right -> Low-Left diagonal cleave
+                    cameraPunchPitch_ -= 1.6f * heavyScale;
+                    cameraPunchYaw_   -= 1.6f * heavyScale;
+                    break;
+                }
+            }
+
+            for (SkeletonNpc& sk : skeletons_) {
+                if (sk.id != ev.targetEntityId) continue;
+                const WeaponMeleeConfig* skWeapon = meleeDb_.findWeapon(sk.weaponId);
+                const ShieldConfig* skShield = meleeDb_.findShield(sk.shieldId);
+                if (!skWeapon) break;
+
+                const f32 skYawRad = glm::radians(sk.yawDeg);
+                const glm::vec2 skFwd{std::cos(skYawRad), std::sin(skYawRad)};
+                glm::vec2 toPlayer{playerPos_.x - sk.pos.x, playerPos_.z - sk.pos.z};
+                const f32 toPLen = glm::length(toPlayer);
+                if (toPLen > 1e-4f) toPlayer /= toPLen;
+                const bool facingPlayer = (glm::dot(skFwd, toPlayer) > 0.25f);
+
+                const IncomingAttack incoming{
+                    ev.attackClass,
+                    ev.effectiveTier,
+                    ev.resolvedDamage,
+                    ev.resolvedStaminaDamage,
+                    facingPlayer,
+                };
+                const DefenderGuardSnapshot defSnap{
+                    sk.combat.state == CombatState::Block,
+                    sk.combat.blockHeldSec,
+                    sk.combat.stamina,
+                    skWeapon,
+                    skShield,
+                    sk.combat.shieldDurability,
+                    sk.combat.shieldBrokenCooldownSec > 0.0f,
+                };
+                const DefenseOutcome outcome = resolveDefense(incoming, defSnap);
+                applyDefenseOutcome(outcome, *skWeapon, sk.combat, &playerCombat_);
+
+                sk.hp = std::max(0.0f, sk.hp - outcome.finalHpDamage);
+                sk.hitFlashSec = (outcome.finalHpDamage > 0.1f) ? 0.16f : 0.08f;
+                const glm::vec2 kbDir = (toPLen > 1e-4f) ? -toPlayer : glm::vec2{0.0f, 0.0f};
+                const f32 kbMag = (outcome.result == DefenseResult::Parried) ? 0.6f
+                    : ((ev.attackClass == AttackClass::HeavyCharged) ? 5.2f : 3.2f);
+                sk.vel.x += kbDir.x * kbMag;
+                sk.vel.z += kbDir.y * kbMag;
+                if (outcome.finalHpDamage > 0.1f) {
+                    sk.lastHitDir = glm::vec3{kbDir.x, 0.35f, kbDir.y};
+                    sk.lastHitPower = (ev.attackClass == AttackClass::HeavyCharged) ? 1.55f : 1.0f;
+                }
+
+                char msg[128]{};
+                char dmgPopup[32]{};
+                const glm::vec3 popupAnchor = ev.impactPoint + glm::vec3{0.0f, 0.24f, 0.0f};
+                if (outcome.result == DefenseResult::Parried) {
+                    cameraPunchPitch_ += 4.5f;
+                    combatFlashes_.push_back(CombatFlashBurst{
+                        ev.impactPoint, glm::vec3{1.0f, 0.88f, 0.30f}, 0.0f, 0.28f, 1.05f});
+                    spawnFloatingDamagePopup(popupAnchor, "PARRIED!", glm::vec3{1.0f, 0.90f, 0.32f}, 2.9f);
+                    std::snprintf(msg, sizeof(msg), "SKELETON PARRIED YOUR STRIKE! (STAGGERED)");
+                } else if (outcome.result == DefenseResult::GuardBroken) {
+                    combatFlashes_.push_back(CombatFlashBurst{
+                        ev.impactPoint, glm::vec3{1.0f, 0.32f, 0.16f}, 0.0f, 0.30f, 1.10f});
+                    std::snprintf(dmgPopup, sizeof(dmgPopup), "-%.0f BREAK!", outcome.finalHpDamage);
+                    spawnFloatingDamagePopup(popupAnchor, dmgPopup, glm::vec3{1.0f, 0.32f, 0.22f}, 3.2f);
+                    std::snprintf(msg, sizeof(msg), "GUARD BROKEN! (-%.0f HP%s)",
+                        outcome.finalHpDamage, outcome.shieldJustBroke ? " | SHIELD SHATTERED" : "");
+                } else if (outcome.result == DefenseResult::Blocked) {
+                    combatFlashes_.push_back(CombatFlashBurst{
+                        ev.impactPoint, glm::vec3{0.72f, 0.86f, 1.0f}, 0.0f, 0.20f, 0.68f});
+                    spawnFloatingDamagePopup(popupAnchor, "0 BLOCK", glm::vec3{0.76f, 0.88f, 1.0f}, 2.2f);
+                    std::snprintf(msg, sizeof(msg), "SKELETON BLOCKED (SHIELD %.0f)", sk.combat.shieldDurability);
+                } else if (outcome.result == DefenseResult::ChipHit) {
+                    combatFlashes_.push_back(CombatFlashBurst{
+                        ev.impactPoint, glm::vec3{1.0f, 0.56f, 0.22f}, 0.0f, 0.22f, 0.72f});
+                    std::snprintf(dmgPopup, sizeof(dmgPopup), "-%.0f", outcome.finalHpDamage);
+                    spawnFloatingDamagePopup(popupAnchor, dmgPopup, glm::vec3{1.0f, 0.64f, 0.26f}, 2.5f);
+                    std::snprintf(msg, sizeof(msg), "CHIP HIT -%.0f HP (HP %.0f/%.0f)", outcome.finalHpDamage, sk.hp, sk.maxHp);
+                } else {
+                    combatFlashes_.push_back(CombatFlashBurst{
+                        ev.impactPoint, glm::vec3{1.0f, 0.94f, 0.82f}, 0.0f, 0.18f, 0.60f});
+                    const bool isHeavyHit = (ev.attackClass == AttackClass::HeavyCharged);
+                    std::snprintf(dmgPopup, sizeof(dmgPopup), isHeavyHit ? "-%.0f!" : "-%.0f", outcome.finalHpDamage);
+                    spawnFloatingDamagePopup(
+                        popupAnchor,
+                        dmgPopup,
+                        isHeavyHit ? glm::vec3{1.0f, 0.86f, 0.28f} : glm::vec3{1.0f, 0.98f, 0.94f},
+                        isHeavyHit ? 3.5f : 2.8f);
+                    const char* kindLbl = (ev.attackClass == AttackClass::MeleeStab) ? "STAB"
+                        : (isHeavyHit ? "HEAVY SLASH" : "SLASH");
+                    std::snprintf(msg, sizeof(msg), "%s HIT -%.0f HP (SKELETON %.0f/%.0f)", kindLbl, outcome.finalHpDamage, sk.hp, sk.maxHp);
+                }
+                showToast(msg, 2.2f);
+                break;
+            }
+        }
+    } else {
+        // Recover stamina passively when unarmed
+        playerCombat_.stamina = std::min(playerCombat_.maxStamina, playerCombat_.stamina + 20.0f * stepDt);
+        if (playerCombat_.state != CombatState::Idle) {
+            playerCombat_.state = CombatState::Idle;
+            playerCombat_.activeAttack = MeleeAttackKind::None;
+            playerCombat_.chargeRatio = 0.0f;
+        }
+    }
+
+    // Smooth continuous upper-body combat animation state blender (zero snaps across all 8 states!)
+    updateCombatAnimPose(stepDt, playerCombat_, playerAnimTimeSec_, holdingSword, playerCombatPose_);
+
+    combatLmbPressed_ = false;
+    combatLmbReleased_ = false;
+    combatStabPulse_ = false;
+
+    // -----------------------------------------------------------------------
+    // 2) Update Skeleton Combat NPCs using the EXACT SAME Melee FSM!
+    // -----------------------------------------------------------------------
+    for (std::size_t i = 0U; i < skeletons_.size(); ) {
+        SkeletonNpc& sk = skeletons_[i];
+        if (sk.hp <= 0.0f) {
+            spawnSkeletonDeathDebris(sk);
+            showToast("SKELETON WARRIOR SHATTERED!", 2.6f);
+            skeletons_[i] = std::move(skeletons_.back());
+            skeletons_.pop_back();
+            continue;
+        }
+
+        sk.hitFlashSec = std::max(0.0f, sk.hitFlashSec - stepDt);
+        sk.animTimeSec += stepDt;
+
+        const glm::vec2 toPlayerXZ{playerPos_.x - sk.pos.x, playerPos_.z - sk.pos.z};
+        const f32 distXZ = glm::length(toPlayerXZ);
+        const f32 targetYawDeg = (distXZ > 1e-3f)
+            ? glm::degrees(std::atan2(toPlayerXZ.y, toPlayerXZ.x))
+            : sk.yawDeg;
+        f32 yawErr = targetYawDeg - sk.yawDeg;
+        while (yawErr > 180.0f) yawErr -= 360.0f;
+        while (yawErr < -180.0f) yawErr += 360.0f;
+        sk.yawDeg += yawErr * (1.0f - std::exp(-7.0f * stepDt));
+
+        // Movement: approach player to melee range (~2.0m) unless staggered/blocking/attacking
+        const bool canMove = (sk.combat.state == CombatState::Idle || sk.combat.state == CombatState::Block);
+        const f32 desiredSpeed = (canMove && distXZ > 2.05f && distXZ < 28.0f)
+            ? ((sk.combat.state == CombatState::Block) ? 1.2f : 2.55f)
+            : 0.0f;
+        const glm::vec2 dirXZ = (distXZ > 1e-3f) ? (toPlayerXZ / distXZ) : glm::vec2{0.0f};
+        sk.vel.x += (dirXZ.x * desiredSpeed - sk.vel.x) * (1.0f - std::exp(-8.0f * stepDt));
+        sk.vel.z += (dirXZ.y * desiredSpeed - sk.vel.z) * (1.0f - std::exp(-8.0f * stepDt));
+
+        constexpr f32 kSkelHeight = 1.85f;
+
+        // Horizontal movement along X & Z separately using exact voxel/slab/stair/roof/tree AABB collision!
+        // Supports smooth 0.5m slab AND 1.0m block step-up with exact binary-search landing on the true surface.
+        auto moveSkelAxis = [&](f32 dx, f32 dz) noexcept {
+            const glm::vec3 tryPos{sk.pos.x + dx, sk.pos.y, sk.pos.z + dz};
+            if (!playerCollidesAt(tryPos, kSkelHeight)) {
+                sk.pos.x = tryPos.x;
+                sk.pos.z = tryPos.z;
+                return;
+            }
+            if (sk.onGround) {
+                for (const f32 stepH : {0.55f, 1.05f}) {
+                    const glm::vec3 stepped{tryPos.x, tryPos.y + stepH, tryPos.z};
+                    if (!playerCollidesAt(stepped, kSkelHeight)) {
+                        sk.pos.x = stepped.x;
+                        sk.pos.z = stepped.z;
+                        f32 lo = tryPos.y;
+                        f32 hi = stepped.y;
+                        for (int it = 0; it < 6; ++it) {
+                            const f32 mid = 0.5f * (lo + hi);
+                            if (playerCollidesAt(glm::vec3{sk.pos.x, mid, sk.pos.z}, kSkelHeight)) {
+                                lo = mid;
+                            } else {
+                                hi = mid;
+                            }
+                        }
+                        sk.pos.y = hi;
+                        return;
+                    }
+                }
+            }
+            if (dx != 0.0f) sk.vel.x = 0.0f;
+            if (dz != 0.0f) sk.vel.z = 0.0f;
+        };
+
+        moveSkelAxis(sk.vel.x * stepDt, 0.0f);
+        moveSkelAxis(0.0f, sk.vel.z * stepDt);
+
+        // If a freshly placed block overlapped the skeleton's feet, gently lift it onto the top
+        if (playerCollidesAt(sk.pos, kSkelHeight) &&
+            !playerCollidesAt(sk.pos + glm::vec3{0.0f, 1.05f, 0.0f}, kSkelHeight)) {
+            f32 lo = sk.pos.y;
+            f32 hi = sk.pos.y + 1.05f;
+            for (int it = 0; it < 6; ++it) {
+                const f32 mid = 0.5f * (lo + hi);
+                if (playerCollidesAt(glm::vec3{sk.pos.x, mid, sk.pos.z}, kSkelHeight)) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            sk.pos.y = hi;
+        }
+
+        // True gravity + exact binary-search landing onto real carved blocks, 0.5m slabs, stairs, & riverbeds!
+        // (NEVER clamp to uncarved sampleSurfaceHeight — rivers, lakes, caves, and dug holes sit below it!)
+        const i32 skColX = floorDiv(static_cast<i32>(std::floor(sk.pos.x)), kChunkSize);
+        const i32 skColZ = floorDiv(static_cast<i32>(std::floor(sk.pos.z)), kChunkSize);
+        const bool colLoaded = world_->cachedColumns().contains(ColumnCoord{skColX, skColZ});
+        if (!colLoaded) {
+            sk.vel.y = 0.0f;
+        } else {
+            sk.vel.y = std::max(-32.0f, sk.vel.y - 24.0f * stepDt);
+            const f32 dy = sk.vel.y * stepDt;
+            const glm::vec3 tryY{sk.pos.x, sk.pos.y + dy, sk.pos.z};
+            if (!playerCollidesAt(tryY, kSkelHeight)) {
+                sk.pos.y = tryY.y;
+                sk.onGround = false;
+            } else {
+                if (dy < 0.0f) {
+                    f32 lo = tryY.y;
+                    f32 hi = sk.pos.y;
+                    for (int it = 0; it < 6; ++it) {
+                        const f32 mid = 0.5f * (lo + hi);
+                        if (playerCollidesAt(glm::vec3{sk.pos.x, mid, sk.pos.z}, kSkelHeight)) {
+                            lo = mid;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    sk.pos.y = hi;
+                    sk.onGround = true;
+                }
+                sk.vel.y = 0.0f;
+            }
+            if (sk.pos.y < -64.0f) {
+                sk.hp = 0.0f;
+            }
+        }
+
+        // AI Tactical Brain feeding standard 3-button CombatInput into updateCombat(...)
+        CombatInput aiInput{};
+        sk.aiTimerSec += stepDt;
+        if (distXZ <= 2.65f && std::abs(playerPos_.y - sk.pos.y) < 1.8f) {
+            // Cycle: [0] Block stance (1.4s) -> [1] Normal Slash -> [2] Heavy Charged Slash -> [3] Stab!
+            if (sk.aiPhase == 0U) {
+                aiInput.rmbHeld = true;
+                if (sk.aiTimerSec >= 1.35f) {
+                    sk.aiPhase = 1U;
+                    sk.aiTimerSec = 0.0f;
+                }
+            } else if (sk.aiPhase == 1U) {
+                if (sk.combat.state == CombatState::Idle) {
+                    aiInput.lmbPressed = true;
+                } else if (sk.combat.state == CombatState::Windup) {
+                    aiInput.lmbReleased = true;
+                }
+                if (sk.aiTimerSec >= 1.15f && sk.combat.state == CombatState::Idle) {
+                    sk.aiPhase = 2U;
+                    sk.aiTimerSec = 0.0f;
+                }
+            } else if (sk.aiPhase == 2U) {
+                if (sk.combat.state == CombatState::Idle) {
+                    aiInput.lmbPressed = true;
+                    aiInput.lmbHeld = true;
+                } else if (sk.combat.state == CombatState::Windup) {
+                    if (sk.combat.chargeRatio < 0.72f) {
+                        aiInput.lmbHeld = true;
+                    } else {
+                        aiInput.lmbReleased = true;
+                    }
+                }
+                if (sk.aiTimerSec >= 1.75f && sk.combat.state == CombatState::Idle) {
+                    sk.aiPhase = 3U;
+                    sk.aiTimerSec = 0.0f;
+                }
+            } else {
+                if (sk.combat.state == CombatState::Idle) {
+                    aiInput.stabPulse = true;
+                }
+                if (sk.aiTimerSec >= 1.10f && sk.combat.state == CombatState::Idle) {
+                    sk.aiPhase = 0U;
+                    sk.aiTimerSec = 0.0f;
+                }
+            }
+        } else {
+            sk.aiTimerSec = 0.0f;
+        }
+
+        const WeaponMeleeConfig* skWeapon = meleeDb_.findWeapon(sk.weaponId);
+        const ShieldConfig* skShield = meleeDb_.findShield(sk.shieldId);
+        if (skWeapon != nullptr) {
+            const glm::vec3 skEye = sk.pos + glm::vec3{0.0f, 1.45f, 0.0f};
+            const f32 skYawRad = glm::radians(sk.yawDeg);
+            const glm::vec3 skFwd{std::cos(skYawRad), 0.0f, std::sin(skYawRad)};
+            const glm::vec3 skRight{-skFwd.z, 0.0f, skFwd.x};
+
+            CombatWorldHooks aiHooks{};
+            aiHooks.sweepSlashArc = [&](f32 rangeMeters, f32 arcDeg, f32) -> SweepHitQueryResult {
+                SweepHitQueryResult r{};
+                const f32 halfArc = glm::radians(arcDeg * 0.5f);
+                const glm::vec3 toP = (playerPos_ + glm::vec3{0.0f, 1.0f, 0.0f}) - skEye;
+                const f32 dP = glm::length(toP);
+                const bool pInRange = (dP <= rangeMeters + 0.35f) && (dP > 1e-4f) &&
+                                      (glm::dot(toP / dP, skFwd) >= std::cos(halfArc + 0.25f));
+                // Check outer arc rays for wall clank on NPC too!
+                for (const f32 s : {-0.8f, 0.8f}) {
+                    const glm::vec3 rd = glm::normalize(skFwd * std::cos(s * halfArc) + skRight * std::sin(s * halfArc));
+                    if (const auto wh = world_->raycastBlock(skEye, rd, rangeMeters * 0.85f); wh.has_value()) {
+                        if (!pInRange || wh->distance < dP - 0.15f) {
+                            r.hitWallFirst = true;
+                            r.hitDistance = wh->distance;
+                            r.hitPoint = skEye + rd * wh->distance;
+                            return r;
+                        }
+                    }
+                }
+                if (pInRange) {
+                    r.hitTarget = true;
+                    r.targetEntityId = 1ULL; // Player
+                    r.hitDistance = dP;
+                    r.hitPoint = playerPos_ + glm::vec3{0.0f, 1.0f, 0.0f};
+                }
+                return r;
+            };
+            aiHooks.sphereCastStab = [&](f32 rangeMeters, f32) -> SweepHitQueryResult {
+                SweepHitQueryResult r{};
+                const glm::vec3 toP = (playerPos_ + glm::vec3{0.0f, 1.0f, 0.0f}) - skEye;
+                const f32 dP = glm::length(toP);
+                if (dP <= rangeMeters + 0.30f && dP > 1e-4f && glm::dot(toP / dP, skFwd) > 0.72f) {
+                    r.hitTarget = true;
+                    r.targetEntityId = 1ULL;
+                    r.hitDistance = dP;
+                    r.hitPoint = playerPos_ + glm::vec3{0.0f, 1.0f, 0.0f};
+                }
+                return r;
+            };
+
+            const CombatStepEvents aiEv = updateCombat(stepDt, aiInput, *skWeapon, skShield, aiHooks, sk.combat);
+            updateCombatAnimPose(stepDt, sk.combat, sk.animTimeSec, true, sk.animPose);
+            if (aiEv.targetHit) {
+                const WeaponMeleeConfig* defW = pWeapon ? pWeapon : meleeDb_.findWeapon("longsword");
+                const f32 pYawRad = glm::radians(playerLookYawDeg_);
+                const glm::vec2 pFwd{std::cos(pYawRad), std::sin(pYawRad)};
+                glm::vec2 toSk{sk.pos.x - playerPos_.x, sk.pos.z - playerPos_.z};
+                const f32 toSkLen = glm::length(toSk);
+                if (toSkLen > 1e-4f) toSk /= toSkLen;
+                const bool playerFacing = (glm::dot(pFwd, toSk) > 0.25f);
+
+                const IncomingAttack inc{
+                    aiEv.attackClass,
+                    aiEv.effectiveTier,
+                    aiEv.resolvedDamage,
+                    aiEv.resolvedStaminaDamage,
+                    playerFacing,
+                };
+                const DefenderGuardSnapshot pDef{
+                    playerCombat_.state == CombatState::Block,
+                    playerCombat_.blockHeldSec,
+                    playerCombat_.stamina,
+                    defW,
+                    pShield,
+                    playerCombat_.shieldDurability,
+                    playerCombat_.shieldBrokenCooldownSec > 0.0f,
+                };
+                const DefenseOutcome res = resolveDefense(inc, pDef);
+                if (defW != nullptr) {
+                    applyDefenseOutcome(res, *defW, playerCombat_, &sk.combat);
+                }
+
+                const glm::vec3 clashPt = 0.5f * (playerEyePos() + sk.pos + glm::vec3{0.0f, 1.35f, 0.0f});
+                char fb[128]{};
+                if (res.result == DefenseResult::Parried) {
+                    cameraPunchPitch_ -= 2.2f;
+                    combatFlashes_.push_back(CombatFlashBurst{
+                        clashPt, glm::vec3{1.0f, 0.90f, 0.34f}, 0.0f, 0.32f, 1.25f});
+                    spawnFloatingDamagePopup(clashPt + glm::vec3{0.0f, 0.25f, 0.0f}, "PARRY!", glm::vec3{1.0f, 0.92f, 0.34f}, 3.2f);
+                    playerCombatFeedbackFlash_ = 1.0f;
+                    playerCombatFeedbackColor_ = glm::vec3{1.0f, 0.90f, 0.34f};
+                    std::snprintf(fb, sizeof(fb), "PARRIED! SKELETON STAGGERED - COUNTER NOW!");
+                } else if (res.result == DefenseResult::Blocked) {
+                    cameraPunchPitch_ += 1.6f;
+                    combatFlashes_.push_back(CombatFlashBurst{
+                        clashPt, glm::vec3{0.72f, 0.88f, 1.0f}, 0.0f, 0.22f, 0.80f});
+                    playerCombatFeedbackFlash_ = 0.65f;
+                    playerCombatFeedbackColor_ = glm::vec3{0.76f, 0.90f, 1.0f};
+                    std::snprintf(fb, sizeof(fb), "BLOCKED! (STAMINA %.0f%s)",
+                        playerCombat_.stamina, pShield ? " | SHIELD INTACT" : "");
+                } else if (res.result == DefenseResult::GuardBroken) {
+                    cameraPunchPitch_ += 5.0f;
+                    damageFlashAlpha_ = 0.65f;
+                    combatFlashes_.push_back(CombatFlashBurst{
+                        clashPt, glm::vec3{1.0f, 0.26f, 0.16f}, 0.0f, 0.32f, 1.15f});
+                    playerCombatFeedbackFlash_ = 0.95f;
+                    playerCombatFeedbackColor_ = glm::vec3{1.0f, 0.28f, 0.16f};
+                    if (activeGameMode_ == GameMode::Survival && res.finalHpDamage > 0.0f) {
+                        applySurvivalDamage(res.finalHpDamage, "SLAIN BY SKELETON WARRIOR");
+                    }
+                    std::snprintf(fb, sizeof(fb), "GUARD BROKEN! (-%.0f HP%s)",
+                        res.finalHpDamage, res.shieldJustBroke ? " | SHIELD SHATTERED!" : "");
+                } else if (res.result == DefenseResult::ChipHit) {
+                    cameraPunchPitch_ += 2.8f;
+                    damageFlashAlpha_ = 0.42f;
+                    combatFlashes_.push_back(CombatFlashBurst{
+                        clashPt, glm::vec3{1.0f, 0.56f, 0.20f}, 0.0f, 0.24f, 0.85f});
+                    playerCombatFeedbackFlash_ = 0.70f;
+                    playerCombatFeedbackColor_ = glm::vec3{1.0f, 0.58f, 0.22f};
+                    if (activeGameMode_ == GameMode::Survival && res.finalHpDamage > 0.0f) {
+                        applySurvivalDamage(res.finalHpDamage, "SLAIN BY SKELETON WARRIOR");
+                    }
+                    std::snprintf(fb, sizeof(fb), "CHIP HIT -%.0f HP!", res.finalHpDamage);
+                } else {
+                    cameraPunchPitch_ += 3.6f;
+                    damageFlashAlpha_ = 0.72f;
+                    if (activeGameMode_ == GameMode::Survival && res.finalHpDamage > 0.0f) {
+                        applySurvivalDamage(res.finalHpDamage, "SLAIN BY SKELETON WARRIOR");
+                    }
+                    std::snprintf(fb, sizeof(fb), "SKELETON HIT YOU -%.0f HP!", res.finalHpDamage);
+                }
+                showToast(fb, 2.4f);
+            }
+        }
+
+        ++i;
+    }
+
+    // -----------------------------------------------------------------------
+    // 3) Simulate Shattered Skeleton Bone & Sword Debris Scattering on Ground
+    // -----------------------------------------------------------------------
+    updateSkeletonDebris(stepDt);
+}
+
+void App::spawnFloatingDamagePopup(
+    const glm::vec3& worldPos,
+    std::string text,
+    const glm::vec3& rgb,
+    f32 baseScale) {
+    auto nextRand = [&]() noexcept -> f32 {
+        particleRng_ ^= (particleRng_ << 13U);
+        particleRng_ ^= (particleRng_ >> 17U);
+        particleRng_ ^= (particleRng_ << 5U);
+        return static_cast<f32>(particleRng_ & 0x00FFFFFFU) / static_cast<f32>(0x01000000U);
+    };
+    const f32 ang = nextRand() * 6.2831853f;
+    const f32 sideSpd = 0.55f + 0.65f * nextRand();
+    damagePopups_.push_back(FloatingDamagePopup{
+        worldPos + glm::vec3{(nextRand() - 0.5f) * 0.24f, 0.06f * nextRand(), (nextRand() - 0.5f) * 0.24f},
+        glm::vec3{std::cos(ang) * sideSpd, 1.75f + 0.45f * nextRand(), std::sin(ang) * sideSpd},
+        std::move(text),
+        rgb,
+        baseScale,
+        0.0f,
+        0.95f,
+    });
+    if (damagePopups_.size() > 48U) {
+        damagePopups_.erase(damagePopups_.begin());
+    }
+}
+
+std::optional<f32> App::sampleDebrisGroundY(f32 wx, f32 wy, f32 wz) const noexcept {
+    if (!world_) {
+        return std::nullopt;
+    }
+    const i32 gx = static_cast<i32>(std::floor(wx));
+    const i32 gz = static_cast<i32>(std::floor(wz));
+    const i32 startY = static_cast<i32>(std::floor(wy + 0.15f));
+    const f32 lx = std::clamp(wx - static_cast<f32>(gx), 0.0f, 1.0f);
+    const f32 lz = std::clamp(wz - static_cast<f32>(gz), 0.0f, 1.0f);
+
+    for (i32 y = startY; y >= startY - 3; --y) {
+        const BlockId b = world_->getBlock(gx, y, gz);
+        if (!isSolidBlock(b)) {
+            continue;
+        }
+        f32 topY = static_cast<f32>(y) + blockLocalBounds(b).maxY;
+        if (isRoof(b)) {
+            const CornerKind ck = resolveDirectionalCorner(
+                b,
+                world_->getBlock(gx, y, gz - 1),
+                world_->getBlock(gx, y, gz + 1),
+                world_->getBlock(gx - 1, y, gz),
+                world_->getBlock(gx + 1, y, gz));
+            topY = static_cast<f32>(y) + roofSurfaceY(blockShape(b), ck, lx, lz);
+        } else if (isStair(b)) {
+            const BlockId bN = world_->getBlock(gx, y, gz - 1);
+            const BlockId bS = world_->getBlock(gx, y, gz + 1);
+            const BlockId bW = world_->getBlock(gx - 1, y, gz);
+            const BlockId bE = world_->getBlock(gx + 1, y, gz);
+            const BlockBoxList boxes = resolveStairCollisionBoxes(b, resolveDirectionalCorner(b, bN, bS, bW, bE));
+            f32 bestH = 0.0f;
+            for (u8 bi = 0U; bi < boxes.count; ++bi) {
+                const BlockLocalBounds& bb = boxes.boxes[bi];
+                if (lx >= bb.minX - 0.02f && lx <= bb.maxX + 0.02f &&
+                    lz >= bb.minZ - 0.02f && lz <= bb.maxZ + 0.02f) {
+                    bestH = std::max(bestH, bb.maxY);
+                }
+            }
+            topY = static_cast<f32>(y) + bestH;
+        }
+        if (topY <= wy + 0.35f) {
+            return topY;
+        }
+    }
+    return std::nullopt;
+}
+
+void App::spawnSkeletonDeathDebris(const SkeletonNpc& sk) {
+    if (!renderer_) {
+        return;
+    }
+    const f32 horizSpd = std::sqrt(sk.vel.x * sk.vel.x + sk.vel.z * sk.vel.z);
+    const f32 stateProg = (sk.combat.stateDurationSec > 1e-4f)
+        ? std::clamp(sk.combat.stateTimerSec / sk.combat.stateDurationSec, 0.0f, 1.0f)
+        : 0.0f;
+    const SkeletonRenderInstance snap{
+        sk.pos,
+        -glm::radians(sk.yawDeg) - 1.5707963f,
+        0.0f,
+        sk.maxHp,
+        0.0f,
+        sk.animTimeSec,
+        std::clamp(horizSpd / 2.6f, 0.0f, 1.0f),
+        0.0f,
+        sk.combat.state,
+        sk.combat.activeAttack,
+        stateProg,
+        sk.combat.chargeRatio,
+        0.0f,
+        false,
+        sk.animPose,
+    };
+
+    const std::vector<SkeletonBoneSpawnTransform> pieces = renderer_->captureSkeletonDeathPieces(snap);
+    if (pieces.empty()) {
+        return;
+    }
+
+    auto nextRand01 = [&]() noexcept -> f32 {
+        particleRng_ ^= (particleRng_ << 13U);
+        particleRng_ ^= (particleRng_ >> 17U);
+        particleRng_ ^= (particleRng_ << 5U);
+        return static_cast<f32>(particleRng_ & 0x00FFFFFFU) / static_cast<f32>(0x01000000U);
+    };
+
+    const glm::vec3 burstCenter = sk.pos + glm::vec3{0.0f, 0.95f, 0.0f};
+    const glm::vec3 hitDir = (glm::length(sk.lastHitDir) > 1e-4f)
+        ? glm::normalize(sk.lastHitDir)
+        : glm::vec3{0.0f, 0.3f, 1.0f};
+    const f32 pwr = std::clamp(sk.lastHitPower, 0.75f, 1.85f);
+
+    // Warm ivory bone-shatter burst right at the ribcage!
+    combatFlashes_.push_back(CombatFlashBurst{
+        burstCenter, glm::vec3{0.96f, 0.91f, 0.78f}, 0.0f, 0.28f, 1.15f});
+
+    // Cap total active bone debris cleanly (FIFO eviction of oldest pieces)
+    constexpr std::size_t kMaxDebrisPieces = 280U;
+    if (skeletonDebris_.size() + pieces.size() > kMaxDebrisPieces) {
+        const std::size_t toDrop = (skeletonDebris_.size() + pieces.size()) - kMaxDebrisPieces;
+        if (toDrop >= skeletonDebris_.size()) {
+            skeletonDebris_.clear();
+        } else {
+            skeletonDebris_.erase(
+                skeletonDebris_.begin(),
+                skeletonDebris_.begin() + static_cast<std::ptrdiff_t>(toDrop));
+        }
+    }
+
+    for (const SkeletonBoneSpawnTransform& p : pieces) {
+        glm::vec3 radial = p.worldCenter - burstCenter;
+        const f32 radLen = glm::length(radial);
+        if (radLen > 1e-3f) {
+            radial /= radLen;
+        } else {
+            const f32 a = nextRand01() * 6.2831853f;
+            radial = glm::vec3{std::cos(a), 0.25f, std::sin(a)};
+        }
+
+        // Lively horizontal scatter + upward pop + killing-blow knockback!
+        const f32 randAngle = nextRand01() * 6.2831853f;
+        const glm::vec3 jitterXZ{std::cos(randAngle), 0.0f, std::sin(randAngle)};
+        const f32 radialSpeed = (1.6f + 2.6f * nextRand01()) * pwr;
+        const f32 hitCarry = (1.4f + 1.5f * nextRand01()) * pwr;
+        f32 popY = (1.8f + 2.3f * nextRand01()) * pwr;
+        if (p.isSkull) {
+            popY += 1.35f; // Classic skull pop & roll!
+        } else if (p.boneIndex < 0) {
+            popY += 0.90f; // Sword spins out of the hand and clatters onto the ground!
+        }
+
+        glm::vec3 vel =
+            sk.vel * 0.40f +
+            glm::vec3{radial.x, 0.0f, radial.z} * radialSpeed +
+            jitterXZ * (0.65f + 0.85f * nextRand01()) +
+            glm::vec3{hitDir.x, 0.0f, hitDir.z} * hitCarry;
+        vel.y = popY;
+
+        const f32 spinScale = p.isSkull ? 11.5f : ((p.boneIndex < 0) ? 10.5f : 9.0f);
+        const glm::vec3 angVel{
+            (nextRand01() * 2.0f - 1.0f) * spinScale,
+            (nextRand01() * 2.0f - 1.0f) * spinScale,
+            (nextRand01() * 2.0f - 1.0f) * spinScale,
+        };
+
+        skeletonDebris_.push_back(SkeletonBoneDebris{
+            p.boneIndex,
+            p.worldCenter,
+            vel,
+            p.worldRot,
+            angVel,
+            p.localCenter,
+            p.localHalfExtents,
+            0.0f,
+            42.0f + 8.0f * nextRand01(),
+            (p.boneIndex < 0) ? 0.28f : (p.isSkull ? 0.44f : 0.36f),
+            p.isSkull,
+            false,
+        });
+    }
+}
+
+void App::updateSkeletonDebris(f32 dt) {
+    if (skeletonDebris_.empty() || !world_) {
+        return;
+    }
+    const f32 stepDt = std::min(dt, 0.05f);
+
+    for (std::size_t i = 0U; i < skeletonDebris_.size(); ) {
+        SkeletonBoneDebris& d = skeletonDebris_[i];
+        d.ageSec += stepDt;
+        if (d.ageSec >= d.maxAgeSec || d.pos.y < -64.0f) {
+            skeletonDebris_[i] = skeletonDebris_.back();
+            skeletonDebris_.pop_back();
+            continue;
+        }
+
+        const glm::mat3 R = glm::mat3_cast(d.rot);
+        const f32 supportHalfY =
+            std::abs(R[0].y) * d.localHalfExtents.x +
+            std::abs(R[1].y) * d.localHalfExtents.y +
+            std::abs(R[2].y) * d.localHalfExtents.z;
+
+        // If resting, wake up cleanly if the player mines the block underneath the bones!
+        if (d.resting) {
+            const auto gY = sampleDebrisGroundY(d.pos.x, d.pos.y, d.pos.z);
+            if (!gY.has_value() || (d.pos.y - supportHalfY) > (*gY + 0.04f)) {
+                d.resting = false;
+            } else {
+                ++i;
+                continue;
+            }
+        }
+
+        // Gravity
+        d.vel.y = std::max(-26.0f, d.vel.y - 22.0f * stepDt);
+
+        // Horizontal movement with voxel wall ricochet so bones bounce off cliffs, stairs & walls!
+        const f32 horizRadius = std::clamp(
+            0.5f * std::max(d.localHalfExtents.x, d.localHalfExtents.z),
+            0.04f,
+            0.18f);
+        auto hitSideWall = [&](f32 x, f32 y, f32 z) noexcept -> bool {
+            const i32 bx = static_cast<i32>(std::floor(x));
+            const i32 by = static_cast<i32>(std::floor(y));
+            const i32 bz = static_cast<i32>(std::floor(z));
+            const BlockId b = world_->getBlock(bx, by, bz);
+            if (!isSolidBlock(b)) return false;
+            const f32 bMaxY = static_cast<f32>(by) + blockLocalBounds(b).maxY;
+            return y < bMaxY - 0.02f;
+        };
+
+        const f32 nextX = d.pos.x + d.vel.x * stepDt;
+        const f32 probeX = nextX + ((d.vel.x >= 0.0f) ? horizRadius : -horizRadius);
+        if (hitSideWall(probeX, d.pos.y, d.pos.z)) {
+            d.vel.x = -d.vel.x * 0.45f;
+            d.angVel.z += d.vel.x * 4.0f;
+        } else {
+            d.pos.x = nextX;
+        }
+
+        const f32 nextZ = d.pos.z + d.vel.z * stepDt;
+        const f32 probeZ = nextZ + ((d.vel.z >= 0.0f) ? horizRadius : -horizRadius);
+        if (hitSideWall(d.pos.x, d.pos.y, probeZ)) {
+            d.vel.z = -d.vel.z * 0.45f;
+            d.angVel.x -= d.vel.z * 4.0f;
+        } else {
+            d.pos.z = nextZ;
+        }
+
+        // Integrate vertical motion & orientation quaternion
+        d.pos.y += d.vel.y * stepDt;
+        const f32 angSpeed = glm::length(d.angVel);
+        if (angSpeed > 1e-4f) {
+            const glm::quat dq = glm::angleAxis(angSpeed * stepDt, d.angVel / angSpeed);
+            d.rot = glm::normalize(dq * d.rot);
+        }
+
+        // Recompute OBB bottom reach after rotation & resolve ground bounce / flat settling
+        const glm::mat3 R2 = glm::mat3_cast(d.rot);
+        const f32 bottomReach =
+            std::abs(R2[0].y) * d.localHalfExtents.x +
+            std::abs(R2[1].y) * d.localHalfExtents.y +
+            std::abs(R2[2].y) * d.localHalfExtents.z;
+
+        const auto groundOpt = sampleDebrisGroundY(d.pos.x, d.pos.y, d.pos.z);
+        if (groundOpt.has_value() && (d.pos.y - bottomReach) <= *groundOpt) {
+            d.pos.y = *groundOpt + bottomReach;
+
+            if (d.vel.y < -1.15f) {
+                // Crisp bone clatter bounce!
+                d.vel.y = -d.vel.y * d.restitution;
+                d.vel.x *= 0.72f;
+                d.vel.z *= 0.72f;
+                d.angVel *= 0.76f;
+                d.angVel.x += d.vel.z * 2.2f;
+                d.angVel.z -= d.vel.x * 2.2f;
+            } else {
+                d.vel.y = 0.0f;
+                const f32 groundFric = std::exp(-9.5f * stepDt);
+                d.vel.x *= groundFric;
+                d.vel.z *= groundFric;
+
+                // Flat-settling torque: tip elongated bones & sword onto their broadest face
+                // so they lie flat across the ground/slab instead of balancing on their tips!
+                const glm::vec3 he = d.localHalfExtents;
+                const f32 minHe = std::min({he.x, he.y, he.z});
+                const f32 maxHe = std::max({he.x, he.y, he.z});
+                glm::vec3 flatAxisWorld{0.0f, 1.0f, 0.0f};
+                if (maxHe > minHe * 1.25f) {
+                    if (he.x <= he.y && he.x <= he.z) {
+                        flatAxisWorld = R2[0];
+                    } else if (he.y <= he.x && he.y <= he.z) {
+                        flatAxisWorld = R2[1];
+                    } else {
+                        flatAxisWorld = R2[2];
+                    }
+                } else {
+                    const f32 ax = std::abs(R2[0].y);
+                    const f32 ay = std::abs(R2[1].y);
+                    const f32 az = std::abs(R2[2].y);
+                    flatAxisWorld = (ay >= ax && ay >= az) ? R2[1] : ((ax >= az) ? R2[0] : R2[2]);
+                }
+                const f32 signY = (flatAxisWorld.y >= 0.0f) ? 1.0f : -1.0f;
+                const glm::vec3 alignTorque = glm::cross(flatAxisWorld, glm::vec3{0.0f, signY, 0.0f});
+                d.angVel += alignTorque * (28.0f * stepDt);
+                d.angVel *= std::exp(-8.5f * stepDt);
+
+                const f32 linSpd = std::sqrt(d.vel.x * d.vel.x + d.vel.z * d.vel.z);
+                if (linSpd < 0.06f && glm::length(d.angVel) < 0.22f && glm::length(alignTorque) < 0.09f) {
+                    d.vel = glm::vec3{0.0f};
+                    d.angVel = glm::vec3{0.0f};
+                    d.resting = true;
+                }
+            }
+        }
+        ++i;
     }
 }
 
@@ -1400,6 +7635,14 @@ void App::syncChunkMeshes() {
             ++it;
         }
     }
+    for (auto it = columnGroundProps_.begin(); it != columnGroundProps_.end();) {
+        if (!activeCols.contains(it->first)) {
+            registry_.destroy(it->second);
+            it = columnGroundProps_.erase(it);
+        } else {
+            ++it;
+        }
+    }
 
     // Drain fast water meshes from async SurfaceColumns (high priority)
     auto completedWater = world_->drainCompletedWater(48U);
@@ -1427,9 +7670,13 @@ void App::syncChunkMeshes() {
             std::vector<entt::entity> ents;
             ents.reserve(deco.trees.size());
             for (auto& td : deco.trees) {
+                if (felledTreeKeys_.contains(td.key)) {
+                    continue;
+                }
                 const entt::entity te = registry_.create();
                 TreeEntity tree{};
                 tree.key = td.key;
+                tree.species = td.species;
                 tree.column = td.column;
                 tree.basePos = td.basePos;
                 tree.boundsMin = td.boundsMin;
@@ -1440,12 +7687,29 @@ void App::syncChunkMeshes() {
                 tree.treeHeight = td.treeHeight;
                 tree.treeRadius = td.treeRadius;
                 tree.baseTrunkRadius = td.baseTrunkRadius;
+                tree.trunkHeight = td.trunkHeight;
                 tree.yawRad = td.yawRad;
                 tree.branches = std::move(td.branches);
                 tree.shadowBranches = std::move(td.shadowBranches);
                 tree.foliage = std::move(td.foliage);
                 registry_.emplace<TreeEntity>(te, std::move(tree));
                 ents.push_back(te);
+
+                // Safety unstick: if a newly streamed tree trunk overlaps the player at spawn, nudge clear!
+                if (!playerFlyMode_) {
+                    const f32 tdx = playerPos_.x - td.basePos.x;
+                    const f32 tdz = playerPos_.z - td.basePos.z;
+                    const f32 minClear = std::max(0.20f, td.baseTrunkRadius * 0.92f) + 0.34f;
+                    const f32 dSq = tdx * tdx + tdz * tdz;
+                    if (dSq < minClear * minClear &&
+                        playerPos_.y + 1.78f > td.basePos.y - 0.1f &&
+                        playerPos_.y < td.basePos.y + td.trunkHeight + 1.0f) {
+                        const f32 dLen = std::sqrt(dSq);
+                        const glm::vec2 pushDir = (dLen > 1e-3f) ? glm::vec2{tdx / dLen, tdz / dLen} : glm::vec2{1.0f, 0.0f};
+                        playerPos_.x = td.basePos.x + pushDir.x * (minClear + 0.08f);
+                        playerPos_.z = td.basePos.z + pushDir.y * (minClear + 0.08f);
+                    }
+                }
             }
             columnTrees_.emplace(colCoord, std::move(ents));
         }
@@ -1462,7 +7726,643 @@ void App::syncChunkMeshes() {
                 });
             columnGrass_.emplace(colCoord, ge);
         }
+        if (!columnGroundProps_.contains(colCoord) && !deco.groundProps.props.empty()) {
+            std::vector<GroundPropData> filtered;
+            filtered.reserve(deco.groundProps.props.size());
+            for (const GroundPropData& p : deco.groundProps.props) {
+                if (!pickedGroundPropKeys_.contains(p.key)) {
+                    filtered.push_back(p);
+                }
+            }
+            if (!filtered.empty()) {
+                const entt::entity pe = registry_.create();
+                registry_.emplace<ColumnGroundProps>(
+                    pe,
+                    ColumnGroundProps{
+                        colCoord,
+                        deco.groundProps.boundsMin,
+                        deco.groundProps.boundsMax,
+                        std::move(filtered),
+                    });
+                columnGroundProps_.emplace(colCoord, pe);
+            }
+        }
     }
+}
+
+std::string App::handleMcpCommand(const std::string& requestJson) {
+    const auto cmdOpt = mcpjson::getString(requestJson, "cmd");
+    if (!cmdOpt.has_value()) {
+        return R"({"ok":false,"error":"Missing 'cmd' field"})";
+    }
+    const std::string& cmd = *cmdOpt;
+
+    auto errJson = [](std::string_view msg) -> std::string {
+        return std::string(R"({"ok":false,"error":)") + mcpjson::quote(msg) + "}";
+    };
+
+    auto gameStateName = [](GameState s) noexcept -> const char* {
+        switch (s) {
+            case GameState::MainMenu:           return "MainMenu";
+            case GameState::SinglePlayerWorlds: return "SinglePlayerWorlds";
+            case GameState::CreateWorld:        return "CreateWorld";
+            case GameState::MultiPlayer:        return "MultiPlayer";
+            case GameState::LoadingWorld:       return "LoadingWorld";
+            case GameState::Playing:            return "Playing";
+            case GameState::Paused:             return "Paused";
+            case GameState::DeadRespawn:        return "DeadRespawn";
+            case GameState::SurvivalInventory:  return "SurvivalInventory";
+            case GameState::CreativeInventory:  return "CreativeInventory";
+            case GameState::BuildMenu:          return "BuildMenu";
+            case GameState::SaveSchematic:      return "SaveSchematic";
+            case GameState::LoadSchematic:      return "LoadSchematic";
+        }
+        return "Unknown";
+    };
+
+    auto normalizeKey = [](std::string_view s) -> std::string {
+        std::string out;
+        out.reserve(s.size());
+        for (const char ch : s) {
+            if (std::isalnum(static_cast<unsigned char>(ch))) {
+                out.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(ch))));
+            }
+        }
+        return out;
+    };
+
+    auto parseBlockSpec = [&](std::string_view json) -> std::optional<BlockId> {
+        BlockId base = BlockId::Air;
+        bool found = false;
+        if (const auto blockStr = mcpjson::getString(json, "block"); blockStr.has_value()) {
+            const std::string want = normalizeKey(*blockStr);
+            if (want == "AIR" || want == "0") {
+                base = BlockId::Air;
+                found = true;
+            } else {
+                for (u8 id = 1U; id <= kMaxBlockId; ++id) {
+                    const BlockId b = static_cast<BlockId>(id);
+                    if (normalizeKey(blockName(b)) == want) {
+                        base = b;
+                        found = true;
+                        break;
+                    }
+                }
+            }
+        } else if (const auto blockNum = mcpjson::getInt(json, "block"); blockNum.has_value()) {
+            if (*blockNum >= 0 && *blockNum <= static_cast<i32>(kMaxBlockId)) {
+                base = static_cast<BlockId>(static_cast<u8>(*blockNum));
+                found = true;
+            }
+        }
+        if (!found) {
+            return std::nullopt;
+        }
+        if (base == BlockId::Air) {
+            return BlockId::Air;
+        }
+        if (const auto shapeStr = mcpjson::getString(json, "shape"); shapeStr.has_value()) {
+            const std::string sh = normalizeKey(*shapeStr);
+            if (sh == "BOTTOMSLAB" || sh == "SLAB" || sh == "BOTTOM") {
+                return makeSlab(base);
+            }
+            if (sh == "TOPSLAB" || sh == "TOP") {
+                return makeTopSlab(base);
+            }
+            if (sh == "WALL" || sh == "WALLX") {
+                return makeWall(base, false);
+            }
+            if (sh == "WALLZ") {
+                return makeWall(base, true);
+            }
+            if (sh == "VERTSLAB" || sh == "VERTSLABNORTH" || sh == "VERTSLABN") {
+                return makeVertSlab(base, BlockShape::VertSlabNorth);
+            }
+            if (sh == "VERTSLABSOUTH" || sh == "VERTSLABS") {
+                return makeVertSlab(base, BlockShape::VertSlabSouth);
+            }
+            if (sh == "VERTSLABWEST" || sh == "VERTSLABW") {
+                return makeVertSlab(base, BlockShape::VertSlabWest);
+            }
+            if (sh == "VERTSLABEAST" || sh == "VERTSLABE") {
+                return makeVertSlab(base, BlockShape::VertSlabEast);
+            }
+            if (sh == "STAIR" || sh == "STAIRNORTH" || sh == "STAIRN") {
+                return makeStair(base, BlockShape::StairNorth);
+            }
+            if (sh == "STAIRSOUTH" || sh == "STAIRS") {
+                return makeStair(base, BlockShape::StairSouth);
+            }
+            if (sh == "STAIRWEST" || sh == "STAIRW") {
+                return makeStair(base, BlockShape::StairWest);
+            }
+            if (sh == "STAIREAST" || sh == "STAIRE") {
+                return makeStair(base, BlockShape::StairEast);
+            }
+            if (sh == "STAIRTOPNORTH" || sh == "STAIRTOPN") {
+                return makeStair(base, BlockShape::StairTopNorth);
+            }
+            if (sh == "STAIRTOPSOUTH" || sh == "STAIRTOPS") {
+                return makeStair(base, BlockShape::StairTopSouth);
+            }
+            if (sh == "STAIRTOPWEST" || sh == "STAIRTOPW") {
+                return makeStair(base, BlockShape::StairTopWest);
+            }
+            if (sh == "STAIRTOPEAST" || sh == "STAIRTOPE") {
+                return makeStair(base, BlockShape::StairTopEast);
+            }
+            if (sh == "ROOF" || sh == "ROOFNORTH" || sh == "ROOFN") {
+                return makeRoof(base, BlockShape::RoofNorth);
+            }
+            if (sh == "ROOFSOUTH" || sh == "ROOFS") {
+                return makeRoof(base, BlockShape::RoofSouth);
+            }
+            if (sh == "ROOFWEST" || sh == "ROOFW") {
+                return makeRoof(base, BlockShape::RoofWest);
+            }
+            if (sh == "ROOFEAST" || sh == "ROOFE") {
+                return makeRoof(base, BlockShape::RoofEast);
+            }
+            if (sh == "PILLAR" || sh == "COLUMN") {
+                return makePillar(base);
+            }
+        }
+        return base;
+    };
+
+    if (cmd == "ping") {
+        return R"({"ok":true,"result":{"pong":true,"engine":"voxel"}})";
+    }
+
+    if (cmd == "get_game_state") {
+        const PerfStats& ps = perfMonitor_.stats();
+        const SkyFrameState sky = skyCycle_.evaluate();
+        std::ostringstream oss;
+        oss << R"({"ok":true,"result":{)"
+            << R"("state":)" << mcpjson::quote(gameStateName(gameState_))
+            << R"(,"worldLoaded":)" << (world_ ? "true" : "false")
+            << R"(,"schematicMode":)" << (schematicMode_ ? "true" : "false")
+            << R"(,"loadedChunks":)" << chunkEntities_.size()
+            << R"(,"timeOfDay01":)" << sky.timeOfDay01
+            << R"(,"skyPaused":)" << (skyCycle_.isPaused() ? "true" : "false")
+            << R"(,"perf":{"fps":)" << ps.fps
+            << R"(,"frameMs":)" << ps.frameMs
+            << R"(,"cpuPercent":)" << ps.cpuUsagePercent
+            << R"(,"gpuPercent":)" << ps.gpuUsagePercent
+            << R"(,"memoryMb":)" << ps.memoryMb
+            << R"(,"vramUsedMb":)" << ps.vramUsedMb
+            << R"(,"vramBudgetMb":)" << ps.vramBudgetMb << "}";
+        if (world_) {
+            const BiomeId b = world_->sampleBiomeAt(playerPos_.x, playerPos_.z);
+            const WaterForceSample w = world_->sampleWaterForce(playerPos_.x, playerPos_.z);
+            oss << R"(,"player":{"x":)" << playerPos_.x
+                << R"(,"y":)" << playerPos_.y
+                << R"(,"z":)" << playerPos_.z
+                << R"(,"yawDeg":)" << playerLookYawDeg_
+                << R"(,"pitchDeg":)" << playerLookPitchDeg_
+                << R"(,"flyMode":)" << (playerFlyMode_ ? "true" : "false")
+                << R"(,"onGround":)" << (playerOnGround_ ? "true" : "false")
+                << R"(,"biome":)" << mcpjson::quote(biomeName(b))
+                << R"(,"airTempC":)" << smoothedAirTempC_
+                << R"(,"feelsLikeC":)" << smoothedFeelsLikeC_
+                << R"(,"windSpeedMs":)" << smoothedWindSpeedMs_
+                << R"(,"windShelter":)" << smoothedWindShelter_
+                << R"(,"waterDepth":)" << (w.hasWater ? w.depth : 0.0f) << "}";
+        }
+        oss << "}}";
+        return oss.str();
+    }
+
+    if (cmd == "start_world") {
+        const std::string mode = normalizeKey(mcpjson::getString(requestJson, "mode").value_or("play"));
+        if (mode == "FLATLAND" || mode == "FLAT") {
+            beginWorldLoad(true, false);
+        } else if (mode == "SCHEMATIC" || mode == "SCHEM") {
+            beginWorldLoad(true, true);
+        } else {
+            beginWorldLoad(false, false);
+        }
+        return std::string(R"({"ok":true,"result":{"loading":true,"mode":)") + mcpjson::quote(mode) + "}}";
+    }
+
+    if (cmd == "show_toast") {
+        const auto msg = mcpjson::getString(requestJson, "message");
+        if (!msg.has_value() || msg->empty()) {
+            return errJson("Missing 'message'");
+        }
+        const f32 dur = static_cast<f32>(mcpjson::getDouble(requestJson, "duration").value_or(3.2));
+        showToast(*msg, std::clamp(dur, 0.5f, 15.0f));
+        return R"({"ok":true,"result":{"shown":true}})";
+    }
+
+    if (cmd == "set_time") {
+        if (const auto t01 = mcpjson::getDouble(requestJson, "time_of_day"); t01.has_value()) {
+            skyCycle_.setTimeOfDay01(static_cast<f32>(*t01));
+        }
+        if (mcpjson::getBool(requestJson, "toggle_day_night").value_or(false)) {
+            skyCycle_.toggleDayNight();
+        }
+        if (const auto paused = mcpjson::getBool(requestJson, "paused"); paused.has_value()) {
+            skyCycle_.setPaused(*paused);
+        }
+        const SkyFrameState sky = skyCycle_.evaluate();
+        std::ostringstream oss;
+        oss << R"({"ok":true,"result":{"timeOfDay01":)" << sky.timeOfDay01
+            << R"(,"paused":)" << (skyCycle_.isPaused() ? "true" : "false") << "}}";
+        return oss.str();
+    }
+
+    if (!world_) {
+        return errJson("No world is loaded yet. Start a world first (or call start_world).");
+    }
+
+    if (cmd == "teleport_player") {
+        const auto x = mcpjson::getDouble(requestJson, "x");
+        const auto y = mcpjson::getDouble(requestJson, "y");
+        const auto z = mcpjson::getDouble(requestJson, "z");
+        if (!x.has_value() || !y.has_value() || !z.has_value()) {
+            return errJson("teleport_player requires x, y, z");
+        }
+        playerPos_ = glm::vec3{static_cast<f32>(*x), static_cast<f32>(*y), static_cast<f32>(*z)};
+        playerVel_ = glm::vec3{0.0f};
+        if (const auto yaw = mcpjson::getDouble(requestJson, "yaw"); yaw.has_value()) {
+            playerLookYawDeg_ = static_cast<f32>(*yaw);
+            playerBodyYawDeg_ = playerLookYawDeg_;
+        }
+        if (const auto pitch = mcpjson::getDouble(requestJson, "pitch"); pitch.has_value()) {
+            playerLookPitchDeg_ = std::clamp(static_cast<f32>(*pitch), -89.0f, 89.0f);
+        }
+        if (const auto fly = mcpjson::getBool(requestJson, "fly_mode"); fly.has_value()) {
+            playerFlyMode_ = *fly;
+        }
+        syncCameraToPlayer();
+        std::ostringstream oss;
+        oss << R"({"ok":true,"result":{"x":)" << playerPos_.x
+            << R"(,"y":)" << playerPos_.y
+            << R"(,"z":)" << playerPos_.z
+            << R"(,"flyMode":)" << (playerFlyMode_ ? "true" : "false") << "}}";
+        return oss.str();
+    }
+
+    if (cmd == "get_block") {
+        const auto x = mcpjson::getInt(requestJson, "x");
+        const auto y = mcpjson::getInt(requestJson, "y");
+        const auto z = mcpjson::getInt(requestJson, "z");
+        if (!x.has_value() || !y.has_value() || !z.has_value()) {
+            return errJson("get_block requires integer x, y, z");
+        }
+        const BlockId raw = world_->getBlock(*x, *y, *z);
+        const char* shape = "full";
+        switch (blockShape(raw)) {
+            case BlockShape::Full:          shape = "full"; break;
+            case BlockShape::SlabBottom:    shape = "bottom_slab"; break;
+            case BlockShape::SlabTop:       shape = "top_slab"; break;
+            case BlockShape::WallX:         shape = "wall_x"; break;
+            case BlockShape::WallZ:         shape = "wall_z"; break;
+            case BlockShape::VertSlabNorth: shape = "vert_slab_north"; break;
+            case BlockShape::VertSlabSouth: shape = "vert_slab_south"; break;
+            case BlockShape::VertSlabWest:  shape = "vert_slab_west"; break;
+            case BlockShape::VertSlabEast:  shape = "vert_slab_east"; break;
+            case BlockShape::StairNorth:    shape = "stair_north"; break;
+            case BlockShape::StairSouth:    shape = "stair_south"; break;
+            case BlockShape::StairWest:     shape = "stair_west"; break;
+            case BlockShape::StairEast:     shape = "stair_east"; break;
+            case BlockShape::StairTopNorth: shape = "stair_top_north"; break;
+            case BlockShape::StairTopSouth: shape = "stair_top_south"; break;
+            case BlockShape::StairTopWest:  shape = "stair_top_west"; break;
+            case BlockShape::StairTopEast:  shape = "stair_top_east"; break;
+            case BlockShape::RoofNorth:     shape = "roof_north"; break;
+            case BlockShape::RoofSouth:     shape = "roof_south"; break;
+            case BlockShape::RoofWest:      shape = "roof_west"; break;
+            case BlockShape::RoofEast:      shape = "roof_east"; break;
+            case BlockShape::Pillar:        shape = "pillar"; break;
+        }
+        std::ostringstream oss;
+        oss << R"({"ok":true,"result":{"x":)" << *x << R"(,"y":)" << *y << R"(,"z":)" << *z
+            << R"(,"id":)" << static_cast<unsigned>(static_cast<u16>(baseBlock(raw)))
+            << R"(,"name":)" << mcpjson::quote(blockName(raw))
+            << R"(,"shape":)" << mcpjson::quote(shape) << "}}";
+        return oss.str();
+    }
+
+    if (cmd == "set_block") {
+        const auto x = mcpjson::getInt(requestJson, "x");
+        const auto y = mcpjson::getInt(requestJson, "y");
+        const auto z = mcpjson::getInt(requestJson, "z");
+        const auto blk = parseBlockSpec(requestJson);
+        if (!x.has_value() || !y.has_value() || !z.has_value() || !blk.has_value()) {
+            return errJson("set_block requires x, y, z and valid block name or id");
+        }
+        std::vector<CompletedChunkMesh> immediate;
+        const bool ok = world_->setBlock(*x, *y, *z, *blk, immediate);
+        if (!ok) {
+            return errJson("Target chunk is not loaded at that coordinate");
+        }
+        const glm::ivec3 wp{*x, *y, *z};
+        soilSystem_.clearSoilAt(wp);
+        if (isSolidBlock(*blk)) {
+            clearPlantsInCell(wp, static_cast<f32>(*y) - 0.1f, static_cast<f32>(*y) + 1.1f);
+        }
+        if (isSolidBlock(*blk)) {
+            dynamicWater_.onBlockPlaced(wp);
+        } else {
+            auto blockFn = [this](i32 bx, i32 by, i32 bz) noexcept { return world_->getBlock(bx, by, bz); };
+            dynamicWater_.onBlockBroken(
+                wp,
+                blockFn,
+                [this](f32 wx, f32 wz) { return world_->sampleWaterForce(wx, wz); });
+        }
+        applyImmediateChunkMeshes(immediate);
+        std::ostringstream oss;
+        oss << R"({"ok":true,"result":{"x":)" << *x << R"(,"y":)" << *y << R"(,"z":)" << *z
+            << R"(,"block":)" << mcpjson::quote(blockName(*blk)) << "}}";
+        return oss.str();
+    }
+
+    if (cmd == "fill_blocks") {
+        const auto x1 = mcpjson::getInt(requestJson, "x1");
+        const auto y1 = mcpjson::getInt(requestJson, "y1");
+        const auto z1 = mcpjson::getInt(requestJson, "z1");
+        const auto x2 = mcpjson::getInt(requestJson, "x2");
+        const auto y2 = mcpjson::getInt(requestJson, "y2");
+        const auto z2 = mcpjson::getInt(requestJson, "z2");
+        const auto blk = parseBlockSpec(requestJson);
+        if (!x1 || !y1 || !z1 || !x2 || !y2 || !z2 || !blk) {
+            return errJson("fill_blocks requires x1,y1,z1,x2,y2,z2 and valid block");
+        }
+        const i32 minX = std::min(*x1, *x2);
+        const i32 maxX = std::max(*x1, *x2);
+        const i32 minY = std::min(*y1, *y2);
+        const i32 maxY = std::max(*y1, *y2);
+        const i32 minZ = std::min(*z1, *z2);
+        const i32 maxZ = std::max(*z1, *z2);
+        const i64 volume = static_cast<i64>(maxX - minX + 1) *
+                           static_cast<i64>(maxY - minY + 1) *
+                           static_cast<i64>(maxZ - minZ + 1);
+        if (volume <= 0 || volume > 32768) {
+            return errJson("fill_blocks volume must be between 1 and 32768 blocks");
+        }
+        const bool hollow = mcpjson::getBool(requestJson, "hollow").value_or(false);
+
+        std::unordered_map<ChunkCoord, CompletedChunkMesh, ChunkCoordHash> latestMeshes;
+        std::size_t modified = 0U;
+        for (i32 y = minY; y <= maxY; ++y) {
+            for (i32 z = minZ; z <= maxZ; ++z) {
+                for (i32 x = minX; x <= maxX; ++x) {
+                    if (hollow && x > minX && x < maxX && y > minY && y < maxY && z > minZ && z < maxZ) {
+                        continue;
+                    }
+                    std::vector<CompletedChunkMesh> stepMeshes;
+                    if (world_->setBlock(x, y, z, *blk, stepMeshes)) {
+                        ++modified;
+                        const glm::ivec3 wp{x, y, z};
+                        soilSystem_.clearSoilAt(wp);
+                        if (isSolidBlock(*blk)) {
+                            clearPlantsInCell(wp, static_cast<f32>(y) - 0.1f, static_cast<f32>(y) + 1.1f);
+                        }
+                        for (auto& m : stepMeshes) {
+                            latestMeshes[m.coord] = std::move(m);
+                        }
+                    }
+                }
+            }
+        }
+        std::vector<CompletedChunkMesh> batch;
+        batch.reserve(latestMeshes.size());
+        for (auto& [coord, mesh] : latestMeshes) {
+            batch.push_back(std::move(mesh));
+        }
+        applyImmediateChunkMeshes(batch);
+
+        std::ostringstream oss;
+        oss << R"({"ok":true,"result":{"modified":)" << modified
+            << R"(,"chunksRemeshed":)" << batch.size() << "}}";
+        return oss.str();
+    }
+
+    if (cmd == "get_environment_at") {
+        const auto x = mcpjson::getInt(requestJson, "x");
+        const auto y = mcpjson::getInt(requestJson, "y");
+        const auto z = mcpjson::getInt(requestJson, "z");
+        if (!x || !y || !z) {
+            return errJson("get_environment_at requires integer x, y, z");
+        }
+        const f32 fx = static_cast<f32>(*x) + 0.5f;
+        const f32 fy = static_cast<f32>(*y) + 0.5f;
+        const f32 fz = static_cast<f32>(*z) + 0.5f;
+        const BiomeId biome = world_->sampleBiomeAt(fx, fz);
+        const i32 surfY = world_->sampleSurfaceHeight(*x, *z);
+        const WaterForceSample water = world_->sampleWaterForce(fx, fz);
+        const BlockId blk = world_->getBlock(*x, *y, *z);
+        auto heightFn = [this](f32 wx, f32 wz) noexcept -> f32 {
+            return static_cast<f32>(world_->sampleSurfaceHeight(
+                static_cast<i32>(std::floor(wx)), static_cast<i32>(std::floor(wz))));
+        };
+        auto solidFn = [this](i32 bx, i32 by, i32 bz) noexcept -> bool {
+            return isSolidBlock(world_->getBlock(bx, by, bz));
+        };
+        const WindSample wind = windSystem_.sampleAt(glm::vec3{fx, fy, fz}, elapsedSec_, heightFn, solidFn);
+        const SkyFrameState sky = skyCycle_.evaluate();
+        const ThermoSample thermo = thermoSystem_.sampleAt(
+            glm::vec3{fx, fy, fz}, biome, sky.timeOfDay01, sky.sunDir.y, static_cast<f32>(surfY), water.hasWater, wind.localSpeedMs);
+
+        std::ostringstream oss;
+        oss << R"({"ok":true,"result":{"x":)" << *x << R"(,"y":)" << *y << R"(,"z":)" << *z
+            << R"(,"biome":)" << mcpjson::quote(biomeName(biome))
+            << R"(,"surfaceY":)" << surfY
+            << R"(,"block":)" << mcpjson::quote(blockName(blk))
+            << R"(,"hasWater":)" << (water.hasWater ? "true" : "false")
+            << R"(,"waterDepth":)" << water.depth
+            << R"(,"waterSurfaceY":)" << water.waterSurfaceY
+            << R"(,"airTempC":)" << thermo.airTempC
+            << R"(,"feelsLikeC":)" << thermo.feelsLikeC
+            << R"(,"windSpeedMs":)" << wind.localSpeedMs
+            << R"(,"windShelter":)" << wind.shelterFactor;
+        if (isSoilBlock(blk)) {
+            const bool nearWater = water.hasWater || (*y <= config_.world.terrain.seaLevelY + 2);
+            const SoilData soil = soilSystem_.getSoil(*x, *y, *z, blk, biome, nearWater);
+            oss << R"(,"soil":{"nitrogen":)" << soil.nitrogen
+                << R"(,"phosphorus":)" << soil.phosphorus
+                << R"(,"potassium":)" << soil.potassium
+                << R"(,"ph":)" << soil.ph
+                << R"(,"fertility":)" << mcpjson::quote(soil.fertilityLabel)
+                << R"(,"phLabel":)" << mcpjson::quote(soil.phLabel) << "}";
+        }
+        oss << "}}";
+        return oss.str();
+    }
+
+    if (cmd == "spawn_campfire") {
+        const auto x = mcpjson::getInt(requestJson, "x");
+        const auto y = mcpjson::getInt(requestJson, "y");
+        const auto z = mcpjson::getInt(requestJson, "z");
+        if (!x || !y || !z) {
+            return errJson("spawn_campfire requires integer x, y, z");
+        }
+        const bool lit = mcpjson::getBool(requestJson, "lit").value_or(true);
+        const glm::ivec3 bp{*x, *y, *z};
+        const glm::vec3 wp{static_cast<f32>(*x) + 0.5f, static_cast<f32>(*y), static_cast<f32>(*z) + 0.5f};
+        campfires_.push_back(CampfireEntity{bp, wp, 0.0f, lit, 1.0f, 0.0f, 0.0f, 0.0f});
+        if (lit) {
+            thermoSystem_.addEmitter(HeatEmitter{bp, 185.0f, 3.0f});
+        }
+        clearPlantsInCell(bp, static_cast<f32>(*y) - 0.15f, static_cast<f32>(*y) + 1.0f);
+        std::ostringstream oss;
+        oss << R"({"ok":true,"result":{"x":)" << *x << R"(,"y":)" << *y << R"(,"z":)" << *z
+            << R"(,"lit":)" << (lit ? "true" : "false") << "}}";
+        return oss.str();
+    }
+
+    if (cmd == "save_schematic") {
+        std::string safeName = mcpjson::getString(requestJson, "name").value_or("ai_build");
+        for (char& c : safeName) {
+            if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-') {
+                c = '_';
+            }
+        }
+        if (safeName.empty()) {
+            safeName = "ai_build";
+        }
+        const i32 x1 = mcpjson::getInt(requestJson, "x1").value_or(0);
+        const i32 y1 = mcpjson::getInt(requestJson, "y1").value_or(1);
+        const i32 z1 = mcpjson::getInt(requestJson, "z1").value_or(0);
+        const i32 x2 = mcpjson::getInt(requestJson, "x2").value_or(23);
+        const i32 y2 = mcpjson::getInt(requestJson, "y2").value_or(24);
+        const i32 z2 = mcpjson::getInt(requestJson, "z2").value_or(23);
+        const glm::ivec3 minP{std::min(x1, x2), std::min(y1, y2), std::min(z1, z2)};
+        const glm::ivec3 maxP{std::max(x1, x2), std::max(y1, y2), std::max(z1, z2)};
+        const SchematicData data = captureSchematicRegion(
+            minP,
+            maxP,
+            [this](i32 bx, i32 by, i32 bz) noexcept { return world_->getBlock(bx, by, bz); },
+            safeName);
+        if (data.empty()) {
+            return errJson("Selected region contains no solid blocks");
+        }
+        const std::filesystem::path dstPath = std::filesystem::path("schematics") / (safeName + ".vschem");
+        if (!saveSchematicFile(dstPath, data)) {
+            return errJson("Failed to write .vschem file");
+        }
+        showToast("MCP SAVED SCHEMATIC: " + safeName);
+        std::ostringstream oss;
+        oss << R"({"ok":true,"result":{"name":)" << mcpjson::quote(safeName)
+            << R"(,"path":)" << mcpjson::quote(dstPath.generic_string())
+            << R"(,"sizeX":)" << data.sizeX << R"(,"sizeY":)" << data.sizeY << R"(,"sizeZ":)" << data.sizeZ
+            << R"(,"voxels":)" << data.voxels.size() << "}}";
+        return oss.str();
+    }
+
+    if (cmd == "paste_schematic") {
+        auto nameOpt = mcpjson::getString(requestJson, "name");
+        const auto ox = mcpjson::getInt(requestJson, "x");
+        const auto oy = mcpjson::getInt(requestJson, "y");
+        const auto oz = mcpjson::getInt(requestJson, "z");
+        if (!nameOpt.has_value() || !ox || !oy || !oz) {
+            return errJson("paste_schematic requires name, x, y, z");
+        }
+        std::string fname = *nameOpt;
+        if (fname.size() < 7U || fname.substr(fname.size() - 7U) != ".vschem") {
+            fname += ".vschem";
+        }
+        const std::filesystem::path srcPath = std::filesystem::path("schematics") / fname;
+        const auto loaded = loadSchematicFile(srcPath);
+        if (!loaded.has_value() || loaded->empty()) {
+            return errJson("Schematic file not found or invalid");
+        }
+        std::unordered_map<ChunkCoord, CompletedChunkMesh, ChunkCoordHash> latestMeshes;
+        std::size_t placed = 0U;
+        for (const SchematicVoxel& v : loaded->voxels) {
+            std::vector<CompletedChunkMesh> stepMeshes;
+            const glm::ivec3 wp{*ox + v.x, *oy + v.y, *oz + v.z};
+            if (world_->setBlock(wp.x, wp.y, wp.z, v.block, stepMeshes)) {
+                ++placed;
+                soilSystem_.clearSoilAt(wp);
+                clearPlantsInCell(wp, static_cast<f32>(wp.y) - 0.1f, static_cast<f32>(wp.y) + 1.1f);
+                for (auto& m : stepMeshes) {
+                    latestMeshes[m.coord] = std::move(m);
+                }
+            }
+        }
+        std::vector<CompletedChunkMesh> batch;
+        batch.reserve(latestMeshes.size());
+        for (auto& [coord, mesh] : latestMeshes) {
+            batch.push_back(std::move(mesh));
+        }
+        applyImmediateChunkMeshes(batch);
+        showToast("MCP PASTED: " + loaded->name);
+        std::ostringstream oss;
+        oss << R"({"ok":true,"result":{"name":)" << mcpjson::quote(loaded->name)
+            << R"(,"placed":)" << placed
+            << R"(,"chunksRemeshed":)" << batch.size() << "}}";
+        return oss.str();
+    }
+
+    if (cmd == "generate_structure") {
+        const auto x1 = mcpjson::getInt(requestJson, "x1");
+        const auto y1 = mcpjson::getInt(requestJson, "y1");
+        const auto z1 = mcpjson::getInt(requestJson, "z1");
+        const auto x2 = mcpjson::getInt(requestJson, "x2");
+        const auto z2 = mcpjson::getInt(requestJson, "z2");
+        if (!x1 || !y1 || !z1 || !x2 || !z2) {
+            return errJson("generate_structure requires x1, y1, z1, x2, z2");
+        }
+        const std::string kindStr = normalizeKey(mcpjson::getString(requestJson, "kind").value_or("castle"));
+        ZoneStroke st{};
+        st.strokeId = nextStrokeId_++;
+        st.seedOffset = static_cast<u64>(std::max(0, mcpjson::getInt(requestJson, "seed_offset").value_or(0)));
+        if (kindStr == "FARMLAND" || kindStr == "FARM") {
+            st.kind = StructureKind::Farmland;
+        } else if (kindStr == "VILLAGE" || kindStr == "MEDIEVALVILLAGE") {
+            st.kind = StructureKind::MedievalVillage;
+        } else {
+            st.kind = StructureKind::MedievalCastle;
+        }
+        st.startCorner = glm::ivec3{*x1, *y1, *z1};
+        st.endCorner = glm::ivec3{*x2, *y1, *z2};
+        const std::size_t changed = bakeStructureStroke(std::move(st));
+        std::ostringstream oss;
+        oss << R"({"ok":true,"result":{"kind":)" << mcpjson::quote(structureKindName(st.kind))
+            << R"(,"modified":)" << changed
+            << R"(,"undoStack":)" << structureHistory_.undoCount() << "}}";
+        return oss.str();
+    }
+
+    if (cmd == "generate_castle_zone") {
+        const auto x1 = mcpjson::getInt(requestJson, "x1");
+        const auto y1 = mcpjson::getInt(requestJson, "y1");
+        const auto z1 = mcpjson::getInt(requestJson, "z1");
+        const auto x2 = mcpjson::getInt(requestJson, "x2");
+        const auto z2 = mcpjson::getInt(requestJson, "z2");
+        if (!x1 || !y1 || !z1 || !x2 || !z2) {
+            return errJson("generate_castle_zone requires x1, y1, z1, x2, z2");
+        }
+        const bool roofs = mcpjson::getBool(requestJson, "add_roofs").value_or(false);
+        const std::size_t changed = bakeCastleZone(glm::ivec3{*x1, *y1, *z1}, glm::ivec3{*x2, *y1, *z2}, roofs);
+        std::ostringstream oss;
+        oss << R"({"ok":true,"result":{"modified":)" << changed
+            << R"(,"undoStack":)" << structureHistory_.undoCount() << "}}";
+        return oss.str();
+    }
+
+    if (cmd == "undo_structure") {
+        const std::size_t reverted = undoLastStructure();
+        std::ostringstream oss;
+        oss << R"({"ok":true,"result":{"reverted":)" << reverted
+            << R"(,"undoStack":)" << structureHistory_.undoCount()
+            << R"(,"redoStack":)" << structureHistory_.redoCount() << "}}";
+        return oss.str();
+    }
+
+    if (cmd == "redo_structure") {
+        const std::size_t applied = redoLastStructure();
+        std::ostringstream oss;
+        oss << R"({"ok":true,"result":{"applied":)" << applied
+            << R"(,"undoStack":)" << structureHistory_.undoCount()
+            << R"(,"redoStack":)" << structureHistory_.redoCount() << "}}";
+        return oss.str();
+    }
+
+    return errJson("Unknown MCP command");
 }
 
 int App::run() {
@@ -1481,15 +8381,50 @@ int App::run() {
 
         handleEvents();
 
+        if (mcpBridge_) {
+            mcpBridge_->drainPending([this](const std::string& req) { return handleMcpCommand(req); });
+        }
+
         int fbW = 0;
         int fbH = 0;
         SDL_GetWindowSizeInPixels(window_.get(), &fbW, &fbH);
 
-        if (gameState_ == GameState::MainMenu) {
+        if (gameState_ == GameState::MainMenu ||
+            gameState_ == GameState::SinglePlayerWorlds ||
+            gameState_ == GameState::CreateWorld ||
+            gameState_ == GameState::MultiPlayer) {
             MenuUiState menu{};
-            menu.mode = MenuScreenMode::MainMenu;
             menu.mouseX = mouseFbX_;
             menu.mouseY = mouseFbY_;
+            menu.timeSec = elapsedSec_;
+            if (gameState_ == GameState::MainMenu) {
+                menu.mode = MenuScreenMode::MainMenu;
+            } else if (gameState_ == GameState::SinglePlayerWorlds) {
+                menu.mode = MenuScreenMode::SinglePlayerWorlds;
+                menu.selectedWorldIndex = selectedWorldIndex_;
+                menu.worldListScroll = worldListScroll_;
+                menu.confirmDeleteWorld = confirmDeleteWorld_;
+                menu.worldList.reserve(savedWorlds_.size());
+                for (const WorldMetadata& wm : savedWorlds_) {
+                    WorldListItemUi item{};
+                    item.name = wm.name;
+                    item.mode = wm.mode;
+                    item.subtitle = std::string(gameModeName(wm.mode)) +
+                        "  |  " + (wm.flatLand ? "FLATLAND" : "NORMAL") +
+                        "  |  SEED " + std::to_string(wm.seed) +
+                        "  |  " + formatWorldTimestamp(wm.lastPlayedEpochSec);
+                    menu.worldList.push_back(std::move(item));
+                }
+            } else if (gameState_ == GameState::CreateWorld) {
+                menu.mode = MenuScreenMode::CreateWorld;
+                menu.createWorldName = createWorldName_;
+                menu.createWorldSeed = createWorldSeed_;
+                menu.createWorldMode = createWorldMode_;
+                menu.createWorldFlat = createWorldFlat_;
+                menu.createWorldFocusedField = createWorldFocusedField_;
+            } else {
+                menu.mode = MenuScreenMode::MultiPlayer;
+            }
             renderer_->renderMenuScreen(fbW, fbH, menu);
             SDL_GL_SwapWindow(window_.get());
             continue;
@@ -1499,11 +8434,25 @@ int App::run() {
             constexpr u32 kTargetInitialChunks = 64U;
             loadingElapsedSec_ += dt;
 
+            u32 loadedCols = 0U;
+            u32 loadedWater = 0U;
+            u32 loadedTrees = 0U;
+            u32 loadedProps = 0U;
+
             if (!world_) {
                 PendingWorldInit readyInit{};
                 bool isReady = false;
+                f32 asyncMinProg = 0.0f;
                 {
                     std::scoped_lock lock(worldInitMutex_);
+                    if (!asyncLoadingStage_.empty()) {
+                        loadingStage_ = asyncLoadingStage_;
+                    }
+                    if (!asyncLoadingDetail_.empty()) {
+                        loadingDetail_ = asyncLoadingDetail_;
+                    }
+                    loadingStepIndex_ = asyncLoadingStepIndex_;
+                    asyncMinProg = asyncLoadingMinProgress_;
                     if (pendingWorld_.ready) {
                         readyInit = std::move(pendingWorld_);
                         pendingWorld_ = PendingWorldInit{};
@@ -1515,22 +8464,61 @@ int App::run() {
                         worldInitThread_.join();
                     }
                     finalizeLoadedWorld(std::move(readyInit));
-                    loadingProgress_ = std::max(loadingProgress_, 0.25f);
-                    loadingStage_ = "GENERATING TERRAIN AND CHUNKS...";
+                    loadingProgress_ = std::max(loadingProgress_, 0.38f);
+                    loadingStepIndex_ = 2;
+                    loadingStage_ = "GENERATING SURFACE COLUMNS & WATER...";
+                    const BiomeId spawnBiome = world_->sampleBiomeAt(playerPos_.x, playerPos_.z);
+                    char spawnBuf[128]{};
+                    std::snprintf(
+                        spawnBuf,
+                        sizeof(spawnBuf),
+                        "STREAMING AROUND %s (X %.0f, Y %.0f, Z %.0f)",
+                        biomeName(spawnBiome),
+                        playerPos_.x,
+                        playerPos_.y,
+                        playerPos_.z);
+                    loadingDetail_ = spawnBuf;
                 } else {
-                    loadingProgress_ = std::min(0.24f, loadingProgress_ + dt * 0.18f);
+                    const f32 targetCeiling = std::min(0.36f, asyncMinProg + 0.09f);
+                    loadingProgress_ = std::max(loadingProgress_, asyncMinProg);
+                    loadingProgress_ = std::min(targetCeiling, loadingProgress_ + dt * 0.08f);
                 }
             } else {
                 syncChunkMeshes();
                 const u32 loaded = static_cast<u32>(chunkEntities_.size());
+                loadedCols = static_cast<u32>(world_->cachedColumns().size());
+                loadedWater = static_cast<u32>(columnWater_.size());
+                for (const auto& [col, ents] : columnTrees_) {
+                    (void)col;
+                    loadedTrees += static_cast<u32>(ents.size());
+                }
+                for (const auto& [col, ge] : columnGroundProps_) {
+                    (void)col;
+                    if (registry_.valid(ge) && registry_.all_of<ColumnGroundProps>(ge)) {
+                        loadedProps += static_cast<u32>(registry_.get<const ColumnGroundProps>(ge).props.size());
+                    }
+                }
+
                 const f32 chunkFrac = std::clamp(
                     static_cast<f32>(loaded) / static_cast<f32>(kTargetInitialChunks),
                     0.0f,
                     1.0f);
-                loadingProgress_ = std::max(loadingProgress_, 0.25f + chunkFrac * 0.72f);
+                loadingProgress_ = std::max(loadingProgress_, 0.38f + chunkFrac * 0.59f);
+
+                if (loaded < 12U) {
+                    loadingStepIndex_ = 2;
+                    loadingStage_ = "GENERATING SURFACE COLUMNS & WATER...";
+                } else if (loaded < (kTargetInitialChunks * 3U) / 4U) {
+                    loadingStepIndex_ = 2;
+                    loadingStage_ = "MESHING 3D TERRAIN CHUNKS...";
+                } else {
+                    loadingStepIndex_ = 3;
+                    loadingStage_ = "POPULATING TREES, GRASS & GROUND PROPS...";
+                }
 
                 if (loaded >= kTargetInitialChunks || (loaded >= 16U && loadingElapsedSec_ >= 4.5f) || loadingElapsedSec_ >= 7.0f) {
                     loadingProgress_ = 1.0f;
+                    loadingStepIndex_ = 4;
                     loadingStage_ = "ENTERING WORLD...";
                     gameState_ = GameState::Playing;
                     mouseCaptured_ = true;
@@ -1541,19 +8529,102 @@ int App::run() {
             MenuUiState menu{};
             menu.mode = MenuScreenMode::LoadingWorld;
             menu.loadingProgress = loadingProgress_;
+            menu.loadingTitle = loadingTitle_;
+            menu.loadingSubtitle = loadingSubtitle_;
             menu.loadingStage = loadingStage_;
+            menu.loadingDetail = loadingDetail_;
+            menu.loadingStepIndex = loadingStepIndex_;
             menu.loadedChunks = static_cast<u32>(chunkEntities_.size());
             menu.targetChunks = kTargetInitialChunks;
+            menu.loadedColumns = loadedCols;
+            menu.loadedWaterColumns = loadedWater;
+            menu.loadedTrees = loadedTrees;
+            menu.loadedGroundProps = loadedProps;
+            menu.loadingElapsedSec = loadingElapsedSec_;
             renderer_->renderMenuScreen(fbW, fbH, menu);
             SDL_GL_SwapWindow(window_.get());
             continue;
         }
 
-        const bool isPaused = (gameState_ == GameState::Paused || gameState_ == GameState::CreativeInventory);
+        const bool isPaused = (gameState_ == GameState::Paused ||
+                               gameState_ == GameState::DeadRespawn ||
+                               gameState_ == GameState::SurvivalInventory ||
+                               gameState_ == GameState::CreativeInventory ||
+                               gameState_ == GameState::BuildMenu ||
+                               gameState_ == GameState::SaveSchematic ||
+                               gameState_ == GameState::LoadSchematic);
+        if (toastTimerSec_ > 0.0f) {
+            toastTimerSec_ = std::max(0.0f, toastTimerSec_ - dt);
+            if (toastTimerSec_ <= 0.0f) {
+                toastMessage_.clear();
+            }
+        }
+        // Advance Hold-to-Craft loading bar (2.0s for tools!) while Survival Inventory is open
+        if (gameState_ == GameState::SurvivalInventory &&
+            craftLmbHeld_ && !craftDoneWaitRelease_ &&
+            craftingRecipeIndex_ >= 0 &&
+            static_cast<std::size_t>(craftingRecipeIndex_) < kSurvivalRecipes.size()) {
+            const CraftRecipe& rec = kSurvivalRecipes[static_cast<std::size_t>(craftingRecipeIndex_)];
+            if (!canCraftRecipe(hotbar_.slots, survivalBackpack_, rec)) {
+                craftLmbHeld_ = false;
+                craftingRecipeIndex_ = -1;
+                craftingHeldSec_ = 0.0f;
+            } else {
+                craftingHeldSec_ += dt;
+                if (craftingHeldSec_ >= rec.craftDurationSec) {
+                    if (executeCraftRecipe(hotbar_.slots, survivalBackpack_, rec, hotbar_.selectedSlot)) {
+                        showToast(std::string("CRAFTED ") + rec.name + "!", 2.2f);
+                    } else {
+                        showToast("INVENTORY FULL", 1.6f);
+                    }
+                    craftingHeldSec_ = 0.0f;
+                    craftingRecipeIndex_ = -1;
+                    craftDoneWaitRelease_ = true;
+                }
+            }
+        }
         if (!isPaused) {
+            // Advance Hold-[R] Radial Wheel timer (opens after 0.14s hold while holding a block)
+            if (rKeyHeld_) {
+                const HotbarItem& activeSlot = hotbar_.slots[hotbar_.selectedSlot];
+                if (topDownMode_ || !activeSlot.isBlock()) {
+                    rKeyHeld_ = false;
+                    rHoldSec_ = 0.0f;
+                    radialWheelOpen_ = false;
+                    radialCursorOffset_ = {0.0f, 0.0f};
+                } else {
+                    rHoldSec_ += dt;
+                    if (rHoldSec_ >= 0.14f && !radialWheelOpen_) {
+                        radialWheelOpen_ = true;
+                        radialCursorOffset_ = {0.0f, 0.0f};
+                    }
+                }
+            }
             skyCycle_.advance(dt);
-            updateCamera(dt);
+            if (consoleLogTimerSec_ > 0.0f) {
+                consoleLogTimerSec_ = std::max(0.0f, consoleLogTimerSec_ - dt);
+            }
+            if (!consoleOpen_) {
+                updateCamera(dt);
+            }
             updateFloatingBodies(dt);
+            updateWeaponEquipAnim(dt);
+            updateMeleeCombatAndSkeletons(dt);
+            updateFallingTrees(dt);
+        } else {
+            lmbHeld_ = false;
+            rmbHeld_ = false;
+            combatLmbPressed_ = false;
+            combatLmbReleased_ = false;
+            combatStabPulse_ = false;
+            lmbHoldSec_ = 0.0f;
+            axePendingImpact_ = false;
+            if (rKeyHeld_ || radialWheelOpen_) {
+                rKeyHeld_ = false;
+                rHoldSec_ = 0.0f;
+                radialWheelOpen_ = false;
+                radialCursorOffset_ = {0.0f, 0.0f};
+            }
         }
         syncChunkMeshes();
 
@@ -1586,11 +8657,46 @@ int App::run() {
         }
 
         // Sample live water force, biome, terrain-sheltered wind & targeted block or plant (grass/cattail/reed/lily)
-        const WaterForceSample hudWater = world_->sampleWaterForce(cam.position.x, cam.position.z);
-        const BiomeId hudBiome = world_->sampleBiomeAt(cam.position.x, cam.position.z);
-        std::optional<BlockHit> targetedBlock = world_->raycastBlock(cam.position, cam.forward(), 16.0f);
+        const glm::vec3 aimOrigin = playerEyePos();
+        const glm::vec3 aimDir = playerLookDir();
+        const WaterForceSample hudWater = world_->sampleWaterForce(playerPos_.x, playerPos_.z);
+        const BiomeId hudBiome = world_->sampleBiomeAt(playerPos_.x, playerPos_.z);
+        std::optional<BlockHit> targetedBlock = world_->raycastBlock(aimOrigin, aimDir, 16.0f);
+        const f32 gbMaxDist = targetedBlock.has_value() ? targetedBlock->distance : 16.0f;
+        if (const auto gbHit = raycastGhostBlueprint(aimOrigin, aimDir, gbMaxDist); gbHit.has_value()) {
+            const GhostBlueprintEntity& gb = ghostBlueprints_[gbHit->index];
+            const BlueprintDef& def = blueprintDef(gb.kind);
+            if (gb.stonesRequired > 0U && gb.logsRequired > 0U) {
+                std::snprintf(
+                    campfireHudLabel_,
+                    sizeof(campfireHudLabel_),
+                    "%s  STONE %u/%u  LOG %u/%u - RMB ADD / LMB CANCEL",
+                    def.name,
+                    static_cast<unsigned>(gb.stonesAdded),
+                    static_cast<unsigned>(gb.stonesRequired),
+                    static_cast<unsigned>(gb.logsAdded),
+                    static_cast<unsigned>(gb.logsRequired));
+            } else {
+                std::snprintf(
+                    campfireHudLabel_,
+                    sizeof(campfireHudLabel_),
+                    "%s  LOG %u/%u - RMB ADD / LMB CANCEL",
+                    def.name,
+                    static_cast<unsigned>(gb.logsAdded),
+                    static_cast<unsigned>(gb.logsRequired));
+            }
+            targetedBlock = BlockHit{
+                gbHit->blockPos,
+                glm::ivec3{0, 1, 0},
+                BlockId::Air,
+                gbHit->boxMin,
+                gbHit->boxMax,
+                gbHit->distance,
+                campfireHudLabel_,
+            };
+        }
         const f32 cfMaxDist = targetedBlock.has_value() ? targetedBlock->distance : 16.0f;
-        if (const auto cfHit = raycastCampfire(cam.position, cam.forward(), cfMaxDist); cfHit.has_value()) {
+        if (const auto cfHit = raycastCampfire(aimOrigin, aimDir, cfMaxDist); cfHit.has_value()) {
             const int fuelPct = static_cast<int>(std::lround(cfHit->fuel * 100.0f));
             if (fuelPct <= 4) {
                 std::snprintf(campfireHudLabel_, sizeof(campfireHudLabel_), "CAMPFIRE (NO FUEL) - HOLD LOG + RMB REFUEL");
@@ -1610,8 +8716,8 @@ int App::run() {
             };
         }
         const f32 lpMaxDist = targetedBlock.has_value() ? targetedBlock->distance : 16.0f;
-        if (const auto lpHit = raycastLogPile(cam.position, cam.forward(), lpMaxDist); lpHit.has_value()) {
-            const char* spName = (lpHit->species == 1U) ? "PINE" : ((lpHit->species == 2U) ? "BIRCH" : "OAK");
+        if (const auto lpHit = raycastLogPile(aimOrigin, aimDir, lpMaxDist); lpHit.has_value()) {
+            const char* spName = logSpeciesUpperName(lpHit->species);
             std::snprintf(
                 campfireHudLabel_,
                 sizeof(campfireHudLabel_),
@@ -1628,8 +8734,42 @@ int App::run() {
                 campfireHudLabel_,
             };
         }
+        const f32 dlAimMaxDist = targetedBlock.has_value() ? targetedBlock->distance : 16.0f;
+        if (const auto dlHit = raycastDroppedLog(aimOrigin, aimDir, dlAimMaxDist); dlHit.has_value()) {
+            const char* spName = logSpeciesUpperName(dlHit->species);
+            std::snprintf(campfireHudLabel_, sizeof(campfireHudLabel_), "%s LOG  ([F] PICK UP)", spName);
+            targetedBlock = BlockHit{
+                dlHit->blockPos,
+                glm::ivec3{0, 1, 0},
+                BlockId::Air,
+                dlHit->boxMin,
+                dlHit->boxMax,
+                dlHit->distance,
+                campfireHudLabel_,
+            };
+        }
+        const f32 gpAimMaxDist = targetedBlock.has_value() ? targetedBlock->distance : 16.0f;
+        if (const auto gpHit = raycastGroundProp(aimOrigin, aimDir, gpAimMaxDist); gpHit.has_value()) {
+            const char* gpLabel = (gpHit->kind == GroundPropKind::Cobblestone)
+                ? "COBBLESTONE"
+                : ((gpHit->kind == GroundPropKind::Flint) ? "FLINT" : "STICK");
+            std::snprintf(
+                campfireHudLabel_,
+                sizeof(campfireHudLabel_),
+                "%s  ([F] PICK UP)",
+                gpLabel);
+            targetedBlock = BlockHit{
+                gpHit->blockPos,
+                glm::ivec3{0, 1, 0},
+                BlockId::Air,
+                gpHit->boxMin,
+                gpHit->boxMax,
+                gpHit->distance,
+                campfireHudLabel_,
+            };
+        }
         const f32 plantMaxDist = targetedBlock.has_value() ? targetedBlock->distance : 16.0f;
-        if (const auto plantHit = raycastPlant(cam.position, cam.forward(), plantMaxDist); plantHit.has_value()) {
+        if (const auto plantHit = raycastPlant(aimOrigin, aimDir, plantMaxDist); plantHit.has_value()) {
             targetedBlock = BlockHit{
                 plantHit->blockPos,
                 glm::ivec3{0, 1, 0},
@@ -1641,16 +8781,120 @@ int App::run() {
             };
         }
 
-        std::optional<SoilData> targetedSoil;
+        const f32 cropMaxDist = targetedBlock.has_value() ? targetedBlock->distance : 16.0f;
+        std::optional<glm::ivec3> cropSoilForHud;
+        if (const auto cropHit = cropSystem_.raycast(aimOrigin, aimDir, cropMaxDist); cropHit.has_value()) {
+            const int pct = static_cast<int>(std::lround(cropHit->stageProgress * 100.0f));
+            if (cropHit->stage >= kRiceStageCount - 1U) {
+                std::snprintf(cropHudLabel_, sizeof(cropHudLabel_), "RICE [10/10 MATURE - READY TO HARVEST]");
+            } else {
+                std::snprintf(
+                    cropHudLabel_,
+                    sizeof(cropHudLabel_),
+                    "RICE [%u/10 %s %d%%]",
+                    static_cast<unsigned>(cropHit->stage + 1U),
+                    riceStageName(cropHit->stage),
+                    pct);
+            }
+            targetedBlock = BlockHit{
+                cropHit->cropPos,
+                glm::ivec3{0, 1, 0},
+                BlockId::Air,
+                cropHit->boxMin,
+                cropHit->boxMax,
+                cropHit->distance,
+                cropHudLabel_,
+            };
+            cropSoilForHud = cropHit->soilPos;
+        }
+
+        // Real 3D Tree Trunk target highlight box & HUD chop progress readout!
+        const f32 treeAimMaxDist = std::min(7.5f, targetedBlock.has_value() ? targetedBlock->distance : 7.5f);
+        if (const auto treeHit = raycastTree(aimOrigin, aimDir, treeAimMaxDist); treeHit.has_value()) {
+            const char* spLabel = treeSpeciesName(treeHit->species);
+            const HotbarItem& heldSlotItem = hotbar_.slots[hotbar_.selectedSlot];
+            const bool holdingAxe = heldSlotItem.isTool() && isAxeTool(heldSlotItem.tool);
+            if (treeHit->stumpOnly) {
+                std::snprintf(treeHudLabel_, sizeof(treeHudLabel_), "%s STUMP", spLabel);
+            } else if (holdingAxe) {
+                const MetalType m = isFlintOnlyTool(heldSlotItem.tool) ? MetalType::Flint : heldSlotItem.metal;
+                const u8 req = axeChopsToFell(m);
+                const u8 done = static_cast<u8>(std::min<i32>(
+                    static_cast<i32>(req),
+                    static_cast<i32>(std::floor(treeHit->chopProgress * static_cast<f32>(req) + 0.05f))));
+                std::snprintf(
+                    treeHudLabel_,
+                    sizeof(treeHudLabel_),
+                    "%s TREE  (%u/%u CHOPS)",
+                    spLabel,
+                    static_cast<unsigned>(done),
+                    static_cast<unsigned>(req));
+            } else if (treeHit->chopCount > 0U) {
+                const int pct = static_cast<int>(std::lround(treeHit->chopProgress * 100.0f));
+                std::snprintf(treeHudLabel_, sizeof(treeHudLabel_), "%s TREE  (%d%% CHOPPED - EQUIP AXE)", spLabel, pct);
+            } else {
+                std::snprintf(treeHudLabel_, sizeof(treeHudLabel_), "%s TREE  (EQUIP AXE TO CHOP)", spLabel);
+            }
+            for (char* c = treeHudLabel_; *c != '\0'; ++c) {
+                *c = static_cast<char>(std::toupper(static_cast<unsigned char>(*c)));
+            }
+            const glm::ivec3 treeCell{
+                static_cast<i32>(std::floor(treeHit->hitPoint.x)),
+                static_cast<i32>(std::floor(treeHit->hitPoint.y)),
+                static_cast<i32>(std::floor(treeHit->hitPoint.z)),
+            };
+            targetedBlock = BlockHit{
+                treeCell,
+                glm::ivec3{0, 1, 0},
+                BlockId::Air,
+                treeHit->boxMin,
+                treeHit->boxMax,
+                treeHit->distance,
+                treeHudLabel_,
+            };
+            cropSoilForHud.reset();
+        }
+
+        // Progressive Pickaxe / Shovel hit readout on HUD when aiming at a cracked block!
         if (targetedBlock.has_value() &&
             targetedBlock->customName == nullptr &&
-            isSoilBlock(targetedBlock->block)) {
+            activeBlockDamage_.has_value() &&
+            activeBlockDamage_->blockPos == targetedBlock->blockPos &&
+            activeBlockDamage_->hits > 0U) {
+            const HotbarItem& activeSlot = hotbar_.slots[hotbar_.selectedSlot];
+            u8 dispReq = activeBlockDamage_->requiredHits;
+            if (activeSlot.isTool() && isPickaxeTool(activeSlot.tool)) {
+                dispReq = pickaxeRequiredHitsForBlock(targetedBlock->block, activeSlot.metal);
+            } else if (activeSlot.isTool() && isShovelTool(activeSlot.tool)) {
+                dispReq = shovelRequiredHitsForBlock(targetedBlock->block, activeSlot.metal);
+            }
+            const std::string blkLabel = HotbarItem::fromBlock(targetedBlock->block).displayName();
+            std::snprintf(
+                mineHudLabel_,
+                sizeof(mineHudLabel_),
+                "%s  (%u/%u HITS)",
+                blkLabel.c_str(),
+                static_cast<unsigned>(std::min<u8>(activeBlockDamage_->hits, dispReq)),
+                static_cast<unsigned>(dispReq));
+            targetedBlock->customName = mineHudLabel_;
+        }
+
+        std::optional<SoilData> targetedSoil;
+        if (cropSoilForHud.has_value()) {
+            const glm::ivec3 bp = *cropSoilForHud;
+            const f32 bx = static_cast<f32>(bp.x) + 0.5f;
+            const f32 bz = static_cast<f32>(bp.z) + 0.5f;
+            const BiomeId tBiome = world_->sampleBiomeAt(bx, bz);
+            const bool nearWater = isSoilNearWater(bp.x, bp.y, bp.z);
+            targetedSoil = soilSystem_.getSoil(bp.x, bp.y, bp.z, BlockId::Farmland, tBiome, nearWater);
+        } else if (targetedBlock.has_value() &&
+                   targetedBlock->customName == nullptr &&
+                   isSoilBlock(targetedBlock->block)) {
             const glm::ivec3 bp = targetedBlock->blockPos;
             const f32 bx = static_cast<f32>(bp.x) + 0.5f;
             const f32 bz = static_cast<f32>(bp.z) + 0.5f;
             const BiomeId tBiome = world_->sampleBiomeAt(bx, bz);
-            const WaterForceSample tWater = world_->sampleWaterForce(bx, bz);
-            const bool nearWater = tWater.hasWater || tWater.bankBlend > 0.05f;
+            const bool nearWater = isSoilNearWater(bp.x, bp.y, bp.z);
             targetedSoil = soilSystem_.getSoil(bp.x, bp.y, bp.z, targetedBlock->block, tBiome, nearWater);
         }
 
@@ -1682,6 +8926,11 @@ int App::run() {
             0.0f,
             hudWind.globalFlowDirXZ.y * smoothedWindSpeedMs_,
         };
+        if (!isPaused) {
+            const f32 cloudSpeed = 4.5f + std::clamp(hudWind.globalSpeedMs, 1.0f, 30.0f) * 0.72f;
+            cloudDriftXZ_ += hudWind.globalFlowDirXZ * (cloudSpeed * dt);
+        }
+        skyState.cloudDriftXZ = cloudDriftXZ_;
 
         // Step 3D Cellular Air-Block Thermodynamics (10 Hz fixed timestep) & sample at camera
         thermoSystem_.step(
@@ -1716,8 +8965,281 @@ int App::run() {
         hudThermo.feelsLikeC = smoothedFeelsLikeC_;
         hudThermo.comfortLabel = ThermoSystem::comfortLabelForTemp(hudThermo.feelsLikeC);
 
-        // Optional 3D Debug Overlays: [V] Wind Vector Field & [K] Air-Block Thermal Heatmap
+        // Optional 3D Debug Overlays: [V] Wind Vector Field, [K] Thermal Heatmap, Schematic Pad & Top-Down Architect
         debugLines_.clear();
+        auto pushEdge = [&](const glm::vec3& a, const glm::vec3& b, const glm::vec4& col) {
+            debugLines_.push_back(DebugLineVertex{a, col});
+            debugLines_.push_back(DebugLineVertex{b, col});
+        };
+
+        // Subtle 3D wireframe placement preview when holding Slab, Wall, VertSlab, Stair, or Roof!
+        if (!isPaused && !topDownMode_ && !hideHud_ && !radialWheelOpen_ &&
+            targetedBlock.has_value() && targetedBlock->customName == nullptr) {
+            const HotbarItem& activeItem = hotbar_.slots[hotbar_.selectedSlot];
+            if (activeItem.isBlock() && !isFullBlock(activeItem.block)) {
+                const ResolvedBlockPlacement prev = resolveBlockPlacement(*targetedBlock, aimOrigin, aimDir, activeItem.block);
+                const glm::ivec3 tp = prev.targetPos;
+                const glm::vec3 baseP{static_cast<f32>(tp.x), static_cast<f32>(tp.y), static_cast<f32>(tp.z)};
+                const glm::vec4 pCol{1.0f, 1.0f, 1.0f, 0.48f};
+
+                auto pushWireBox = [&](const BlockLocalBounds& pb) {
+                    const f32 x0 = baseP.x + pb.minX - 0.002f;
+                    const f32 y0 = baseP.y + pb.minY - 0.002f;
+                    const f32 z0 = baseP.z + pb.minZ - 0.002f;
+                    const f32 x1 = baseP.x + pb.maxX + 0.002f;
+                    const f32 y1 = baseP.y + pb.maxY + 0.002f;
+                    const f32 z1 = baseP.z + pb.maxZ + 0.002f;
+                    pushEdge({x0, y0, z0}, {x1, y0, z0}, pCol);
+                    pushEdge({x1, y0, z0}, {x1, y0, z1}, pCol);
+                    pushEdge({x1, y0, z1}, {x0, y0, z1}, pCol);
+                    pushEdge({x0, y0, z1}, {x0, y0, z0}, pCol);
+                    pushEdge({x0, y1, z0}, {x1, y1, z0}, pCol);
+                    pushEdge({x1, y1, z0}, {x1, y1, z1}, pCol);
+                    pushEdge({x1, y1, z1}, {x0, y1, z1}, pCol);
+                    pushEdge({x0, y1, z1}, {x0, y1, z0}, pCol);
+                    pushEdge({x0, y0, z0}, {x0, y1, z0}, pCol);
+                    pushEdge({x1, y0, z0}, {x1, y1, z0}, pCol);
+                    pushEdge({x1, y0, z1}, {x1, y1, z1}, pCol);
+                    pushEdge({x0, y0, z1}, {x0, y1, z1}, pCol);
+                };
+
+                if (isRoof(prev.block)) {
+                    // Draw actual 45-degree pitched triangular prism wireframe!
+                    const BlockShape rSh = blockShape(prev.block);
+                    auto rp = [&](f32 u, f32 py, f32 v) noexcept -> glm::vec3 {
+                        f32 tx = 0.0f, tz = 0.0f;
+                        directionalUvToLocalXZ(rSh, u, v, tx, tz);
+                        return baseP + glm::vec3{tx, py, tz};
+                    };
+                    const glm::vec3 b00 = rp(0, 0, 0), b10 = rp(1, 0, 0), b11 = rp(1, 0, 1), b01 = rp(0, 0, 1);
+                    const glm::vec3 t00 = rp(0, 1, 0), t10 = rp(1, 1, 0);
+                    pushEdge(b00, b10, pCol); pushEdge(b10, b11, pCol); pushEdge(b11, b01, pCol); pushEdge(b01, b00, pCol);
+                    pushEdge(b00, t00, pCol); pushEdge(b10, t10, pCol); pushEdge(t00, t10, pCol);
+                    pushEdge(t00, b01, pCol); pushEdge(t10, b11, pCol);
+                } else if (isWall(prev.block) || isPillar(prev.block) || isStair(prev.block)) {
+                    const BlockId bN = world_->getBlock(tp.x, tp.y, tp.z - 1);
+                    const BlockId bS = world_->getBlock(tp.x, tp.y, tp.z + 1);
+                    const BlockId bW = world_->getBlock(tp.x - 1, tp.y, tp.z);
+                    const BlockId bE = world_->getBlock(tp.x + 1, tp.y, tp.z);
+                    const BlockBoxList boxes = isWall(prev.block)
+                        ? resolveWallBoxes(prev.block, bN, bS, bW, bE)
+                        : (isPillar(prev.block)
+                            ? resolvePillarBoxes(bN, bS, bW, bE)
+                            : resolveStairCollisionBoxes(prev.block, resolveDirectionalCorner(prev.block, bN, bS, bW, bE)));
+                    for (u8 bi = 0U; bi < boxes.count; ++bi) {
+                        pushWireBox(boxes.boxes[bi]);
+                    }
+                } else {
+                    pushWireBox(blockLocalBounds(prev.block));
+                }
+            }
+        }
+        if (schematicMode_) {
+            const glm::vec3 bMin{0.0f, 1.0f, 0.0f};
+            const glm::vec3 bMax{24.0f, 25.0f, 24.0f};
+            const glm::vec4 padCol{1.0f, 1.0f, 1.0f, 0.72f};
+            const glm::vec4 topCol{1.0f, 1.0f, 1.0f, 0.28f};
+            pushEdge({bMin.x, bMin.y, bMin.z}, {bMax.x, bMin.y, bMin.z}, padCol);
+            pushEdge({bMax.x, bMin.y, bMin.z}, {bMax.x, bMin.y, bMax.z}, padCol);
+            pushEdge({bMax.x, bMin.y, bMax.z}, {bMin.x, bMin.y, bMax.z}, padCol);
+            pushEdge({bMin.x, bMin.y, bMax.z}, {bMin.x, bMin.y, bMin.z}, padCol);
+            pushEdge({bMin.x, bMax.y, bMin.z}, {bMax.x, bMax.y, bMin.z}, topCol);
+            pushEdge({bMax.x, bMax.y, bMin.z}, {bMax.x, bMax.y, bMax.z}, topCol);
+            pushEdge({bMax.x, bMax.y, bMax.z}, {bMin.x, bMax.y, bMax.z}, topCol);
+            pushEdge({bMin.x, bMax.y, bMax.z}, {bMin.x, bMax.y, bMin.z}, topCol);
+            pushEdge({bMin.x, bMin.y, bMin.z}, {bMin.x, bMax.y, bMin.z}, topCol);
+            pushEdge({bMax.x, bMin.y, bMin.z}, {bMax.x, bMax.y, bMin.z}, topCol);
+            pushEdge({bMax.x, bMin.y, bMax.z}, {bMax.x, bMax.y, bMax.z}, topCol);
+            pushEdge({bMin.x, bMin.y, bMax.z}, {bMin.x, bMax.y, bMax.z}, topCol);
+        }
+
+        // Live 3D wireframe preview for Top-Down Architect Mode ([M]: SCHEMATIC & FLATLAND only)
+        if (topDownMode_) {
+                auto pushFlatBox = [&](f32 x0, f32 z0, f32 x1, f32 z1, f32 y0, f32 y1, const glm::vec4& col) {
+                    pushEdge({x0, y0, z0}, {x1, y0, z0}, col);
+                    pushEdge({x1, y0, z0}, {x1, y0, z1}, col);
+                    pushEdge({x1, y0, z1}, {x0, y0, z1}, col);
+                    pushEdge({x0, y0, z1}, {x0, y0, z0}, col);
+                    if (y1 > y0 + 0.05f) {
+                        pushEdge({x0, y1, z0}, {x1, y1, z0}, col);
+                        pushEdge({x1, y1, z0}, {x1, y1, z1}, col);
+                        pushEdge({x1, y1, z1}, {x0, y1, z1}, col);
+                        pushEdge({x0, y1, z1}, {x0, y1, z0}, col);
+                        pushEdge({x0, y0, z0}, {x0, y1, z0}, col);
+                        pushEdge({x1, y0, z0}, {x1, y1, z0}, col);
+                        pushEdge({x1, y0, z1}, {x1, y1, z1}, col);
+                        pushEdge({x0, y0, z1}, {x0, y1, z1}, col);
+                    }
+                };
+                auto pushWallRibbon = [&](const glm::ivec3& a, const glm::ivec3& b, const glm::vec4& col, StructureKind kind) {
+                    const glm::vec2 pa{static_cast<f32>(a.x) + 0.5f, static_cast<f32>(a.z) + 0.5f};
+                    const glm::vec2 pb{static_cast<f32>(b.x) + 0.5f, static_cast<f32>(b.z) + 0.5f};
+                    const glm::vec2 d = pb - pa;
+                    const f32 len = std::sqrt(d.x * d.x + d.y * d.y);
+                    const f32 yLine = static_cast<f32>(a.y) + 0.15f;
+                    const f32 yTop = static_cast<f32>(a.y) + ((kind == StructureKind::MedievalCastle) ? 6.0f : 2.2f);
+                    if (len < 1e-3f) return;
+                    if (kind == StructureKind::MedievalCastle) {
+                        const glm::vec2 perp{-d.y / len * 1.65f, d.x / len * 1.65f};
+                        pushEdge({pa.x + perp.x, yLine, pa.y + perp.y}, {pb.x + perp.x, yLine, pb.y + perp.y}, col);
+                        pushEdge({pa.x - perp.x, yLine, pa.y - perp.y}, {pb.x - perp.x, yLine, pb.y - perp.y}, col);
+                        pushEdge({pa.x + perp.x, yTop, pa.y + perp.y}, {pb.x + perp.x, yTop, pb.y + perp.y}, glm::vec4{col.r, col.g, col.b, col.a * 0.45f});
+                        pushEdge({pa.x - perp.x, yTop, pa.y - perp.y}, {pb.x - perp.x, yTop, pb.y - perp.y}, glm::vec4{col.r, col.g, col.b, col.a * 0.45f});
+                    } else {
+                        pushEdge({pa.x, yLine, pa.y}, {pb.x, yLine, pb.y}, col);
+                        pushEdge({pa.x, yTop, pa.y}, {pb.x, yTop, pb.y}, glm::vec4{col.r, col.g, col.b, col.a * 0.45f});
+                    }
+                };
+                auto colorForKind = [](StructureKind k, f32 alpha) noexcept -> glm::vec4 {
+                    switch (k) {
+                        case StructureKind::Farmland:        return glm::vec4{0.48f, 0.94f, 0.36f, alpha};
+                        case StructureKind::MedievalVillage: return glm::vec4{1.00f, 0.72f, 0.28f, alpha};
+                        case StructureKind::MedievalCastle:  return glm::vec4{0.35f, 0.92f, 1.00f, alpha};
+                    }
+                    return glm::vec4{0.35f, 0.92f, 1.00f, alpha};
+                };
+
+                const glm::vec4 nodeCol = colorForKind(architectTool_, 0.95f);
+                const glm::vec4 wallCol = colorForKind(architectTool_, 0.88f);
+                const glm::vec4 snapCol{0.25f, 1.0f, 0.45f, 0.98f};
+                const glm::vec4 dragCol{1.0f, 0.86f, 0.22f, 0.98f};
+                const f32 y0 = static_cast<f32>(topDownBaseY_) + 0.08f;
+                const f32 yTower = static_cast<f32>(topDownBaseY_) + ((architectTool_ == StructureKind::MedievalCastle) ? 9.0f : 3.2f);
+                const f32 nodeHalf = (architectTool_ == StructureKind::MedievalCastle) ? 2.0f : 0.8f;
+
+                const auto hov = pickTopDownGridCell();
+
+                // 1) Persistent editable wireframe + draggable node handles for EVERY placed stroke!
+                const auto& committed = structureHistory_.activeStrokes();
+                for (std::size_t si = 0; si < committed.size(); ++si) {
+                    const ZoneStroke& st = committed[si].stroke;
+                    const bool isDraggingThis = activeNodeDrag_.has_value() && activeNodeDrag_->strokeIndex == si;
+                    const bool isSelected = selectedStrokeIndex_.has_value() && *selectedStrokeIndex_ == si;
+                    const glm::vec4 segCol = isDraggingThis ? dragCol : colorForKind(st.kind, isSelected ? 0.85f : 0.52f);
+                    const glm::vec4 baseHCol = colorForKind(st.kind, isSelected ? 0.95f : 0.72f);
+                    const f32 stH = (st.kind == StructureKind::MedievalCastle) ? 9.0f : 3.0f;
+                    const f32 stHalf = (st.kind == StructureKind::MedievalCastle) ? 2.0f : 1.0f;
+
+                    if (st.waypoints.size() >= 2U) {
+                        auto nodePos = [&](std::size_t ni) noexcept -> glm::ivec3 {
+                            if (isDraggingThis && !activeNodeDrag_->isRectStroke && activeNodeDrag_->nodeIndex == ni) {
+                                return activeNodeDrag_->currentPos;
+                            }
+                            return st.waypoints[ni];
+                        };
+                        for (std::size_t ni = 0; ni < st.waypoints.size(); ++ni) {
+                            const glm::ivec3 np = nodePos(ni);
+                            bool isHovered = false;
+                            if (hov.has_value() && architectWaypoints_.empty() && !activeNodeDrag_.has_value()) {
+                                const i32 dx = hov->x - np.x;
+                                const i32 dz = hov->z - np.z;
+                                isHovered = (dx * dx + dz * dz <= 9);
+                            }
+                            const bool isDraggedNode = isDraggingThis && !activeNodeDrag_->isRectStroke && activeNodeDrag_->nodeIndex == ni;
+                            const glm::vec4 hCol = (isDraggedNode || isHovered) ? dragCol : baseHCol;
+                            const f32 ny0 = static_cast<f32>(np.y) + 0.08f;
+                            pushFlatBox(
+                                static_cast<f32>(np.x) - stHalf, static_cast<f32>(np.z) - stHalf,
+                                static_cast<f32>(np.x) + stHalf + 1.0f, static_cast<f32>(np.z) + stHalf + 1.0f,
+                                ny0, ny0 + stH, hCol);
+                            if (ni + 1 < st.waypoints.size()) {
+                                pushWallRibbon(np, nodePos(ni + 1), segCol, st.kind);
+                            } else if ((st.closedLoop || st.kind != StructureKind::MedievalCastle) && st.waypoints.size() >= 3U) {
+                                pushWallRibbon(np, nodePos(0U), segCol, st.kind);
+                            }
+                        }
+                    } else {
+                        glm::ivec3 c0 = st.startCorner;
+                        glm::ivec3 c1 = st.endCorner;
+                        if (isDraggingThis && activeNodeDrag_->isRectStroke) {
+                            if (activeNodeDrag_->nodeIndex == 0U) c0 = activeNodeDrag_->currentPos;
+                            else c1 = activeNodeDrag_->currentPos;
+                        }
+                        const i32 rx0 = std::min(c0.x, c1.x);
+                        const i32 rx1 = std::max(c0.x, c1.x);
+                        const i32 rz0 = std::min(c0.z, c1.z);
+                        const i32 rz1 = std::max(c0.z, c1.z);
+                        const f32 ry0 = static_cast<f32>(std::min(c0.y, c1.y)) + 0.08f;
+                        pushFlatBox(
+                            static_cast<f32>(rx0), static_cast<f32>(rz0),
+                            static_cast<f32>(rx1 + 1), static_cast<f32>(rz1 + 1),
+                            ry0, ry0 + stH, segCol);
+                        pushFlatBox(
+                            static_cast<f32>(c0.x - 1), static_cast<f32>(c0.z - 1),
+                            static_cast<f32>(c0.x + 2), static_cast<f32>(c0.z + 2),
+                            ry0, ry0 + stH + 0.4f, isSelected ? dragCol : baseHCol);
+                        pushFlatBox(
+                            static_cast<f32>(c1.x - 1), static_cast<f32>(c1.z - 1),
+                            static_cast<f32>(c1.x + 2), static_cast<f32>(c1.z + 2),
+                            ry0, ry0 + stH + 0.4f, isSelected ? dragCol : baseHCol);
+                    }
+                }
+
+                // 2) Active new polyline stroke being drawn
+                for (std::size_t i = 0; i < architectWaypoints_.size(); ++i) {
+                    const glm::ivec3& n = architectWaypoints_[i];
+                    pushFlatBox(
+                        static_cast<f32>(n.x) - nodeHalf, static_cast<f32>(n.z) - nodeHalf,
+                        static_cast<f32>(n.x) + nodeHalf + 1.0f, static_cast<f32>(n.z) + nodeHalf + 1.0f,
+                        y0, yTower, (i == 0U && architectWaypoints_.size() >= 3U) ? snapCol : nodeCol);
+                    if (i + 1 < architectWaypoints_.size()) {
+                        pushWallRibbon(architectWaypoints_[i], architectWaypoints_[i + 1], wallCol, architectTool_);
+                    }
+                }
+
+                if (hov.has_value() && !activeNodeDrag_.has_value()) {
+                    bool snappingFirst = false;
+                    if (architectWaypoints_.size() >= 3U) {
+                        const glm::ivec3 f0 = architectWaypoints_.front();
+                        const i32 dx = hov->x - f0.x;
+                        const i32 dz = hov->z - f0.z;
+                        snappingFirst = (dx * dx + dz * dz <= 4);
+                    }
+                    const glm::ivec3 target = snappingFirst ? architectWaypoints_.front() : *hov;
+                    const glm::vec4 curCol = snappingFirst ? snapCol : glm::vec4{1.0f, 0.92f, 0.35f, 0.95f};
+                    pushFlatBox(
+                        static_cast<f32>(target.x) - nodeHalf, static_cast<f32>(target.z) - nodeHalf,
+                        static_cast<f32>(target.x) + nodeHalf + 1.0f, static_cast<f32>(target.z) + nodeHalf + 1.0f,
+                        y0, y0 + 0.02f, curCol);
+                    if (!architectWaypoints_.empty()) {
+                        pushWallRibbon(architectWaypoints_.back(), target, curCol, architectTool_);
+                    }
+                }
+        }
+
+        // Live 3D wireframe preview box while dragging a Zone ([G] corner 1 -> corner 2)
+        if (zoneDragStart_.has_value() && world_) {
+                glm::ivec3 curPick{
+                    static_cast<i32>(std::floor(playerPos_.x)),
+                    zoneDragStart_->y,
+                    static_cast<i32>(std::floor(playerPos_.z)),
+                };
+                if (const auto hit = world_->raycastBlock(playerEyePos(), playerLookDir(), 32.0f); hit.has_value()) {
+                    curPick = hit->blockPos + hit->faceNormal;
+                }
+                const i32 zx0 = std::min(zoneDragStart_->x, curPick.x);
+                const i32 zx1 = std::max(zoneDragStart_->x, curPick.x);
+                const i32 zz0 = std::min(zoneDragStart_->z, curPick.z);
+                const i32 zz1 = std::max(zoneDragStart_->z, curPick.z);
+                const bool validSz = (zx1 - zx0 + 1) >= 6 && (zz1 - zz0 + 1) >= 6;
+                const glm::vec4 zCol = validSz
+                    ? glm::vec4{0.35f, 0.95f, 1.0f, 0.92f}
+                    : glm::vec4{1.0f, 0.45f, 0.25f, 0.92f};
+                const glm::vec3 zMin{static_cast<f32>(zx0), static_cast<f32>(zoneDragStart_->y), static_cast<f32>(zz0)};
+                const glm::vec3 zMax{static_cast<f32>(zx1 + 1), static_cast<f32>(zoneDragStart_->y + 9), static_cast<f32>(zz1 + 1)};
+                pushEdge({zMin.x, zMin.y, zMin.z}, {zMax.x, zMin.y, zMin.z}, zCol);
+                pushEdge({zMax.x, zMin.y, zMin.z}, {zMax.x, zMin.y, zMax.z}, zCol);
+                pushEdge({zMax.x, zMin.y, zMax.z}, {zMin.x, zMin.y, zMax.z}, zCol);
+                pushEdge({zMin.x, zMin.y, zMax.z}, {zMin.x, zMin.y, zMin.z}, zCol);
+                pushEdge({zMin.x, zMax.y, zMin.z}, {zMax.x, zMax.y, zMin.z}, zCol);
+                pushEdge({zMax.x, zMax.y, zMin.z}, {zMax.x, zMax.y, zMax.z}, zCol);
+                pushEdge({zMax.x, zMax.y, zMax.z}, {zMin.x, zMax.y, zMax.z}, zCol);
+                pushEdge({zMin.x, zMax.y, zMax.z}, {zMin.x, zMax.y, zMin.z}, zCol);
+                pushEdge({zMin.x, zMin.y, zMin.z}, {zMin.x, zMax.y, zMin.z}, zCol);
+                pushEdge({zMax.x, zMin.y, zMin.z}, {zMax.x, zMax.y, zMin.z}, zCol);
+                pushEdge({zMax.x, zMin.y, zMax.z}, {zMax.x, zMax.y, zMax.z}, zCol);
+                pushEdge({zMin.x, zMin.y, zMax.z}, {zMin.x, zMax.y, zMax.z}, zCol);
+            }
         if (showWindVectors_) {
             constexpr f32 kStepM = 10.0f;
             constexpr i32 kHalfGrid = 4; // 9x9 horizontal x 2 height layers = 162 3D wind vectors
@@ -1771,20 +9293,22 @@ int App::run() {
             }
         }
 
-        // Always render bright 3D wireframe beacon for placed Heat Emitters (even if [K] heatmap is off!)
-        auto pushCross3D = [&](const glm::vec3& c, f32 r, const glm::vec4& col) {
-            debugLines_.push_back(DebugLineVertex{c - glm::vec3{r, 0.0f, 0.0f}, col});
-            debugLines_.push_back(DebugLineVertex{c + glm::vec3{r, 0.0f, 0.0f}, col});
-            debugLines_.push_back(DebugLineVertex{c - glm::vec3{0.0f, r, 0.0f}, col});
-            debugLines_.push_back(DebugLineVertex{c + glm::vec3{0.0f, r, 0.0f}, col});
-            debugLines_.push_back(DebugLineVertex{c - glm::vec3{0.0f, 0.0f, r}, col});
-            debugLines_.push_back(DebugLineVertex{c + glm::vec3{0.0f, 0.0f, r}, col});
-        };
+        // Render 3D wireframe beacon for placed Heat Emitters only when [K] thermal debug view is enabled
+        if (showThermalDebug_) {
+            auto pushCross3D = [&](const glm::vec3& c, f32 r, const glm::vec4& col) {
+                debugLines_.push_back(DebugLineVertex{c - glm::vec3{r, 0.0f, 0.0f}, col});
+                debugLines_.push_back(DebugLineVertex{c + glm::vec3{r, 0.0f, 0.0f}, col});
+                debugLines_.push_back(DebugLineVertex{c - glm::vec3{0.0f, r, 0.0f}, col});
+                debugLines_.push_back(DebugLineVertex{c + glm::vec3{0.0f, r, 0.0f}, col});
+                debugLines_.push_back(DebugLineVertex{c - glm::vec3{0.0f, 0.0f, r}, col});
+                debugLines_.push_back(DebugLineVertex{c + glm::vec3{0.0f, 0.0f, r}, col});
+            };
 
-        for (const HeatEmitter& em : thermoSystem_.emitters()) {
-            const glm::vec3 c = glm::vec3(em.blockPos) + glm::vec3{0.5f};
-            pushCross3D(c, 0.65f, glm::vec4{1.0f, 0.55f, 0.12f, 0.98f});
-            pushCross3D(c + glm::vec3{0.0f, 0.35f, 0.0f}, 0.32f, glm::vec4{1.0f, 0.92f, 0.55f, 0.98f});
+            for (const HeatEmitter& em : thermoSystem_.emitters()) {
+                const glm::vec3 c = glm::vec3(em.blockPos) + glm::vec3{0.5f};
+                pushCross3D(c, 0.65f, glm::vec4{1.0f, 0.55f, 0.12f, 0.98f});
+                pushCross3D(c + glm::vec3{0.0f, 0.35f, 0.0f}, 0.32f, glm::vec4{1.0f, 0.92f, 0.55f, 0.98f});
+            }
         }
 
         thermalCubes_.clear();
@@ -1873,6 +9397,37 @@ int App::run() {
             // Sort back-to-front so overlapping translucent 3D heatmap voxels & particles blend cleanly!
         }
 
+        // Update 3D Voronoi block fracture shards, Local Dynamic Voxel Water & 10-Stage Rice Crops
+        if (!isPaused) {
+            settlementScanTimerSec_ += dt;
+            if (settlementScanTimerSec_ >= 0.85f) {
+                settlementScanTimerSec_ = 0.0f;
+                updateAutoWorldSettlements();
+            }
+            updateVoronoiShards(fractureShards_, dt, blockFn, fractureRenderVerts_);
+            cropSystem_.step(
+                dt,
+                skyState.sunDir.y,
+                soilSystem_,
+                blockFn,
+                biomeFn,
+                [this](i32 bx, i32 by, i32 bz) noexcept { return isSoilNearWater(bx, by, bz); },
+                [this](const glm::vec3& p) noexcept { return thermoSystem_.sampleGridTempC(p, smoothedAirTempC_); });
+            dynamicWater_.step(
+                dt,
+                blockFn,
+                [this](f32 wx, f32 wz) { return world_->sampleWaterForce(wx, wz); },
+                config_.world.terrain.seaLevelY);
+            if (dynamicWater_.isDirty()) {
+                renderer_->updateDynamicWaterMesh(dynamicWater_.buildMesh(blockFn));
+                dynamicWater_.clearDirty();
+            }
+        }
+        if (isPaused) {
+            fractureRenderVerts_.clear();
+        }
+        cropSystem_.appendRenderVertices(fractureRenderVerts_, elapsedSec_, hudWind.globalFlowDirXZ, hudWind.localSpeedMs);
+
         // Update 3D Fire / Ember / Wind-Blown Smoke Particles for all Lit Campfires
         if (!isPaused) {
             updateCampfireParticles(dt, hudWind);
@@ -1950,8 +9505,17 @@ int App::run() {
                     lp.basePos + localOff,
                     baseYaw + yawJit,
                     lp.species,
+                    1.0f,
                 });
             }
+        }
+        for (const DroppedLogEntity& dl : droppedLogs_) {
+            logRenderList_.push_back(LogRenderInstance{
+                dl.pos,
+                dl.yawRad,
+                dl.species,
+                dl.scale,
+            });
         }
         // Dynamic valley & moisture mist: thickest in humid valleys/swamps/redwoods & at dawn/dusk, crisp in deserts!
         f32 biomeMist = 0.0048f;
@@ -1968,6 +9532,8 @@ int App::run() {
             case BiomeId::AlpineTundra:
             case BiomeId::SnowPeaks:       biomeMist = 0.0050f; targetBaseY = 95.0f; break;
             case BiomeId::Ocean:
+            case BiomeId::DeepOcean:
+            case BiomeId::Beach:
             case BiomeId::RockyCoast:      biomeMist = 0.0058f; targetBaseY = 16.0f; break;
             case BiomeId::Savanna:         biomeMist = 0.0020f; targetBaseY = 14.0f; break;
             case BiomeId::Desert:
@@ -1975,7 +9541,7 @@ int App::run() {
             case BiomeId::Meadow:
             default:                       biomeMist = 0.0046f; targetBaseY = 18.0f; break;
         }
-        if (hudWater.hasWater && hudBiome != BiomeId::Ocean) {
+        if (hudWater.hasWater && hudBiome != BiomeId::Ocean && hudBiome != BiomeId::DeepOcean) {
             biomeMist = std::max(biomeMist, 0.0092f);
             targetBaseY = std::max(targetBaseY, hudWater.waterSurfaceY + 14.0f);
         }
@@ -1994,24 +9560,349 @@ int App::run() {
             (1.0f - skyState.nightVisibility) * 0.38f,
         };
 
+        // Underwater camera vision: synced 1:1 with live Gerstner ocean waves AND local dynamic voxel water!
+        const WaterForceSample camWater = world_->sampleWaterForce(cam.position.x, cam.position.z);
+        const DynamicWaterSystem::DynamicWaterSample dynCamWater = dynamicWater_.sampleWaterAt(cam.position);
+        const BiomeId camBiome = world_->sampleBiomeAt(cam.position.x, cam.position.z);
+        f32 liveWaterSurfY = camWater.waterSurfaceY;
+        if (camWater.hasWater &&
+            (camBiome == BiomeId::DeepOcean || camBiome == BiomeId::Ocean ||
+             camBiome == BiomeId::Beach || camBiome == BiomeId::RockyCoast)) {
+            const f32 oceanExp = (camBiome == BiomeId::DeepOcean) ? 1.0f : 0.92f;
+            liveWaterSurfY += evalOceanWaveHeight(
+                glm::vec2{cam.position.x, cam.position.z},
+                camWater.depth,
+                oceanExp,
+                elapsedSec_,
+                hudWind.globalFlowDirXZ,
+                hudWind.globalSpeedMs);
+        }
+        const bool inMacroWater = camWater.hasWater && cam.position.y < liveWaterSurfY;
+        if (inMacroWater || dynCamWater.hasWater) {
+            const f32 subDepth = inMacroWater
+                ? std::max(liveWaterSurfY - cam.position.y, dynCamWater.hasWater ? dynCamWater.depth : 0.0f)
+                : dynCamWater.depth;
+            glm::vec3 uwTint{0.08f, 0.20f, 0.24f};
+            if (camBiome == BiomeId::DeepOcean) {
+                uwTint = glm::vec3{0.025f, 0.075f, 0.165f};
+            } else if (camBiome == BiomeId::Ocean || camBiome == BiomeId::Beach || camBiome == BiomeId::RockyCoast) {
+                uwTint = glm::vec3{0.07f, 0.18f, 0.23f};
+            } else if (camBiome == BiomeId::Swamp) {
+                uwTint = glm::vec3{0.15f, 0.18f, 0.09f};
+            } else if (camBiome == BiomeId::Badlands || camBiome == BiomeId::Desert) {
+                uwTint = glm::vec3{0.20f, 0.18f, 0.13f};
+            } else {
+                uwTint = glm::vec3{0.11f, 0.21f, 0.19f};
+            }
+            skyState.underwaterParams = glm::vec4{subDepth, uwTint.r, uwTint.g, uwTint.b};
+        } else {
+            skyState.underwaterParams = glm::vec4{0.0f, 0.08f, 0.20f, 0.24f};
+        }
+
         MenuUiState overlayUi{};
         overlayUi.hideHud = hideHud_;
+        overlayUi.schematicMode = schematicMode_;
+        overlayUi.gameMode = activeGameMode_;
+        overlayUi.hasSavedWorld = activeWorldMeta_.has_value();
+        overlayUi.playerHealth = playerHealth_;
+        overlayUi.playerHunger = playerHunger_;
+        overlayUi.damageFlashAlpha = damageFlashAlpha_;
+        overlayUi.deathReason = deathReason_;
+        overlayUi.toastMessage = toastMessage_;
+        overlayUi.timeSec = elapsedSec_;
+        overlayUi.consoleOpen = consoleOpen_;
+        overlayUi.consoleInput = consoleInput_;
+        overlayUi.consoleLog = consoleLog_;
+        overlayUi.consoleLogVisibleSec = consoleLogTimerSec_;
+        overlayUi.topDownArchitectActive = topDownMode_;
+        overlayUi.activeArchitectTool = architectTool_;
+        overlayUi.hasSelectedStroke = !structureHistory_.activeStrokes().empty();
+        overlayUi.activeStrokeCount = structureHistory_.activeStrokes().size();
+        overlayUi.radialWheelOpen = radialWheelOpen_;
+        overlayUi.radialWheelHovered = radialWheelHovered_;
+        overlayUi.radialWheelBlock = hotbar_.slots[hotbar_.selectedSlot].isBlock()
+            ? hotbar_.slots[hotbar_.selectedSlot].block
+            : BlockId::Air;
+        overlayUi.radialCursorOffset = radialCursorOffset_;
+        if (topDownMode_) {
+            overlayUi.mouseX = mouseFbX_;
+            overlayUi.mouseY = mouseFbY_;
+        }
         if (gameState_ == GameState::Paused) {
             overlayUi.mode = MenuScreenMode::Paused;
             overlayUi.mouseX = mouseFbX_;
             overlayUi.mouseY = mouseFbY_;
+        } else if (gameState_ == GameState::DeadRespawn) {
+            overlayUi.mode = MenuScreenMode::DeadRespawn;
+            overlayUi.mouseX = mouseFbX_;
+            overlayUi.mouseY = mouseFbY_;
+        } else if (gameState_ == GameState::SurvivalInventory) {
+            overlayUi.mode = MenuScreenMode::SurvivalInventory;
+            overlayUi.mouseX = mouseFbX_;
+            overlayUi.mouseY = mouseFbY_;
+            overlayUi.cursorItem = survivalCursorItem_;
+            overlayUi.survivalBackpack = survivalBackpack_;
+            overlayUi.craftCategory = craftCategory_;
+            overlayUi.craftScroll = craftScroll_;
+            overlayUi.craftingRecipeIndex = craftingRecipeIndex_;
+            if (craftingRecipeIndex_ >= 0 &&
+                static_cast<std::size_t>(craftingRecipeIndex_) < kSurvivalRecipes.size()) {
+                const f32 dur = std::max(0.05f, kSurvivalRecipes[static_cast<std::size_t>(craftingRecipeIndex_)].craftDurationSec);
+                overlayUi.craftingProgress01 = std::clamp(craftingHeldSec_ / dur, 0.0f, 1.0f);
+            }
         } else if (gameState_ == GameState::CreativeInventory) {
             overlayUi.mode = MenuScreenMode::CreativeInventory;
             overlayUi.mouseX = mouseFbX_;
             overlayUi.mouseY = mouseFbY_;
             overlayUi.searchQuery = creativeSearch_;
-            overlayUi.filteredBlocks = creativeFiltered_;
-            overlayUi.cursorBlock = creativeCursorBlock_;
-            overlayUi.timeSec = elapsedSec_;
+            overlayUi.filteredItems = creativeFiltered_;
+            overlayUi.cursorItem = creativeCursorItem_;
+            overlayUi.catalogScrollRow = creativeScrollRow_;
+        } else if (gameState_ == GameState::BuildMenu) {
+            overlayUi.mode = MenuScreenMode::BuildMenu;
+            overlayUi.mouseX = mouseFbX_;
+            overlayUi.mouseY = mouseFbY_;
+        } else if (gameState_ == GameState::SaveSchematic) {
+            overlayUi.mode = MenuScreenMode::SaveSchematic;
+            overlayUi.mouseX = mouseFbX_;
+            overlayUi.mouseY = mouseFbY_;
+            overlayUi.schematicNameInput = schematicNameInput_;
+        } else if (gameState_ == GameState::LoadSchematic) {
+            overlayUi.mode = MenuScreenMode::LoadSchematic;
+            overlayUi.mouseX = mouseFbX_;
+            overlayUi.mouseY = mouseFbY_;
+            overlayUi.schematicFiles = schematicLabels_;
+        }
+
+        // 3D Parry Timing Weapon Glints on Skeletons & Expanding Parry/Block/Clank Starbursts
+        {
+            auto pushStarburst3D = [&](const glm::vec3& center, f32 radius, const glm::vec4& colCore, const glm::vec4& colOuter) {
+                const glm::vec3 dirs[6] = {
+                    {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f},
+                    {0.707f, 0.707f, 0.0f}, {-0.707f, 0.707f, 0.0f}, {0.0f, 0.707f, 0.707f}
+                };
+                for (int di = 0; di < 6; ++di) {
+                    const f32 len = (di < 3) ? radius : (radius * 0.72f);
+                    const glm::vec4& c = (di < 3) ? colCore : colOuter;
+                    debugLines_.push_back(DebugLineVertex{center - dirs[di] * len, c});
+                    debugLines_.push_back(DebugLineVertex{center + dirs[di] * len, c});
+                }
+            };
+            for (const CombatFlashBurst& fl : combatFlashes_) {
+                const f32 u = std::clamp(fl.ageSec / std::max(0.02f, fl.durationSec), 0.0f, 1.0f);
+                const f32 r = fl.maxRadius * (0.25f + 0.75f * std::sin(u * 1.5707963f));
+                const f32 alpha = (1.0f - u) * (1.0f - u * 0.4f);
+                pushStarburst3D(
+                    fl.pos,
+                    r,
+                    glm::vec4{glm::min(glm::vec3(1.0f), fl.color * 1.25f), alpha},
+                    glm::vec4{fl.color, alpha * 0.85f});
+            }
+            for (const SkeletonNpc& sk : skeletons_) {
+                if (sk.combat.state != CombatState::Windup) {
+                    continue;
+                }
+                const bool isHeavy = (sk.combat.activeAttack == MeleeAttackKind::HeavyCharged) || (sk.aiPhase == 2U);
+                const f32 prog = isHeavy
+                    ? std::clamp(sk.combat.chargeRatio / 0.72f, 0.0f, 1.0f)
+                    : ((sk.combat.stateDurationSec > 1e-4f)
+                           ? std::clamp(sk.combat.stateTimerSec / sk.combat.stateDurationSec, 0.0f, 1.0f)
+                           : 0.0f);
+                if (prog < 0.35f) {
+                    continue;
+                }
+                const f32 intensity = std::clamp((prog - 0.35f) / 0.65f, 0.0f, 1.0f);
+                const f32 skYawRad = glm::radians(sk.yawDeg);
+                const glm::vec3 skFwd{std::cos(skYawRad), 0.0f, std::sin(skYawRad)};
+                const glm::vec3 skRight{-skFwd.z, 0.0f, skFwd.x};
+                const glm::vec3 glintPos = sk.pos + skFwd * 0.42f + skRight * 0.38f + glm::vec3{0.0f, 1.58f, 0.0f};
+                const f32 glintR = 0.22f + 0.56f * intensity * intensity;
+                const glm::vec4 coreCol = isHeavy
+                    ? glm::vec4{1.0f, 0.34f, 0.18f, 0.98f}
+                    : glm::vec4{1.0f, 0.97f, 0.78f, 0.98f};
+                const glm::vec4 outerCol = isHeavy
+                    ? glm::vec4{1.0f, 0.62f, 0.16f, 0.85f}
+                    : glm::vec4{1.0f, 0.86f, 0.26f, 0.90f};
+                pushStarburst3D(glintPos, glintR, coreCol, outerCol);
+            }
+        }
+
+        ghostRenderList_.clear();
+        ghostRenderList_.reserve(ghostBlueprints_.size());
+        for (const GhostBlueprintEntity& gb : ghostBlueprints_) {
+            ghostRenderList_.push_back(GhostBlueprintRenderInstance{
+                gb.worldPos,
+                gb.yawRad,
+                gb.kind,
+                gb.stonesRequired > 0U && gb.stonesAdded >= gb.stonesRequired,
+                gb.alongX,
+            });
+        }
+
+        PlayerRenderState playerRender{};
+        playerRender.visible = true;
+        playerRender.worldPos = playerPos_;
+        playerRender.bodyYawRad = -glm::radians(playerBodyYawDeg_) - 1.5707963f;
+        {
+            f32 headYawDiff = playerLookYawDeg_ - playerBodyYawDeg_;
+            while (headYawDiff > 180.0f) headYawDiff -= 360.0f;
+            while (headYawDiff < -180.0f) headYawDiff += 360.0f;
+            playerRender.headYawOffsetDeg = std::clamp(-headYawDiff, -55.0f, 55.0f);
+        }
+        playerRender.headPitchDeg = std::clamp(playerLookPitchDeg_, -70.0f, 70.0f);
+        playerRender.locomotionSpeed01 = playerLocomotion01_;
+        playerRender.isRunning = playerIsRunning_;
+        playerRender.isFlying = playerFlyMode_;
+        playerRender.stance = playerStance_;
+        playerRender.sneakBlend = playerSneakBlend_;
+        playerRender.crouchBlend = playerCrouchBlend_;
+        playerRender.proneBlend = playerProneBlend_;
+        playerRender.animTimeSec = playerAnimTimeSec_;
+        playerRender.actionAnim = (playerSwingTimer_ > 0.0f) ? playerActionAnim_ : PlayerActionAnim::None;
+        playerRender.swingProgress01 = (playerSwingTimer_ > 0.0f)
+            ? std::clamp(1.0f - playerSwingTimer_ / std::max(0.05f, playerActionDuration_), 0.0f, 1.0f)
+            : 0.0f;
+        playerRender.hideHead = (cameraMode_ == CameraMode::FirstPerson);
+        backHolster_ = resolveSmartBackHolsterSlots(hotbar_.slots, backHolster_);
+        if (equipAnimPhase_ != EquipAnimPhase::None) {
+            playerRender.heldItem = equipVisualInHand_ ? equipVisualHeldItem_ : HotbarItem{};
+            playerRender.equipPhase = equipAnimPhase_;
+            playerRender.equipProgress01 = std::clamp(
+                equipAnimTimerSec_ / std::max(0.05f, equipAnimDurationSec_), 0.0f, 1.0f);
+            playerRender.equipHolsterSlot = equipAnimHolsterSlot_;
+        } else {
+            playerRender.heldItem = toolHolstered_
+                ? HotbarItem{}
+                : hotbar_.slots[std::min(hotbar_.selectedSlot, hotbar_.slots.size() - 1U)];
+            playerRender.equipPhase = EquipAnimPhase::None;
+            playerRender.equipProgress01 = 0.0f;
+        }
+        playerRender.toolHolstered = toolHolstered_;
+        playerRender.backHolsterHotbarSlot = backHolster_.hotbarSlot;
+        for (std::size_t b = 0U; b < 2U; ++b) {
+            const std::size_t s = backHolster_.hotbarSlot[b];
+            if (s < hotbar_.slots.size() && hotbar_.slots[s].isTool()) {
+                const bool inHandNow = (equipAnimPhase_ != EquipAnimPhase::None)
+                    ? (equipVisualInHand_ && equipVisualHeldSlot_ == s)
+                    : (!toolHolstered_ && hotbar_.selectedSlot == s);
+                playerRender.backHolster[b] = BackHolsterSlotRender{
+                    !inHandNow,
+                    hotbar_.slots[s].tool,
+                    hotbar_.slots[s].metal,
+                };
+            }
+        }
+
+        const WeaponMeleeConfig* hudWeapon = activePlayerMeleeWeapon();
+        const ShieldConfig* hudShield = activePlayerCombatShield();
+        playerRender.combatHudVisible = (hudWeapon != nullptr) || !skeletons_.empty() ||
+                                        (playerCombat_.state != CombatState::Idle);
+        playerRender.combatState = playerCombat_.state;
+        playerRender.combatAttackKind = playerCombat_.activeAttack;
+        playerRender.combatChargeRatio = playerCombat_.chargeRatio;
+        playerRender.combatStamina = playerCombat_.stamina;
+        playerRender.combatMaxStamina = playerCombat_.maxStamina;
+        playerRender.combatShieldName = hudShield ? hudShield->displayName.c_str() : nullptr;
+        playerRender.combatShieldDurability = playerCombat_.shieldDurability;
+        playerRender.combatShieldMaxDurability = hudShield ? hudShield->maxDurability : 0.0f;
+        playerRender.combatShieldBroken = (playerCombat_.shieldBrokenCooldownSec > 0.0f);
+
+        // Compute active Player Parry Window & nearest incoming Skeleton Parry Timing Telegraph!
+        const f32 effectiveParryWin = (hudWeapon ? hudWeapon->parryWindowSec : 0.18f) +
+            ((hudShield && !playerRender.combatShieldBroken && playerCombat_.shieldDurability > 0.0f)
+                 ? hudShield->parryWindowBonusSec
+                 : 0.0f);
+        if (playerCombat_.state == CombatState::Block &&
+            effectiveParryWin > 1e-4f &&
+            playerCombat_.blockHeldSec <= effectiveParryWin) {
+            playerRender.playerInParryWindow = true;
+            playerRender.playerParryWindowFrac = std::clamp(1.0f - playerCombat_.blockHeldSec / effectiveParryWin, 0.0f, 1.0f);
+        }
+        playerRender.combatFeedbackFlash = playerCombatFeedbackFlash_;
+        playerRender.combatFeedbackColor = playerCombatFeedbackColor_;
+        playerRender.combatPose = playerCombatPose_;
+
+        f32 bestTelegraph01 = 0.0f;
+        bool bestTelegraphHeavy = false;
+
+        skeletonRenderList_.clear();
+        skeletonRenderList_.reserve(skeletons_.size());
+        for (const SkeletonNpc& sk : skeletons_) {
+            const f32 horizSpd = std::sqrt(sk.vel.x * sk.vel.x + sk.vel.z * sk.vel.z);
+            const f32 stateProg = (sk.combat.stateDurationSec > 1e-4f)
+                ? std::clamp(sk.combat.stateTimerSec / sk.combat.stateDurationSec, 0.0f, 1.0f)
+                : 0.0f;
+            const bool isHeavy = (sk.combat.activeAttack == MeleeAttackKind::HeavyCharged) || (sk.aiPhase == 2U);
+            f32 tele01 = 0.0f;
+            if (sk.combat.state == CombatState::Windup) {
+                tele01 = isHeavy
+                    ? std::clamp(sk.combat.chargeRatio / 0.72f, 0.0f, 1.0f)
+                    : stateProg;
+            } else if (sk.combat.state == CombatState::Active && !sk.combat.hitConfirmedThisSwing) {
+                tele01 = 1.0f;
+            }
+
+            const f32 distToPlayer = glm::length(sk.pos - playerPos_);
+            if (distToPlayer < 4.8f && tele01 > bestTelegraph01) {
+                bestTelegraph01 = tele01;
+                bestTelegraphHeavy = isHeavy;
+            }
+
+            skeletonRenderList_.push_back(SkeletonRenderInstance{
+                sk.pos,
+                -glm::radians(sk.yawDeg) - 1.5707963f,
+                sk.hp,
+                sk.maxHp,
+                std::clamp(sk.hp / std::max(1.0f, sk.maxHp), 0.0f, 1.0f),
+                sk.animTimeSec,
+                std::clamp(horizSpd / 2.6f, 0.0f, 1.0f),
+                std::clamp(sk.hitFlashSec / 0.16f, 0.0f, 1.0f),
+                sk.combat.state,
+                sk.combat.activeAttack,
+                stateProg,
+                sk.combat.chargeRatio,
+                (tele01 > 0.35f) ? std::clamp((tele01 - 0.35f) / 0.65f, 0.0f, 1.0f) : 0.0f,
+                isHeavy,
+                sk.animPose,
+            });
+        }
+        playerRender.incomingTelegraph01 = bestTelegraph01;
+        playerRender.incomingIsHeavy = bestTelegraphHeavy;
+
+        skeletonDebrisRenderList_.clear();
+        skeletonDebrisRenderList_.reserve(skeletonDebris_.size());
+        for (const SkeletonBoneDebris& d : skeletonDebris_) {
+            // Gently sink into the ground during the final 2.0 seconds before despawn (no abrupt pop!)
+            const f32 remainSec = d.maxAgeSec - d.ageSec;
+            const f32 sinkY = (remainSec < 2.0f) ? (-(1.0f - std::clamp(remainSec * 0.5f, 0.0f, 1.0f)) * 0.28f) : 0.0f;
+            const glm::mat4 model =
+                glm::translate(glm::mat4{1.0f}, d.pos + glm::vec3{0.0f, sinkY, 0.0f}) *
+                glm::mat4_cast(d.rot) *
+                glm::translate(glm::mat4{1.0f}, -d.localCenter);
+            const f32 dusty = (remainSec < 2.0f) ? std::clamp(0.55f + 0.45f * (remainSec * 0.5f), 0.55f, 1.0f) : 1.0f;
+            skeletonDebrisRenderList_.push_back(SkeletonBoneDebrisRenderInstance{
+                d.boneIndex,
+                model,
+                glm::vec3{dusty},
+            });
+        }
+
+        damagePopupRenderList_.clear();
+        damagePopupRenderList_.reserve(damagePopups_.size());
+        for (const FloatingDamagePopup& dp : damagePopups_) {
+            const f32 t = std::clamp(dp.ageSec / std::max(1e-4f, dp.maxAgeSec), 0.0f, 1.0f);
+            const f32 popScale = (t < 0.12f) ? (1.32f - 0.32f * (t / 0.12f)) : 1.0f;
+            const f32 alpha = (t > 0.65f) ? std::clamp(1.0f - (t - 0.65f) / 0.35f, 0.0f, 1.0f) : 1.0f;
+            damagePopupRenderList_.push_back(FloatingCombatTextRender{
+                dp.worldPos,
+                dp.text,
+                glm::vec4{dp.rgb, alpha},
+                dp.baseScale * popScale,
+            });
         }
 
         const RenderStats stats = renderer_->renderFrame(
-            registry_, cameraEntity_, fbW, fbH, maskOrigin, kHorizonFogEnd, elapsedSec_, skyState, perfMonitor_.stats(), hudWater, hudWind, hudThermo, hotbar_, hudBiome, targetedBlock, targetedSoil, debugLines_, thermalCubes_, campfireRenderList_, logRenderList_, overlayUi);
+            registry_, cameraEntity_, fbW, fbH, maskOrigin, kHorizonFogEnd, elapsedSec_, skyState, perfMonitor_.stats(), hudWater, hudWind, hudThermo, hotbar_, hudBiome, targetedBlock, targetedSoil, debugLines_, thermalCubes_, campfireRenderList_, logRenderList_, playerRender, fractureRenderVerts_, ghostRenderList_, overlayUi, carvedBlockVerts_, skeletonRenderList_, skeletonDebrisRenderList_, damagePopupRenderList_);
         perfMonitor_.update(dt, stats.gpuTimeMs);
         SDL_GL_SwapWindow(window_.get());
 

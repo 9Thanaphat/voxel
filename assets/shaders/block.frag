@@ -19,9 +19,13 @@ uniform vec3 u_CameraPos;
 uniform vec3 u_SkyStops[4];
 uniform vec4 u_SkyStopPos;
 uniform vec4 u_ValleyFogParams;
+uniform vec4 u_UnderwaterParams;
 uniform float u_TimeSec;
 uniform float u_FogStart;
 uniform float u_FogEnd;
+uniform int u_PointLightCount;
+uniform vec4 u_PointLightPosRadius[8];
+uniform vec4 u_PointLightColor[8];
 
 out vec4 o_Color;
 
@@ -81,10 +85,28 @@ vec3 filmicTone(vec3 x) {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
 
+vec3 evalPointLights(vec3 worldPos, vec3 n, float wrapFactor) {
+    vec3 total = vec3(0.0);
+    int cnt = min(u_PointLightCount, 8);
+    for (int i = 0; i < cnt; ++i) {
+        vec3 toL = u_PointLightPosRadius[i].xyz - worldPos;
+        float dist = length(toL);
+        float radius = max(u_PointLightPosRadius[i].w, 0.1);
+        if (dist < radius) {
+            vec3 lDir = toL / max(dist, 1e-4);
+            float ndl = max(dot(n, lDir), 0.0) * (1.0 - wrapFactor) + wrapFactor;
+            float falloff = clamp(1.0 - dist / radius, 0.0, 1.0);
+            float att = (falloff * falloff) / (1.0 + 0.14 * dist * dist);
+            total += u_PointLightColor[i].rgb * (ndl * att);
+        }
+    }
+    return total;
+}
+
 void main() {
     vec3 albedo = texture(u_BlockAtlas, v_Uv).rgb;
     if (v_TintMode > 1.5) {
-        vec4 overlay = texture(u_BlockAtlas, v_Uv + vec2(1.0 / 32.0, 0.0));
+        vec4 overlay = texture(u_BlockAtlas, v_Uv + vec2(1.0 / 44.0, 0.0));
         albedo = mix(albedo, overlay.rgb * v_BiomeColor, overlay.a);
     } else if (v_TintMode > 0.5) {
         albedo *= v_BiomeColor;
@@ -105,8 +127,9 @@ void main() {
     vec3 ambient = mix(u_AmbientGround, u_AmbientSky, hemi);
     vec3 sunLight = u_SunColor * (ndotl * directVis * 1.12);
     vec3 fillBounce = u_AmbientGround * max(dot(n, -sunDir), 0.0) * 0.42;
+    vec3 pointLight = evalPointLights(v_WorldPos, n, 0.28);
 
-    vec3 lit = filmicTone(albedo * (ambient + sunLight + fillBounce) * v_Ao * 1.06);
+    vec3 lit = filmicTone(albedo * ((ambient + sunLight + fillBounce) * v_Ao + pointLight * mix(0.55, 1.0, v_Ao)) * 1.06);
 
     vec3 viewVec = v_WorldPos - u_CameraPos;
     float dist = length(viewVec);
@@ -127,5 +150,29 @@ void main() {
 
     vec3 withMist = mix(lit, mistCol, valleyFog);
     float fog = clamp((dist - u_FogStart) / max(u_FogEnd - u_FogStart, 1.0), 0.0, 1.0);
-    o_Color = vec4(mix(withMist, skyCol, fog * fog), 1.0);
+    vec3 finalCol = mix(withMist, skyCol, fog * fog);
+
+    // Physical Underwater Vision: caustics in shallows, Beer-Lambert depth darkening & dense underwater fog!
+    float subDepth = u_UnderwaterParams.x;
+    if (subDepth > 0.005) {
+        float dayFac = clamp(u_SunDir.y * 2.2 + 0.35, 0.08, 1.0);
+        float depthLight = mix(0.045, 1.0, exp(-subDepth * 0.015)) * dayFac;
+        // Shimmering sunlight caustics on upward-facing seabed surfaces (< 38m deep)
+        if (subDepth < 38.0 && n.y > 0.15) {
+            vec2 cUv1 = v_WorldPos.xz * 0.38 + vec2(u_TimeSec * 0.42, u_TimeSec * 0.28);
+            vec2 cUv2 = v_WorldPos.xz * 0.54 - vec2(u_TimeSec * 0.31, -u_TimeSec * 0.37);
+            float c1 = valueNoise2D(cUv1);
+            float c2 = valueNoise2D(cUv2);
+            float caustic = pow(clamp(1.0 - abs(c1 - c2) * 3.2, 0.0, 1.0), 3.0);
+            float shallowFade = 1.0 - smoothstep(4.0, 38.0, subDepth);
+            lit += u_SunColor * (caustic * shallowFade * n.y * 0.48 * dayFac);
+        }
+        vec3 uwTint = u_UnderwaterParams.yzw;
+        vec3 uwFogCol = uwTint * (0.28 + 1.35 * depthLight) + vec3(0.005, 0.014, 0.028);
+        float uwDensity = mix(0.032, 0.056, smoothstep(10.0, 180.0, subDepth));
+        float uwFog = 1.0 - exp(-dist * uwDensity);
+        vec3 uwLit = lit * mix(vec3(1.0), uwTint * 2.2 + vec3(0.18), 0.45) * max(depthLight, 0.06);
+        finalCol = mix(uwLit, uwFogCol, clamp(uwFog, 0.0, 0.99));
+    }
+    o_Color = vec4(finalCol, 1.0);
 }

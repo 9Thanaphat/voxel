@@ -5,6 +5,10 @@ in vec3 v_Normal;
 in vec2 v_FlowVel;
 in float v_Depth;
 in float v_Foam;
+in vec3 v_WaterTint;
+in float v_CrestFoam;
+in float v_ShoreProx;
+in float v_ShorePhase;
 
 layout(binding = 4) uniform sampler2DShadow u_ShadowMap;
 uniform mat4 u_LightViewProj;
@@ -12,12 +16,16 @@ uniform vec3 u_CameraPos;
 uniform vec3 u_SkyStops[4];
 uniform vec4 u_SkyStopPos;
 uniform vec4 u_ValleyFogParams;
+uniform vec4 u_UnderwaterParams;
 uniform vec3 u_SunDir;
 uniform vec3 u_SunColor;
 uniform vec3 u_AmbientSky;
 uniform float u_TimeSec;
 uniform float u_FogStart;
 uniform float u_FogEnd;
+uniform int u_PointLightCount;
+uniform vec4 u_PointLightPosRadius[8];
+uniform vec4 u_PointLightColor[8];
 
 out vec4 o_Color;
 
@@ -116,11 +124,10 @@ void main() {
         n = normalize(baseN + rippleOffset);
     }
 
-    // Realistic mountain river & lake absorption (NOT bright cyan-blue!):
-    // Shallow = clear earthy olive-tint; Deep = dark muted forest-slate / charcoal-teal
+    // Biome-blended realistic river, swamp, glacial lake & ocean absorption
     float depthT = clamp(v_Depth / 6.5, 0.0, 1.0);
-    vec3 shallowCol = vec3(0.16, 0.21, 0.18);
-    vec3 deepCol    = vec3(0.05, 0.09, 0.11);
+    vec3 shallowCol = v_WaterTint;
+    vec3 deepCol    = v_WaterTint * vec3(0.32, 0.42, 0.56);
     vec3 bodyCol = mix(shallowCol, deepCol, smoothstep(0.0, 1.0, depthT));
     bodyCol *= mix(0.88, 1.12, wavePattern) * mix(0.50, 1.02, shadow);
 
@@ -138,9 +145,36 @@ void main() {
     float spec = pow(max(dot(n, halfVec), 0.0), 96.0) * smoothstep(0.35, 0.80, wavePattern) * shadow;
     reflCol += u_SunColor * spec * 1.15;
 
-    // Natural off-white aerated foam on rapids, shorelines & waterfalls
+    // Warm flickering firelight reflection & shimmer on nearby water surfaces
+    int ptCnt = min(u_PointLightCount, 8);
+    for (int i = 0; i < ptCnt; ++i) {
+        vec3 toL = u_PointLightPosRadius[i].xyz - v_WorldPos;
+        float ptDist = length(toL);
+        float ptRadius = max(u_PointLightPosRadius[i].w, 0.1);
+        if (ptDist < ptRadius) {
+            vec3 lDir = toL / max(ptDist, 1e-4);
+            float falloff = clamp(1.0 - ptDist / ptRadius, 0.0, 1.0);
+            float att = (falloff * falloff) / (1.0 + 0.14 * ptDist * ptDist);
+            vec3 ptHalf = normalize(lDir + viewDir);
+            float ptSpec = pow(max(dot(n, ptHalf), 0.0), 42.0) * (0.45 + 0.55 * wavePattern);
+            float ptDiff = max(dot(n, lDir), 0.0) * 0.55 + 0.20;
+            reflCol += u_PointLightColor[i].rgb * (bodyCol * ptDiff * 0.65 + vec3(ptSpec * 0.55)) * att;
+        }
+    }
+
+    // Natural off-white aerated foam: rapids + ocean whitecaps + 2-3 rhythmic shore swash bands!
     float rapidFoam = clamp((speed - 2.4) / 4.2, 0.0, 0.82) * smoothstep(0.44, 0.80, wavePattern);
-    float totalFoam = clamp(max(v_Foam * smoothstep(0.30, 0.74, wavePattern), rapidFoam), 0.0, 1.0);
+    float swashFoam = 0.0;
+    if (v_ShoreProx > 0.05 && !isWaterfall) {
+        // 2-3 lacy rhythmic foam bands pulsing up onto the beach in shallow water (depth < 4.0m)
+        float shallowMask = 1.0 - smoothstep(0.3, 4.2, v_Depth);
+        float band1 = smoothstep(0.52, 0.92, sin(v_ShorePhase + wavePattern * 1.6)) * shallowMask;
+        float band2 = smoothstep(0.60, 0.94, sin(v_ShorePhase * 2.0 - 0.8 + wavePattern * 2.2)) * (1.0 - smoothstep(0.2, 2.2, v_Depth));
+        float edgeWash = (1.0 - smoothstep(0.15, 0.85, v_Depth)) * smoothstep(0.28, 0.72, wavePattern);
+        swashFoam = clamp(max(max(band1 * 0.78, band2 * 0.65), edgeWash * 0.82) * v_ShoreProx, 0.0, 0.92);
+    }
+    float whitecapFoam = v_CrestFoam * smoothstep(0.34, 0.78, wavePattern);
+    float totalFoam = clamp(max(max(v_Foam * smoothstep(0.30, 0.74, wavePattern), rapidFoam), max(whitecapFoam, swashFoam)), 0.0, 1.0);
     if (isWaterfall) {
         totalFoam = max(totalFoam, smoothstep(0.18, 0.66, wavePattern) * 0.90);
     }
@@ -166,6 +200,22 @@ void main() {
     vec3 withMist = mix(lit, mistCol, valleyFog);
     float fog = clamp((dist - u_FogStart) / max(u_FogEnd - u_FogStart, 1.0), 0.0, 1.0);
     vec3 finalCol = mix(withMist, skyCol, fog * fog);
+
+    // Looking UP at the water surface from underneath -> luminous Snell's Window + total internal reflection!
+    if (u_UnderwaterParams.x > 0.005 && !isWaterfall) {
+        float upDot = clamp(-viewDir.y, 0.0, 1.0); // > 0 when looking up toward surface
+        float snell = smoothstep(0.18, 0.72, upDot);
+        float dayFac = clamp(sunDir.y * 2.2 + 0.35, 0.08, 1.0);
+        float depthLight = mix(0.05, 1.0, exp(-u_UnderwaterParams.x * 0.015)) * dayFac;
+        vec3 upSky = evalSkyGradient(vec3(-viewDir.x, max(-viewDir.y, 0.05), -viewDir.z));
+        vec3 uwTint = u_UnderwaterParams.yzw;
+        vec3 tirCol = uwTint * (0.35 + 1.15 * depthLight);
+        vec3 snellCol = mix(tirCol, upSky * (0.72 + 0.28 * wavePattern) + u_SunColor * (spec * 0.55), snell * depthLight);
+        float uwFog = 1.0 - exp(-dist * 0.036);
+        vec3 uwFogCol = uwTint * (0.28 + 1.35 * depthLight) + vec3(0.005, 0.014, 0.028);
+        o_Color = vec4(mix(snellCol, uwFogCol, clamp(uwFog, 0.0, 0.96)), mix(0.72, 0.42, snell));
+        return;
+    }
 
     // Clearer in the shallows so riverbed stones/sand show through; opaque at grazing angles & deep water
     float baseAlpha = mix(0.38, 0.86, smoothstep(0.0, 1.0, depthT));

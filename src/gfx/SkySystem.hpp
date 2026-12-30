@@ -2,6 +2,7 @@
 
 #include "core/Types.hpp"
 
+#include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
 
@@ -11,10 +12,10 @@
 namespace voxel {
 
 struct SkyTimeSettings {
-    f32 dayTimeSec = 180.0f;
-    f32 nightTimeSec = 120.0f;
-    f32 sunriseTimeSec = 20.0f;
-    f32 sunsetTimeSec = 20.0f;
+    f32 dayTimeSec = 600.0f;    // 10 min day + 10 min night = 20 min full cycle (constant clock speed 24/7)
+    f32 nightTimeSec = 600.0f;
+    f32 sunriseTimeSec = 45.0f;
+    f32 sunsetTimeSec = 45.0f;
 
     [[nodiscard]] f32 totalTime() const noexcept { return dayTimeSec + nightTimeSec; }
     [[nodiscard]] f32 dayPercent(f32 t) const noexcept;
@@ -44,6 +45,12 @@ struct SkyFrameState {
 
     // Dynamic valley & moisture mist: x=density, y=baseY, z=heightFalloff, w=sunInScatter
     glm::vec4 valleyFogParams{0.0055f, 16.0f, 0.042f, 0.35f};
+
+    // Incrementally integrated cloud drift offset in world XZ meters (never accelerates over long uptime!)
+    glm::vec2 cloudDriftXZ{0.0f, 0.0f};
+
+    // Underwater camera vision: x = submersion depth (m, 0 = above water), yzw = biome water tint RGB
+    glm::vec4 underwaterParams{0.0f, 0.08f, 0.20f, 0.24f};
 };
 
 class SkyCycle {
@@ -54,6 +61,14 @@ public:
     void skipSeconds(f32 deltaSec) noexcept;
     void toggleDayNight() noexcept;
     void togglePause() noexcept { autoTick_ = !autoTick_; }
+    void setPaused(bool paused) noexcept { autoTick_ = !paused; }
+    void setTimeOfDay01(f32 t01) noexcept {
+        f32 wrapped = std::fmod(t01, 1.0f);
+        if (wrapped < 0.0f) {
+            wrapped += 1.0f;
+        }
+        timeSec_ = wrapped * settings_.totalTime();
+    }
 
     [[nodiscard]] bool isPaused() const noexcept { return !autoTick_; }
     [[nodiscard]] f32 timeSec() const noexcept { return timeSec_; }
@@ -74,7 +89,7 @@ private:
     void rebuildRamps() noexcept;
 
     SkyTimeSettings settings_{};
-    f32 timeSec_ = 55.0f; // Start in crisp morning sunlight
+    f32 timeSec_ = 175.0f; // Start in crisp morning sunlight (~09:30)
     bool autoTick_ = true;
     std::array<ColorRamp, 4> stopRamps_{};
 };

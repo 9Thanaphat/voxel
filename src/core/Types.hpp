@@ -21,7 +21,7 @@ constexpr i32 kChunkSize = 16;
 constexpr i32 kChunkArea = kChunkSize * kChunkSize;
 constexpr i32 kChunkVolume = kChunkSize * kChunkSize * kChunkSize;
 
-enum class BlockId : u8 {
+enum class BlockId : u16 {
     Air = 0,
     Grass = 1,        // Grayscale top + grayscale side overlay (biome-tinted)
     Dirt = 2,         // Dark organic topsoil (Horizon A)
@@ -53,12 +53,65 @@ enum class BlockId : u8 {
     Basalt = 28,         // Dark columnar volcanic / coastal sea-cliff basalt
     OchreTerracotta = 29,// Warm golden-ochre banded badlands claystone
     HeatherGrass = 30,   // Olive-moss & heather-blossom highland moor turf
+    StoneBrick = 31,     // Dressed medieval ashlar stone brick masonry
+    CrackedStoneBrick = 32, // Weathered fissured medieval stone brick masonry
+    Farmland = 33,       // Tilled agricultural furrow soil for planting crops
+    OakPlanks = 34,      // Sawn warm medieval oak wood planks
+    PinePlanks = 35,     // Weathered darker conifer wood planks
+    MapleLog = 36,       // Warm amber-brown furrowed maple trunk
+    SakuraLog = 37,      // Dark cherry-plum sakura bark with pale lenticels
+    AcaciaLog = 38,      // Sun-weathered warm ash-grey savanna acacia trunk
+    WillowLog = 39,      // Mossy ridged grey-brown wetland willow trunk
+    RedwoodLog = 40,     // Rich fibrous cinnamon-mahogany sequoia trunk
+    CypressLog = 41,     // Fluted ashy-tan swamp cypress trunk
+    DeadwoodLog = 42,    // Sun-bleached weathered silver-grey deadwood trunk
+    Scaffold = 43,       // Modular medieval rope-lashed timber scaffolding (auto-connects 6-way!)
 };
 
-inline constexpr u8 kMaxBlockId = 30U;
+inline constexpr u8 kMaxBlockId = 43U;
+
+enum class GameMode : u8 {
+    Survival = 0,
+    Creative = 1,
+};
+
+[[nodiscard]] constexpr const char* gameModeName(GameMode mode) noexcept {
+    return (mode == GameMode::Survival) ? "SURVIVAL" : "CREATIVE";
+}
+
+enum class BlockShape : u8 {
+    Full = 0,
+    SlabBottom = 1,
+    SlabTop = 2,
+    WallX = 3,          // Centered vertical slab spanning X: [0..1, 0..1, 0.25..0.75]
+    WallZ = 4,          // Centered vertical slab spanning Z: [0.25..0.75, 0..1, 0..1]
+    VertSlabNorth = 5,  // Flush against -Z side: [0..1, 0..1, 0..0.5]
+    VertSlabSouth = 6,  // Flush against +Z side: [0..1, 0..1, 0.5..1]
+    VertSlabWest = 7,   // Flush against -X side: [0..0.5, 0..1, 0..1]
+    VertSlabEast = 8,   // Flush against +X side: [0.5..1, 0..1, 0..1]
+    StairNorth = 9,     // 2-step stair ascending toward -Z (high back at z in [0..0.5])
+    StairSouth = 10,    // 2-step stair ascending toward +Z (high back at z in [0.5..1])
+    StairWest = 11,     // 2-step stair ascending toward -X (high back at x in [0..0.5])
+    StairEast = 12,     // 2-step stair ascending toward +X (high back at x in [0.5..1])
+    StairTopNorth = 13, // Inverted ceiling stair, drop step at -Z
+    StairTopSouth = 14, // Inverted ceiling stair, drop step at +Z
+    StairTopWest = 15,  // Inverted ceiling stair, drop step at -X
+    StairTopEast = 16,  // Inverted ceiling stair, drop step at +X
+    RoofNorth = 17,     // 45-deg pitched roof rising toward -Z (y=1 at z=0, y=0 at z=1)
+    RoofSouth = 18,     // 45-deg pitched roof rising toward +Z (y=1 at z=1, y=0 at z=0)
+    RoofWest = 19,      // 45-deg pitched roof rising toward -X (y=1 at x=0, y=0 at x=1)
+    RoofEast = 20,      // 45-deg pitched roof rising toward +X (y=1 at x=1, y=0 at x=0)
+    Pillar = 21,        // Centered 0.75m square architectural column; bridges seamlessly into adjacent Walls!
+};
+
+/// Bits 0..7 store Base Material ID (0..255); Bits 8..15 store BlockShape (0..255).
+constexpr u16 kBaseBlockMask = 0x00FFU;
+constexpr u16 kShapeShift = 8U;
+constexpr u16 kShapeMask = 0xFF00U;
+constexpr i32 kPlacementModeCount = 7;
 
 [[nodiscard]] constexpr const char* blockName(BlockId id) noexcept {
-    switch (static_cast<BlockId>(static_cast<u8>(id) & 0x3FU)) {
+    switch (static_cast<BlockId>(static_cast<u16>(id) & kBaseBlockMask)) {
         case BlockId::Air:             return "AIR";
         case BlockId::Grass:           return "GRASS";
         case BlockId::Dirt:            return "DIRT";
@@ -88,36 +141,53 @@ inline constexpr u8 kMaxBlockId = 30U;
         case BlockId::AutumnLeaves:    return "AUTUMN LEAVES";
         case BlockId::Granite:         return "GRANITE";
         case BlockId::Basalt:          return "BASALT";
-        case BlockId::OchreTerracotta: return "OCHRE TERRACOTTA";
-        case BlockId::HeatherGrass:    return "HEATHER MOOR";
+        case BlockId::OchreTerracotta:   return "OCHRE TERRACOTTA";
+        case BlockId::HeatherGrass:      return "HEATHER MOOR";
+        case BlockId::StoneBrick:        return "STONE BRICK";
+        case BlockId::CrackedStoneBrick: return "CRACKED STONE BRICK";
+        case BlockId::Farmland:          return "FARMLAND";
+        case BlockId::OakPlanks:         return "OAK PLANKS";
+        case BlockId::PinePlanks:        return "PINE PLANKS";
+        case BlockId::MapleLog:          return "MAPLE LOG";
+        case BlockId::SakuraLog:         return "SAKURA LOG";
+        case BlockId::AcaciaLog:         return "ACACIA LOG";
+        case BlockId::WillowLog:         return "WILLOW LOG";
+        case BlockId::RedwoodLog:        return "REDWOOD LOG";
+        case BlockId::CypressLog:        return "CYPRESS LOG";
+        case BlockId::DeadwoodLog:       return "DEADWOOD LOG";
+        case BlockId::Scaffold:          return "SCAFFOLD";
     }
     return "UNKNOWN";
 }
 
 enum class BiomeId : u8 {
     Ocean = 0,
-    RockyCoast = 1,
-    Lake = 2,
-    Swamp = 3,
-    Meadow = 4,
-    FlowerValley = 5,
-    TemperateForest = 6,
-    AutumnForest = 7,
-    RedwoodForest = 8,
-    Taiga = 9,
-    HighlandMoor = 10,
-    AlpineTundra = 11,
-    SnowPeaks = 12,
-    Savanna = 13,
-    Desert = 14,
-    Badlands = 15,
+    DeepOcean = 1,
+    Beach = 2,
+    RockyCoast = 3,
+    Lake = 4,
+    Swamp = 5,
+    Meadow = 6,
+    FlowerValley = 7,
+    TemperateForest = 8,
+    AutumnForest = 9,
+    RedwoodForest = 10,
+    Taiga = 11,
+    HighlandMoor = 12,
+    AlpineTundra = 13,
+    SnowPeaks = 14,
+    Savanna = 15,
+    Desert = 16,
+    Badlands = 17,
 };
 
-inline constexpr std::size_t kBiomeCount = 16U;
+inline constexpr std::size_t kBiomeCount = 18U;
 
 [[nodiscard]] constexpr const char* biomeName(BiomeId biome) noexcept {
     switch (biome) {
         case BiomeId::Ocean:           return "OCEAN";
+        case BiomeId::DeepOcean:       return "DEEP OCEAN";
+        case BiomeId::Beach:           return "BEACH";
         case BiomeId::RockyCoast:      return "ROCKY COAST";
         case BiomeId::Lake:            return "LAKE";
         case BiomeId::Swamp:           return "SWAMP";
@@ -137,60 +207,583 @@ inline constexpr std::size_t kBiomeCount = 16U;
     return "MEADOW";
 }
 
-/// Bit 7 marks ANY solid block as a half-height slab; Bit 6 selects Top Slab (y in [0.5..1.0]) vs Bottom Slab ([0.0..0.5]).
-constexpr u8 kBaseBlockMask = 0x3FU;
-constexpr u8 kTopSlabBit = 0x40U;
-constexpr u8 kSlabBit = 0x80U;
-
 [[nodiscard]] constexpr BlockId baseBlock(BlockId id) noexcept {
-    return static_cast<BlockId>(static_cast<u8>(id) & kBaseBlockMask);
-}
-
-[[nodiscard]] constexpr bool isSlab(BlockId id) noexcept {
-    return (static_cast<u8>(id) & kSlabBit) != 0U && baseBlock(id) != BlockId::Air;
-}
-
-[[nodiscard]] constexpr bool isTopSlab(BlockId id) noexcept {
-    return isSlab(id) && (static_cast<u8>(id) & kTopSlabBit) != 0U;
-}
-
-[[nodiscard]] constexpr bool isBottomSlab(BlockId id) noexcept {
-    return isSlab(id) && (static_cast<u8>(id) & kTopSlabBit) == 0U;
-}
-
-[[nodiscard]] constexpr BlockId makeSlab(BlockId id) noexcept {
-    const BlockId base = baseBlock(id);
-    if (base == BlockId::Air) {
-        return BlockId::Air;
-    }
-    return static_cast<BlockId>(static_cast<u8>(base) | kSlabBit);
-}
-
-[[nodiscard]] constexpr BlockId makeTopSlab(BlockId id) noexcept {
-    const BlockId base = baseBlock(id);
-    if (base == BlockId::Air) {
-        return BlockId::Air;
-    }
-    return static_cast<BlockId>(static_cast<u8>(base) | kSlabBit | kTopSlabBit);
+    return static_cast<BlockId>(static_cast<u16>(id) & kBaseBlockMask);
 }
 
 [[nodiscard]] constexpr bool isSolidBlock(BlockId id) noexcept {
     return baseBlock(id) != BlockId::Air;
 }
 
+[[nodiscard]] constexpr bool isLogBlock(BlockId id) noexcept {
+    switch (baseBlock(id)) {
+        case BlockId::OakLog:
+        case BlockId::PineLog:
+        case BlockId::BirchLog:
+        case BlockId::MapleLog:
+        case BlockId::SakuraLog:
+        case BlockId::AcaciaLog:
+        case BlockId::WillowLog:
+        case BlockId::RedwoodLog:
+        case BlockId::CypressLog:
+        case BlockId::DeadwoodLog:
+            return true;
+        default:
+            return false;
+    }
+}
+
+[[nodiscard]] constexpr BlockShape blockShape(BlockId id) noexcept {
+    if (!isSolidBlock(id)) {
+        return BlockShape::Full;
+    }
+    const u8 raw = static_cast<u8>((static_cast<u16>(id) & kShapeMask) >> kShapeShift);
+    return (raw <= static_cast<u8>(BlockShape::Pillar))
+        ? static_cast<BlockShape>(raw)
+        : BlockShape::Full;
+}
+
+[[nodiscard]] constexpr BlockId makeBlockWithShape(BlockId id, BlockShape shape) noexcept {
+    const BlockId base = baseBlock(id);
+    if (base == BlockId::Air) {
+        return BlockId::Air;
+    }
+    return static_cast<BlockId>(
+        static_cast<u16>(base) | (static_cast<u16>(shape) << kShapeShift));
+}
+
+[[nodiscard]] constexpr bool isSlab(BlockId id) noexcept {
+    if (!isSolidBlock(id)) {
+        return false;
+    }
+    const BlockShape s = blockShape(id);
+    return s == BlockShape::SlabBottom || s == BlockShape::SlabTop;
+}
+
+[[nodiscard]] constexpr bool isTopSlab(BlockId id) noexcept {
+    return isSolidBlock(id) && blockShape(id) == BlockShape::SlabTop;
+}
+
+[[nodiscard]] constexpr bool isBottomSlab(BlockId id) noexcept {
+    return isSolidBlock(id) && blockShape(id) == BlockShape::SlabBottom;
+}
+
+[[nodiscard]] constexpr bool isWall(BlockId id) noexcept {
+    if (!isSolidBlock(id)) {
+        return false;
+    }
+    const BlockShape s = blockShape(id);
+    return s == BlockShape::WallX || s == BlockShape::WallZ;
+}
+
+[[nodiscard]] constexpr bool isVertSlab(BlockId id) noexcept {
+    if (!isSolidBlock(id)) {
+        return false;
+    }
+    const BlockShape s = blockShape(id);
+    return s == BlockShape::VertSlabNorth || s == BlockShape::VertSlabSouth ||
+           s == BlockShape::VertSlabWest || s == BlockShape::VertSlabEast;
+}
+
+[[nodiscard]] constexpr bool isBottomStair(BlockId id) noexcept {
+    if (!isSolidBlock(id)) {
+        return false;
+    }
+    const BlockShape s = blockShape(id);
+    return s == BlockShape::StairNorth || s == BlockShape::StairSouth ||
+           s == BlockShape::StairWest || s == BlockShape::StairEast;
+}
+
+[[nodiscard]] constexpr bool isTopStair(BlockId id) noexcept {
+    if (!isSolidBlock(id)) {
+        return false;
+    }
+    const BlockShape s = blockShape(id);
+    return s == BlockShape::StairTopNorth || s == BlockShape::StairTopSouth ||
+           s == BlockShape::StairTopWest || s == BlockShape::StairTopEast;
+}
+
+[[nodiscard]] constexpr bool isStair(BlockId id) noexcept {
+    return isBottomStair(id) || isTopStair(id);
+}
+
+[[nodiscard]] constexpr bool isRoof(BlockId id) noexcept {
+    if (!isSolidBlock(id)) {
+        return false;
+    }
+    const BlockShape s = blockShape(id);
+    return s == BlockShape::RoofNorth || s == BlockShape::RoofSouth ||
+           s == BlockShape::RoofWest || s == BlockShape::RoofEast;
+}
+
+[[nodiscard]] constexpr bool isPillar(BlockId id) noexcept {
+    return isSolidBlock(id) && blockShape(id) == BlockShape::Pillar;
+}
+
+[[nodiscard]] constexpr BlockId makeSlab(BlockId id) noexcept {
+    return makeBlockWithShape(id, BlockShape::SlabBottom);
+}
+
+[[nodiscard]] constexpr BlockId makeTopSlab(BlockId id) noexcept {
+    return makeBlockWithShape(id, BlockShape::SlabTop);
+}
+
+[[nodiscard]] constexpr BlockId makeWall(BlockId id, bool alongZ = false) noexcept {
+    return makeBlockWithShape(id, alongZ ? BlockShape::WallZ : BlockShape::WallX);
+}
+
+[[nodiscard]] constexpr BlockId makeVertSlab(
+    BlockId id,
+    BlockShape dir = BlockShape::VertSlabNorth) noexcept {
+    const BlockShape validDir =
+        (dir == BlockShape::VertSlabNorth || dir == BlockShape::VertSlabSouth ||
+         dir == BlockShape::VertSlabWest || dir == BlockShape::VertSlabEast)
+            ? dir
+            : BlockShape::VertSlabNorth;
+    return makeBlockWithShape(id, validDir);
+}
+
+[[nodiscard]] constexpr BlockId makeStair(
+    BlockId id,
+    BlockShape dir = BlockShape::StairNorth) noexcept {
+    const bool valid =
+        (dir == BlockShape::StairNorth || dir == BlockShape::StairSouth ||
+         dir == BlockShape::StairWest || dir == BlockShape::StairEast ||
+         dir == BlockShape::StairTopNorth || dir == BlockShape::StairTopSouth ||
+         dir == BlockShape::StairTopWest || dir == BlockShape::StairTopEast);
+    return makeBlockWithShape(id, valid ? dir : BlockShape::StairNorth);
+}
+
+[[nodiscard]] constexpr BlockId makeRoof(
+    BlockId id,
+    BlockShape dir = BlockShape::RoofNorth) noexcept {
+    const bool valid =
+        (dir == BlockShape::RoofNorth || dir == BlockShape::RoofSouth ||
+         dir == BlockShape::RoofWest || dir == BlockShape::RoofEast);
+    return makeBlockWithShape(id, valid ? dir : BlockShape::RoofNorth);
+}
+
+[[nodiscard]] constexpr BlockId makePillar(BlockId id) noexcept {
+    return makeBlockWithShape(id, BlockShape::Pillar);
+}
+
+/// Normalizes orientation variants into their canonical Hotbar/item placement shape.
+[[nodiscard]] constexpr BlockId canonicalItemBlock(BlockId id) noexcept {
+    if (!isSolidBlock(id)) {
+        return BlockId::Air;
+    }
+    if (isSlab(id)) {
+        return makeSlab(id);
+    }
+    if (isWall(id)) {
+        return makeWall(id, false);
+    }
+    if (isPillar(id)) {
+        return makePillar(id);
+    }
+    if (isVertSlab(id)) {
+        return makeVertSlab(id, BlockShape::VertSlabNorth);
+    }
+    if (isStair(id)) {
+        return makeStair(id, BlockShape::StairNorth);
+    }
+    if (isRoof(id)) {
+        return makeRoof(id, BlockShape::RoofNorth);
+    }
+    return baseBlock(id);
+}
+
+/// Maps a block's shape into the 7-mode radial wheel index (0=Full, 1=Slab, 2=Wall, 3=Pillar, 4=VertSlab, 5=Stair, 6=Roof).
+[[nodiscard]] constexpr i32 blockPlacementModeIndex(BlockId id) noexcept {
+    if (isSlab(id)) return 1;
+    if (isWall(id)) return 2;
+    if (isPillar(id)) return 3;
+    if (isVertSlab(id)) return 4;
+    if (isStair(id)) return 5;
+    if (isRoof(id)) return 6;
+    return 0;
+}
+
+[[nodiscard]] constexpr BlockId makeBlockForPlacementMode(BlockId id, i32 modeIndex) noexcept {
+    switch (modeIndex) {
+        case 1:  return makeSlab(id);
+        case 2:  return makeWall(id, false);
+        case 3:  return makePillar(id);
+        case 4:  return makeVertSlab(id, BlockShape::VertSlabNorth);
+        case 5:  return makeStair(id, BlockShape::StairNorth);
+        case 6:  return makeRoof(id, BlockShape::RoofNorth);
+        default: return baseBlock(id);
+    }
+}
+
 [[nodiscard]] constexpr bool isFullBlock(BlockId id) noexcept {
-    return isSolidBlock(id) && !isSlab(id);
+    return isSolidBlock(id) && blockShape(id) == BlockShape::Full;
+}
+
+[[nodiscard]] constexpr bool isTilledFarmland(BlockId id) noexcept {
+    return baseBlock(id) == BlockId::Farmland && blockShape(id) == BlockShape::Full;
+}
+
+[[nodiscard]] constexpr bool isScaffold(BlockId id) noexcept {
+    return baseBlock(id) == BlockId::Scaffold;
+}
+
+struct BlockLocalBounds {
+    f32 minX = 0.0f;
+    f32 minY = 0.0f;
+    f32 minZ = 0.0f;
+    f32 maxX = 1.0f;
+    f32 maxY = 1.0f;
+    f32 maxZ = 1.0f;
+};
+
+struct BlockBoxList {
+    BlockLocalBounds boxes[5]{};
+    u8 count = 0U;
+
+    constexpr void push(const BlockLocalBounds& b) noexcept {
+        if (count < 5U) {
+            boxes[count++] = b;
+        }
+    }
+};
+
+enum class CornerKind : u8 {
+    Straight = 0,
+    OuterLeft = 1,
+    OuterRight = 2,
+    InnerLeft = 3,
+    InnerRight = 4,
+};
+
+[[nodiscard]] constexpr BlockLocalBounds blockLocalBounds(BlockId id) noexcept {
+    if (!isSolidBlock(id)) {
+        return BlockLocalBounds{0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    }
+    if (isTilledFarmland(id)) {
+        return {0.0f, 0.0f, 0.0f, 1.0f, 0.94f, 1.0f};
+    }
+    if (isScaffold(id) && blockShape(id) == BlockShape::Full) {
+        return {0.0f, 0.0f, 0.0f, 1.0f, 0.96f, 1.0f};
+    }
+    switch (blockShape(id)) {
+        case BlockShape::Full:          return {0.0f,  0.0f, 0.0f,  1.0f,  1.0f, 1.0f};
+        case BlockShape::SlabBottom:    return {0.0f,  0.0f, 0.0f,  1.0f,  0.5f, 1.0f};
+        case BlockShape::SlabTop:       return {0.0f,  0.5f, 0.0f,  1.0f,  1.0f, 1.0f};
+        case BlockShape::WallX:         return {0.0f,  0.0f, 0.25f, 1.0f,  1.0f, 0.75f};
+        case BlockShape::WallZ:         return {0.25f, 0.0f, 0.0f,  0.75f, 1.0f, 1.0f};
+        case BlockShape::VertSlabNorth: return {0.0f,  0.0f, 0.0f,  1.0f,  1.0f, 0.5f};
+        case BlockShape::VertSlabSouth: return {0.0f,  0.0f, 0.5f,  1.0f,  1.0f, 1.0f};
+        case BlockShape::VertSlabWest:  return {0.0f,  0.0f, 0.0f,  0.5f,  1.0f, 1.0f};
+        case BlockShape::VertSlabEast:  return {0.5f,  0.0f, 0.0f,  1.0f,  1.0f, 1.0f};
+        case BlockShape::Pillar:        return {0.125f, 0.0f, 0.125f, 0.875f, 1.0f, 0.875f};
+        case BlockShape::StairNorth:
+        case BlockShape::StairSouth:
+        case BlockShape::StairWest:
+        case BlockShape::StairEast:
+        case BlockShape::StairTopNorth:
+        case BlockShape::StairTopSouth:
+        case BlockShape::StairTopWest:
+        case BlockShape::StairTopEast:
+        case BlockShape::RoofNorth:
+        case BlockShape::RoofSouth:
+        case BlockShape::RoofWest:
+        case BlockShape::RoofEast:
+            return {0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f};
+    }
+    return {0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f};
+}
+
+/// Returns cardinal horizontal facing (fx, fz) toward the HIGH back side for Stair or Roof shapes.
+constexpr void directionalFacingXZ(BlockShape shape, i32& outFx, i32& outFz) noexcept {
+    switch (shape) {
+        case BlockShape::StairNorth:
+        case BlockShape::StairTopNorth:
+        case BlockShape::RoofNorth:
+            outFx = 0; outFz = -1; return;
+        case BlockShape::StairSouth:
+        case BlockShape::StairTopSouth:
+        case BlockShape::RoofSouth:
+            outFx = 0; outFz = 1; return;
+        case BlockShape::StairWest:
+        case BlockShape::StairTopWest:
+        case BlockShape::RoofWest:
+            outFx = -1; outFz = 0; return;
+        case BlockShape::StairEast:
+        case BlockShape::StairTopEast:
+        case BlockShape::RoofEast:
+            outFx = 1; outFz = 0; return;
+        default:
+            outFx = 0; outFz = -1; return;
+    }
+}
+
+/// Returns true when a Wall should automatically connect its arm to horizontal neighbor `nb` at (dirX, dirZ).
+[[nodiscard]] constexpr bool wallConnectsToNeighbor(BlockId nb, i32 dirX, i32 dirZ) noexcept {
+    if (!isSolidBlock(nb)) {
+        return false;
+    }
+    if (isWall(nb) || isPillar(nb) || isFullBlock(nb)) {
+        return true;
+    }
+    if (isVertSlab(nb)) {
+        const BlockLocalBounds b = blockLocalBounds(nb);
+        if (dirX == 1)  return b.minX <= 0.01f && b.minZ <= 0.26f && b.maxZ >= 0.74f;
+        if (dirX == -1) return b.maxX >= 0.99f && b.minZ <= 0.26f && b.maxZ >= 0.74f;
+        if (dirZ == 1)  return b.minZ <= 0.01f && b.minX <= 0.26f && b.maxX >= 0.74f;
+        if (dirZ == -1) return b.maxZ >= 0.99f && b.minX <= 0.26f && b.maxX >= 0.74f;
+    }
+    return false;
+}
+
+/// Resolves exact non-overlapping sub-boxes for a Wall block with automatic L-corner, T-junction, and +-cross joining!
+[[nodiscard]] constexpr BlockBoxList resolveWallBoxes(
+    BlockId wallId,
+    BlockId nbN,
+    BlockId nbS,
+    BlockId nbW,
+    BlockId nbE) noexcept {
+    BlockBoxList out{};
+    const bool cN = wallConnectsToNeighbor(nbN, 0, -1);
+    const bool cS = wallConnectsToNeighbor(nbS, 0,  1);
+    const bool cW = wallConnectsToNeighbor(nbW, -1, 0);
+    const bool cE = wallConnectsToNeighbor(nbE,  1, 0);
+    const bool hasX = cW || cE;
+    const bool hasZ = cN || cS;
+
+    if (!hasX && !hasZ) {
+        // Isolated wall preserves its placed orientation
+        out.push(blockLocalBounds(wallId));
+        return out;
+    }
+    if (hasX && !hasZ) {
+        // Pure X run (straight or end-cap)
+        out.push(BlockLocalBounds{0.0f, 0.0f, 0.25f, 1.0f, 1.0f, 0.75f});
+        return out;
+    }
+    if (!hasX && hasZ) {
+        // Pure Z run (straight or end-cap)
+        out.push(BlockLocalBounds{0.25f, 0.0f, 0.0f, 0.75f, 1.0f, 1.0f});
+        return out;
+    }
+
+    // L-corner, T-junction, or +-cross: center core + ONLY connected arms (zero overhang!)
+    out.push(BlockLocalBounds{0.25f, 0.0f, 0.25f, 0.75f, 1.0f, 0.75f});
+    if (cN) out.push(BlockLocalBounds{0.25f, 0.0f, 0.00f, 0.75f, 1.0f, 0.25f});
+    if (cS) out.push(BlockLocalBounds{0.25f, 0.0f, 0.75f, 0.75f, 1.0f, 1.00f});
+    if (cW) out.push(BlockLocalBounds{0.00f, 0.0f, 0.25f, 0.25f, 1.0f, 0.75f});
+    if (cE) out.push(BlockLocalBounds{0.75f, 0.0f, 0.25f, 1.00f, 1.0f, 0.75f});
+    return out;
+}
+
+/// Resolves sub-boxes for a Pillar (0.75m square column) + automatic 0.5m bridge arms into any adjacent Wall!
+[[nodiscard]] constexpr BlockBoxList resolvePillarBoxes(
+    BlockId nbN,
+    BlockId nbS,
+    BlockId nbW,
+    BlockId nbE) noexcept {
+    BlockBoxList out{};
+    out.push(BlockLocalBounds{0.125f, 0.0f, 0.125f, 0.875f, 1.0f, 0.875f});
+    if (isWall(nbN)) out.push(BlockLocalBounds{0.25f, 0.0f, 0.000f, 0.75f, 1.0f, 0.125f});
+    if (isWall(nbS)) out.push(BlockLocalBounds{0.25f, 0.0f, 0.875f, 0.75f, 1.0f, 1.000f});
+    if (isWall(nbW)) out.push(BlockLocalBounds{0.000f, 0.0f, 0.25f, 0.125f, 1.0f, 0.75f});
+    if (isWall(nbE)) out.push(BlockLocalBounds{0.875f, 0.0f, 0.25f, 1.000f, 1.0f, 0.75f});
+    return out;
+}
+
+/// Resolves Outer/Inner corner joining for Stairs (matching top/bottom) and Pitched Roofs!
+[[nodiscard]] constexpr CornerKind resolveDirectionalCorner(
+    BlockId id,
+    BlockId nbN,
+    BlockId nbS,
+    BlockId nbW,
+    BlockId nbE) noexcept {
+    const bool stairMode = isStair(id);
+    const bool roofMode = isRoof(id);
+    if (!stairMode && !roofMode) {
+        return CornerKind::Straight;
+    }
+    const bool topStair = isTopStair(id);
+    auto sameFamily = [&](BlockId nb) noexcept -> bool {
+        if (roofMode) return isRoof(nb);
+        return topStair ? isTopStair(nb) : isBottomStair(nb);
+    };
+    auto neighborAt = [&](i32 dx, i32 dz) noexcept -> BlockId {
+        if (dz == -1) return nbN;
+        if (dz ==  1) return nbS;
+        if (dx == -1) return nbW;
+        return nbE;
+    };
+
+    i32 fx = 0, fz = -1;
+    directionalFacingXZ(blockShape(id), fx, fz);
+    const i32 rx = -fz;
+    const i32 rz =  fx;
+    const i32 lx =  fz;
+    const i32 lz = -fx;
+
+    // 1) Check Back neighbor for Outer Corner (hip / outside stair corner)
+    const BlockId backNb = neighborAt(fx, fz);
+    if (sameFamily(backNb)) {
+        i32 bfx = 0, bfz = -1;
+        directionalFacingXZ(blockShape(backNb), bfx, bfz);
+        if (bfx == lx && bfz == lz) {
+            const BlockId rightNb = neighborAt(rx, rz);
+            if (!(sameFamily(rightNb) && blockShape(rightNb) == blockShape(id))) {
+                return CornerKind::OuterLeft;
+            }
+        } else if (bfx == rx && bfz == rz) {
+            const BlockId leftNb = neighborAt(lx, lz);
+            if (!(sameFamily(leftNb) && blockShape(leftNb) == blockShape(id))) {
+                return CornerKind::OuterRight;
+            }
+        }
+    }
+
+    // 2) Check Front neighbor for Inner Corner (valley / inside stair corner)
+    const BlockId frontNb = neighborAt(-fx, -fz);
+    if (sameFamily(frontNb)) {
+        i32 ffx = 0, ffz = -1;
+        directionalFacingXZ(blockShape(frontNb), ffx, ffz);
+        if (ffx == lx && ffz == lz) {
+            const BlockId leftNb = neighborAt(lx, lz);
+            if (!(sameFamily(leftNb) && blockShape(leftNb) == blockShape(id))) {
+                return CornerKind::InnerLeft;
+            }
+        } else if (ffx == rx && ffz == rz) {
+            const BlockId rightNb = neighborAt(rx, rz);
+            if (!(sameFamily(rightNb) && blockShape(rightNb) == blockShape(id))) {
+                return CornerKind::InnerRight;
+            }
+        }
+    }
+    return CornerKind::Straight;
+}
+
+/// Transforms canonical local (u in [0..1] Left->Right, v in [0..1] Back->Front) into voxel (lx, lz).
+constexpr void directionalUvToLocalXZ(BlockShape shape, f32 u, f32 v, f32& outX, f32& outZ) noexcept {
+    switch (shape) {
+        case BlockShape::StairNorth:
+        case BlockShape::StairTopNorth:
+        case BlockShape::RoofNorth:
+            outX = u; outZ = v; return;
+        case BlockShape::StairSouth:
+        case BlockShape::StairTopSouth:
+        case BlockShape::RoofSouth:
+            outX = 1.0f - u; outZ = 1.0f - v; return;
+        case BlockShape::StairEast:
+        case BlockShape::StairTopEast:
+        case BlockShape::RoofEast:
+            outX = 1.0f - v; outZ = u; return;
+        case BlockShape::StairWest:
+        case BlockShape::StairTopWest:
+        case BlockShape::RoofWest:
+            outX = v; outZ = 1.0f - u; return;
+        default:
+            outX = u; outZ = v; return;
+    }
+}
+
+/// Inverse transform from voxel (lx, lz) into canonical directional (u Left->Right, v Back->Front).
+constexpr void localXZToDirectionalUv(BlockShape shape, f32 lx, f32 lz, f32& outU, f32& outV) noexcept {
+    switch (shape) {
+        case BlockShape::StairNorth:
+        case BlockShape::StairTopNorth:
+        case BlockShape::RoofNorth:
+            outU = lx; outV = lz; return;
+        case BlockShape::StairSouth:
+        case BlockShape::StairTopSouth:
+        case BlockShape::RoofSouth:
+            outU = 1.0f - lx; outV = 1.0f - lz; return;
+        case BlockShape::StairEast:
+        case BlockShape::StairTopEast:
+        case BlockShape::RoofEast:
+            outU = lz; outV = 1.0f - lx; return;
+        case BlockShape::StairWest:
+        case BlockShape::StairTopWest:
+        case BlockShape::RoofWest:
+            outU = 1.0f - lz; outV = lx; return;
+        default:
+            outU = lx; outV = lz; return;
+    }
+}
+
+/// Converts a canonical (u0..u1, y0..y1, v0..v1) box into a voxel-space BlockLocalBounds for any Stair/Roof facing.
+[[nodiscard]] constexpr BlockLocalBounds directionalBoxToLocal(
+    BlockShape shape,
+    f32 u0, f32 u1,
+    f32 y0, f32 y1,
+    f32 v0, f32 v1) noexcept {
+    f32 ax = 0.0f, az = 0.0f, bx = 0.0f, bz = 0.0f;
+    directionalUvToLocalXZ(shape, u0, v0, ax, az);
+    directionalUvToLocalXZ(shape, u1, v1, bx, bz);
+    const f32 minX = (ax < bx) ? ax : bx;
+    const f32 maxX = (ax < bx) ? bx : ax;
+    const f32 minZ = (az < bz) ? az : bz;
+    const f32 maxZ = (az < bz) ? bz : az;
+    return BlockLocalBounds{minX, y0, minZ, maxX, y1, maxZ};
+}
+
+/// Resolves exact Stair sub-boxes for collision & raycasting (2-3 minimal boxes).
+[[nodiscard]] constexpr BlockBoxList resolveStairCollisionBoxes(BlockId id, CornerKind corner) noexcept {
+    BlockBoxList out{};
+    const BlockShape sh = blockShape(id);
+    const bool inv = isTopStair(id);
+    const f32 baseY0 = inv ? 0.5f : 0.0f;
+    const f32 baseY1 = inv ? 1.0f : 0.5f;
+    const f32 stepY0 = inv ? 0.0f : 0.5f;
+    const f32 stepY1 = inv ? 0.5f : 1.0f;
+
+    out.push(BlockLocalBounds{0.0f, baseY0, 0.0f, 1.0f, baseY1, 1.0f});
+    switch (corner) {
+        case CornerKind::Straight:
+            out.push(directionalBoxToLocal(sh, 0.0f, 1.0f, stepY0, stepY1, 0.0f, 0.5f));
+            break;
+        case CornerKind::OuterLeft:
+            out.push(directionalBoxToLocal(sh, 0.0f, 0.5f, stepY0, stepY1, 0.0f, 0.5f));
+            break;
+        case CornerKind::OuterRight:
+            out.push(directionalBoxToLocal(sh, 0.5f, 1.0f, stepY0, stepY1, 0.0f, 0.5f));
+            break;
+        case CornerKind::InnerLeft:
+            out.push(directionalBoxToLocal(sh, 0.0f, 1.0f, stepY0, stepY1, 0.0f, 0.5f));
+            out.push(directionalBoxToLocal(sh, 0.0f, 0.5f, stepY0, stepY1, 0.5f, 1.0f));
+            break;
+        case CornerKind::InnerRight:
+            out.push(directionalBoxToLocal(sh, 0.0f, 1.0f, stepY0, stepY1, 0.0f, 0.5f));
+            out.push(directionalBoxToLocal(sh, 0.5f, 1.0f, stepY0, stepY1, 0.5f, 1.0f));
+            break;
+    }
+    return out;
+}
+
+/// Exact analytical height in [0..1] of a 45-degree Pitched Roof (including Hip & Valley corners) at local (lx, lz).
+[[nodiscard]] constexpr f32 roofSurfaceY(
+    BlockShape shape,
+    CornerKind corner,
+    f32 lx,
+    f32 lz) noexcept {
+    f32 u = 0.0f, v = 0.0f;
+    localXZToDirectionalUv(shape, lx, lz, u, v);
+    const f32 cu = (u < 0.0f) ? 0.0f : ((u > 1.0f) ? 1.0f : u);
+    const f32 cv = (v < 0.0f) ? 0.0f : ((v > 1.0f) ? 1.0f : v);
+    const f32 backSlope = 1.0f - cv;
+    switch (corner) {
+        case CornerKind::Straight:   return backSlope;
+        case CornerKind::OuterLeft:  return (backSlope < (1.0f - cu)) ? backSlope : (1.0f - cu);
+        case CornerKind::OuterRight: return (backSlope < cu) ? backSlope : cu;
+        case CornerKind::InnerLeft:  return (backSlope > (1.0f - cu)) ? backSlope : (1.0f - cu);
+        case CornerKind::InnerRight: return (backSlope > cu) ? backSlope : cu;
+    }
+    return backSlope;
 }
 
 [[nodiscard]] constexpr f32 blockMinHeight(BlockId id) noexcept {
-    return isTopSlab(id) ? 0.5f : 0.0f;
+    return blockLocalBounds(id).minY;
 }
 
 [[nodiscard]] constexpr f32 blockTopHeight(BlockId id) noexcept {
-    if (!isSolidBlock(id)) {
-        return 0.0f;
-    }
-    return isBottomSlab(id) ? 0.5f : 1.0f;
+    return blockLocalBounds(id).maxY;
 }
 
 struct ChunkCoord {

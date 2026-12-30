@@ -102,7 +102,8 @@ void ChunkWorld::workerLoop(std::stop_token stoken) {
                 *meshTask.chunk,
                 meshTask.coord,
                 meshTask.neighbors,
-                meshTask.column.get());
+                meshTask.column.get(),
+                meshTask.skipWorldBlock);
             std::scoped_lock lock(resultMutex_);
             meshResults_.push_back(CompletedChunkMesh{meshTask.coord, std::move(mesh)});
         } else if (hasCol) {
@@ -164,6 +165,7 @@ void ChunkWorld::workerLoop(std::stop_token stoken) {
 
                 BuiltTreeData td{};
                 td.key = tp.key;
+                td.species = tp.species;
                 td.column = decoTask.coord;
                 td.basePos = basePos;
                 td.boundsMin = basePos + glm::vec3{-treeR, -0.5f, -treeR};
@@ -176,6 +178,7 @@ void ChunkWorld::workerLoop(std::stop_token stoken) {
                 td.baseTrunkRadius = skel.branches.empty()
                     ? (0.24f * tScale)
                     : std::max(0.16f, skel.branches[0].radiusStart);
+                td.trunkHeight = std::max(2.4f, skel.trunkColliderHeight);
                 td.yawRad = tp.yawRad;
 
                 td.branches.reserve(skel.branches.size());
@@ -203,6 +206,19 @@ void ChunkWorld::workerLoop(std::stop_token stoken) {
                 deco.trees.push_back(std::move(td));
             }
 
+            std::vector<TreeStickAnchor> stickAnchors;
+            stickAnchors.reserve(deco.trees.size());
+            for (const BuiltTreeData& td : deco.trees) {
+                stickAnchors.push_back(TreeStickAnchor{
+                    td.key,
+                    td.basePos,
+                    td.baseTrunkRadius,
+                    td.treeRadius,
+                    td.barkColor,
+                });
+            }
+            deco.groundProps = generateColumnGroundProps(static_cast<u32>(worldSeed), *decoTask.column, stickAnchors, seaLevelY);
+
             std::scoped_lock lock(resultMutex_);
             decoResults_.push_back(std::move(deco));
         }
@@ -225,6 +241,7 @@ void ChunkWorld::scheduleMesh(ChunkCoord coord) {
     task.coord = coord;
     task.chunk = it->second;
     task.column = colIt->second;
+    task.skipWorldBlock = carvedVisualBlock_;
     for (std::size_t i = 0; i < 6U; ++i) {
         const ChunkCoord nc{
             coord.x + kFaceOffsets[i].x,
@@ -300,6 +317,19 @@ void ChunkWorld::updateStreaming(
         genInFlight_.erase(res.coord);
         if (std::abs(res.coord.y - center.y) > unloadV || isOutOfDirectionalRange(res.coord.x, res.coord.z, 3)) {
             continue; // Discard zombie chunk generated after camera flew away!
+        }
+        // Overlay any persistent player block edits saved for this chunk (even in sky/underground chunks!)
+        if (const auto edIt = blockEdits_.find(res.coord); edIt != blockEdits_.end() && !edIt->second.empty()) {
+            auto patched = res.chunk ? std::make_shared<Chunk>(*res.chunk) : std::make_shared<Chunk>();
+            for (const auto& [localIdx, bid] : edIt->second) {
+                const i32 ly = static_cast<i32>(localIdx / static_cast<u16>(kChunkSize * kChunkSize));
+                const i32 rem = static_cast<i32>(localIdx % static_cast<u16>(kChunkSize * kChunkSize));
+                const i32 lz = rem / kChunkSize;
+                const i32 lx = rem % kChunkSize;
+                patched->set(lx, ly, lz, bid);
+            }
+            patched->recomputeSolidCount();
+            res.chunk = patched->isAllAir() ? nullptr : std::move(patched);
         }
         if (!res.chunk) {
             emptyAirChunks_.insert(res.coord);
@@ -388,10 +418,14 @@ void ChunkWorld::updateStreaming(
                 continue;
             }
             const auto& col = colIt->second;
-            // ONLY generate visible surface-band vertical chunks [minSurfaceY-8 .. maxSurfaceY+6]!
-            // Skipping 10 layers of buried invisible underground rock makes terrain load 4-5x faster & cuts RAM 75%!
-            const i32 minSurfaceCy = floorDiv(col->minSurfaceY - 8, kChunkSize);
-            const i32 maxSolidCy = floorDiv(col->maxSurfaceY + 6, kChunkSize);
+            // ONLY generate visible surface-band vertical chunks [minSurfaceY-8 .. maxSurfaceY+6],
+            // automatically expanded to include any player-edited sky towers or deep mines!
+            i32 minSurfaceCy = floorDiv(col->minSurfaceY - 8, kChunkSize);
+            i32 maxSolidCy = floorDiv(col->maxSurfaceY + 6, kChunkSize);
+            if (const auto rngIt = editedColCyRange_.find(colCoord); rngIt != editedColCyRange_.end()) {
+                minSurfaceCy = std::min(minSurfaceCy, rngIt->second.first);
+                maxSolidCy = std::max(maxSolidCy, rngIt->second.second);
+            }
 
             const i32 minCy = std::max(center.y - vRad, minSurfaceCy);
             const i32 maxCy = std::min(center.y + vRad, maxSolidCy);
@@ -603,6 +637,17 @@ bool ChunkWorld::setBlock(
         return false;
     }
 
+    // Record sparse persistent delta so unloading/reloading chunks or saving the world retains this edit 100%!
+    const u16 localIdx = static_cast<u16>((ly * kChunkSize + lz) * kChunkSize + lx);
+    blockEdits_[cc][localIdx] = newId;
+    const ColumnCoord editCol{cc.x, cc.z};
+    if (const auto rngIt = editedColCyRange_.find(editCol); rngIt != editedColCyRange_.end()) {
+        rngIt->second.first = std::min(rngIt->second.first, cc.y);
+        rngIt->second.second = std::max(rngIt->second.second, cc.y);
+    } else {
+        editedColCyRange_.emplace(editCol, std::pair<i32, i32>{cc.y, cc.y});
+    }
+
     // Copy-on-Write clone so worker threads holding old immutable Chunk snapshots remain 100% race-free!
     std::shared_ptr<Chunk> nextChunk = (existingIt != chunks_.end() && existingIt->second)
         ? std::make_shared<Chunk>(*existingIt->second)
@@ -639,7 +684,7 @@ bool ChunkWorld::setBlock(
         }
         const auto colIt = columns_.find(ColumnCoord{target.x, target.z});
         const SurfaceColumn* colPtr = (colIt != columns_.end() && colIt->second) ? colIt->second.get() : nullptr;
-        ChunkMeshData mesh = buildChunkMesh(*it->second, target, nb, colPtr);
+        ChunkMeshData mesh = buildChunkMesh(*it->second, target, nb, colPtr, carvedVisualBlock_);
         outImmediateMeshes.push_back(CompletedChunkMesh{target, std::move(mesh)});
         dirtyMeshes_.erase(target);
     };
@@ -657,6 +702,122 @@ bool ChunkWorld::setBlock(
     if (lz == kChunkSize - 1) rebuildImmediate(ChunkCoord{cc.x, cc.y, cc.z + 1});
 
     return true;
+}
+
+void ChunkWorld::loadBlockEdits(const std::vector<SavedBlockEdit>& edits) {
+    for (const SavedBlockEdit& e : edits) {
+        const ChunkCoord cc{
+            floorDiv(e.x, kChunkSize),
+            floorDiv(e.y, kChunkSize),
+            floorDiv(e.z, kChunkSize),
+        };
+        const i32 lx = e.x - cc.x * kChunkSize;
+        const i32 ly = e.y - cc.y * kChunkSize;
+        const i32 lz = e.z - cc.z * kChunkSize;
+        const u16 localIdx = static_cast<u16>((ly * kChunkSize + lz) * kChunkSize + lx);
+        blockEdits_[cc][localIdx] = e.block;
+        const ColumnCoord editCol{cc.x, cc.z};
+        if (const auto rngIt = editedColCyRange_.find(editCol); rngIt != editedColCyRange_.end()) {
+            rngIt->second.first = std::min(rngIt->second.first, cc.y);
+            rngIt->second.second = std::max(rngIt->second.second, cc.y);
+        } else {
+            editedColCyRange_.emplace(editCol, std::pair<i32, i32>{cc.y, cc.y});
+        }
+        emptyAirChunks_.erase(cc);
+        if (const auto it = chunks_.find(cc); it != chunks_.end() && it->second) {
+            auto patched = std::make_shared<Chunk>(*it->second);
+            patched->set(lx, ly, lz, e.block);
+            patched->recomputeSolidCount();
+            if (patched->isAllAir()) {
+                chunks_.erase(cc);
+                emptyAirChunks_.insert(cc);
+            } else {
+                chunks_[cc] = std::move(patched);
+                dirtyMeshes_.insert(cc);
+            }
+        }
+    }
+}
+
+std::vector<SavedBlockEdit> ChunkWorld::exportBlockEdits() const {
+    std::vector<SavedBlockEdit> out;
+    std::size_t total = 0U;
+    for (const auto& [cc, map] : blockEdits_) {
+        total += map.size();
+    }
+    out.reserve(total);
+    for (const auto& [cc, map] : blockEdits_) {
+        const i32 bx = cc.x * kChunkSize;
+        const i32 by = cc.y * kChunkSize;
+        const i32 bz = cc.z * kChunkSize;
+        for (const auto& [localIdx, bid] : map) {
+            const i32 ly = static_cast<i32>(localIdx / static_cast<u16>(kChunkSize * kChunkSize));
+            const i32 rem = static_cast<i32>(localIdx % static_cast<u16>(kChunkSize * kChunkSize));
+            const i32 lz = rem / kChunkSize;
+            const i32 lx = rem % kChunkSize;
+            out.push_back(SavedBlockEdit{bx + lx, by + ly, bz + lz, bid});
+        }
+    }
+    return out;
+}
+
+void ChunkWorld::setCarvedVisualBlock(
+    std::optional<glm::ivec3> worldPos,
+    std::vector<CompletedChunkMesh>& outImmediateMeshes) {
+    if (carvedVisualBlock_ == worldPos) {
+        return;
+    }
+    const std::optional<glm::ivec3> prevPos = carvedVisualBlock_;
+    carvedVisualBlock_ = worldPos;
+
+    std::unordered_set<ChunkCoord, ChunkCoordHash> toRebuild;
+    auto markAffected = [&](const glm::ivec3& p) {
+        const ChunkCoord cc{
+            floorDiv(p.x, kChunkSize),
+            floorDiv(p.y, kChunkSize),
+            floorDiv(p.z, kChunkSize),
+        };
+        const i32 lx = p.x - cc.x * kChunkSize;
+        const i32 ly = p.y - cc.y * kChunkSize;
+        const i32 lz = p.z - cc.z * kChunkSize;
+        toRebuild.insert(cc);
+        if (lx == 0)              toRebuild.insert(ChunkCoord{cc.x - 1, cc.y, cc.z});
+        if (lx == kChunkSize - 1) toRebuild.insert(ChunkCoord{cc.x + 1, cc.y, cc.z});
+        if (ly == 0)              toRebuild.insert(ChunkCoord{cc.x, cc.y - 1, cc.z});
+        if (ly == kChunkSize - 1) toRebuild.insert(ChunkCoord{cc.x, cc.y + 1, cc.z});
+        if (lz == 0)              toRebuild.insert(ChunkCoord{cc.x, cc.y, cc.z - 1});
+        if (lz == kChunkSize - 1) toRebuild.insert(ChunkCoord{cc.x, cc.y, cc.z + 1});
+    };
+
+    if (prevPos.has_value()) {
+        markAffected(*prevPos);
+    }
+    if (carvedVisualBlock_.has_value()) {
+        markAffected(*carvedVisualBlock_);
+    }
+
+    for (const ChunkCoord target : toRebuild) {
+        const auto it = chunks_.find(target);
+        if (it == chunks_.end() || !it->second) {
+            continue;
+        }
+        ChunkNeighbors nb{};
+        for (std::size_t i = 0; i < 6U; ++i) {
+            const ChunkCoord nc{
+                target.x + kFaceOffsets[i].x,
+                target.y + kFaceOffsets[i].y,
+                target.z + kFaceOffsets[i].z,
+            };
+            if (const auto nit = chunks_.find(nc); nit != chunks_.end()) {
+                nb.faces[i] = nit->second;
+            }
+        }
+        const auto colIt = columns_.find(ColumnCoord{target.x, target.z});
+        const SurfaceColumn* colPtr = (colIt != columns_.end() && colIt->second) ? colIt->second.get() : nullptr;
+        ChunkMeshData mesh = buildChunkMesh(*it->second, target, nb, colPtr, carvedVisualBlock_);
+        outImmediateMeshes.push_back(CompletedChunkMesh{target, std::move(mesh)});
+        dirtyMeshes_.erase(target);
+    }
 }
 
 std::optional<BlockHit> ChunkWorld::raycastBlock(
@@ -688,18 +849,12 @@ std::optional<BlockHit> ChunkWorld::raycastBlock(
     f32 tMaxZ = (stepZ > 0) ? ((static_cast<f32>(vz + 1) - origin.z) * tDeltaZ)
               : ((stepZ < 0) ? ((origin.z - static_cast<f32>(vz)) * tDeltaZ) : 1e30f);
 
-    auto testShapeAabb = [&](i32 bx, i32 by, i32 bz, BlockId id) noexcept -> std::optional<BlockHit> {
-        const glm::vec3 bMin{
-            static_cast<f32>(bx),
-            static_cast<f32>(by) + blockMinHeight(id),
-            static_cast<f32>(bz),
-        };
-        const glm::vec3 bMax{
-            static_cast<f32>(bx) + 1.0f,
-            static_cast<f32>(by) + blockTopHeight(id),
-            static_cast<f32>(bz) + 1.0f,
-        };
-
+    auto intersectBox = [&](
+        const glm::vec3& bMin,
+        const glm::vec3& bMax,
+        f32& outTNear,
+        f32& outTFar,
+        glm::ivec3& outNormal) noexcept -> bool {
         f32 tNear = 0.0f;
         f32 tFar = maxDistance;
         glm::ivec3 hitNormal{0, 1, 0};
@@ -725,18 +880,159 @@ std::optional<BlockHit> ChunkWorld::raycastBlock(
             return tNear <= tFar;
         };
 
-        if (!slabAxis(origin.x, d.x, bMin.x, bMax.x, 0)) return std::nullopt;
-        if (!slabAxis(origin.y, d.y, bMin.y, bMax.y, 1)) return std::nullopt;
-        if (!slabAxis(origin.z, d.z, bMin.z, bMax.z, 2)) return std::nullopt;
-        if (tNear < 0.0f || tNear > maxDistance) return std::nullopt;
+        if (!slabAxis(origin.x, d.x, bMin.x, bMax.x, 0)) return false;
+        if (!slabAxis(origin.y, d.y, bMin.y, bMax.y, 1)) return false;
+        if (!slabAxis(origin.z, d.z, bMin.z, bMax.z, 2)) return false;
+        if (tNear < 0.0f || tNear > maxDistance) return false;
+        outTNear = tNear;
+        outTFar = tFar;
+        outNormal = hitNormal;
+        return true;
+    };
 
+    auto testShapeAabb = [&](i32 bx, i32 by, i32 bz, BlockId id) noexcept -> std::optional<BlockHit> {
+        const glm::vec3 voxelBase{static_cast<f32>(bx), static_cast<f32>(by), static_cast<f32>(bz)};
+
+        // 1) 45-degree Pitched Roof exact analytical ray-slope intersection
+        if (isRoof(id)) {
+            const glm::vec3 bMin = voxelBase;
+            const glm::vec3 bMax = voxelBase + glm::vec3{1.0f};
+            f32 tEnter = 0.0f, tExit = 0.0f;
+            glm::ivec3 boxNormal{0, 1, 0};
+            if (!intersectBox(bMin, bMax, tEnter, tExit, boxNormal)) {
+                return std::nullopt;
+            }
+            const BlockId nbN = getBlock(bx, by, bz - 1);
+            const BlockId nbS = getBlock(bx, by, bz + 1);
+            const BlockId nbW = getBlock(bx - 1, by, bz);
+            const BlockId nbE = getBlock(bx + 1, by, bz);
+            const CornerKind ck = resolveDirectionalCorner(id, nbN, nbS, nbW, nbE);
+            const BlockShape rShape = blockShape(id);
+
+            const glm::vec3 lo = origin - voxelBase;
+            f32 ou = 0.0f, ov = 0.0f, du = 0.0f, dv = 0.0f;
+            localXZToDirectionalUv(rShape, lo.x, lo.z, ou, ov);
+            // Direction transforms linearly (difference from origin transform at 0,0)
+            f32 zU = 0.0f, zV = 0.0f, dU1 = 0.0f, dV1 = 0.0f;
+            localXZToDirectionalUv(rShape, 0.0f, 0.0f, zU, zV);
+            localXZToDirectionalUv(rShape, d.x, d.z, dU1, dV1);
+            du = dU1 - zU;
+            dv = dV1 - zV;
+
+            auto clipPlane = [](f32& t0, f32& t1, f32 val0, f32 rate, f32 rhs, bool& hitPlane) noexcept -> bool {
+                // Keep points satisfying val0 + rate * t <= rhs
+                constexpr f32 kEps = 1e-6f;
+                if (std::abs(rate) < kEps) {
+                    return val0 <= rhs + kEps;
+                }
+                const f32 tInt = (rhs - val0) / rate;
+                if (rate > 0.0f) {
+                    t1 = std::min(t1, tInt);
+                } else {
+                    if (tInt > t0) {
+                        t0 = tInt;
+                        hitPlane = true;
+                    }
+                }
+                return t0 <= t1 + 1e-5f;
+            };
+
+            f32 bestT = maxDistance + 1.0f;
+            bool bestHitSlope = false;
+            auto testInterval = [&](bool useBack, bool useLeft, bool useRight) noexcept {
+                f32 t0 = tEnter;
+                f32 t1 = tExit;
+                bool hitS = false;
+                if (useBack  && !clipPlane(t0, t1, lo.y + ov, d.y + dv, 1.0f, hitS)) return;
+                if (useLeft  && !clipPlane(t0, t1, lo.y + ou, d.y + du, 1.0f, hitS)) return;
+                if (useRight && !clipPlane(t0, t1, lo.y - ou, d.y - du, 0.0f, hitS)) return;
+                if (t0 >= 0.0f && t0 <= maxDistance && t0 < bestT) {
+                    bestT = t0;
+                    bestHitSlope = hitS;
+                }
+            };
+
+            switch (ck) {
+                case CornerKind::Straight:   testInterval(true, false, false); break;
+                case CornerKind::OuterLeft:  testInterval(true, true, false);  break;
+                case CornerKind::OuterRight: testInterval(true, false, true);  break;
+                case CornerKind::InnerLeft:
+                    testInterval(true, false, false);
+                    testInterval(false, true, false);
+                    break;
+                case CornerKind::InnerRight:
+                    testInterval(true, false, false);
+                    testInterval(false, false, true);
+                    break;
+            }
+
+            if (bestT > maxDistance) {
+                return std::nullopt;
+            }
+            glm::ivec3 hitNormal = boxNormal;
+            if (bestHitSlope) {
+                const glm::vec3 hp = (origin + d * bestT) - voxelBase;
+                i32 fx = 0, fz = -1;
+                directionalFacingXZ(rShape, fx, fz);
+                hitNormal = (hp.y >= 0.48f) ? glm::ivec3{0, 1, 0} : glm::ivec3{-fx, 0, -fz};
+            }
+            return BlockHit{glm::ivec3{bx, by, bz}, hitNormal, id, bMin, bMax, bestT};
+        }
+
+        // 2) Sub-box shapes: Wall (auto-corners), Stair (auto-corners), Full, Slab, VertSlab
+        BlockBoxList boxes{};
+        if (isWall(id)) {
+            boxes = resolveWallBoxes(
+                id,
+                getBlock(bx, by, bz - 1),
+                getBlock(bx, by, bz + 1),
+                getBlock(bx - 1, by, bz),
+                getBlock(bx + 1, by, bz));
+        } else if (isPillar(id)) {
+            boxes = resolvePillarBoxes(
+                getBlock(bx, by, bz - 1),
+                getBlock(bx, by, bz + 1),
+                getBlock(bx - 1, by, bz),
+                getBlock(bx + 1, by, bz));
+        } else if (isStair(id)) {
+            const CornerKind ck = resolveDirectionalCorner(
+                id,
+                getBlock(bx, by, bz - 1),
+                getBlock(bx, by, bz + 1),
+                getBlock(bx - 1, by, bz),
+                getBlock(bx + 1, by, bz));
+            boxes = resolveStairCollisionBoxes(id, ck);
+        } else {
+            boxes.push(blockLocalBounds(id));
+        }
+
+        f32 bestT = maxDistance + 1.0f;
+        glm::ivec3 bestNormal{0, 1, 0};
+        glm::vec3 unionMin{1e9f};
+        glm::vec3 unionMax{-1e9f};
+        for (u8 i = 0U; i < boxes.count; ++i) {
+            const BlockLocalBounds& bb = boxes.boxes[i];
+            const glm::vec3 sbMin = voxelBase + glm::vec3{bb.minX, bb.minY, bb.minZ};
+            const glm::vec3 sbMax = voxelBase + glm::vec3{bb.maxX, bb.maxY, bb.maxZ};
+            unionMin = glm::min(unionMin, sbMin);
+            unionMax = glm::max(unionMax, sbMax);
+            f32 tN = 0.0f, tF = 0.0f;
+            glm::ivec3 nrm{0, 1, 0};
+            if (intersectBox(sbMin, sbMax, tN, tF, nrm) && tN < bestT) {
+                bestT = tN;
+                bestNormal = nrm;
+            }
+        }
+        if (bestT > maxDistance) {
+            return std::nullopt;
+        }
         return BlockHit{
             glm::ivec3{bx, by, bz},
-            hitNormal,
+            bestNormal,
             id,
-            bMin,
-            bMax,
-            tNear,
+            unionMin,
+            unionMax,
+            bestT,
         };
     };
 

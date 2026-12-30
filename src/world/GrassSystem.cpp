@@ -76,7 +76,8 @@ ColumnGrassResult generateColumnGrass(
                     const i32 nz = lz + dz;
                     if (nx >= 0 && nx < kChunkSize && nz >= 0 && nz < kChunkSize) {
                         const BiomeId nb = column.biome[SurfaceColumn::indexOf(nx, nz)];
-                        if (nb == BiomeId::Ocean || nb == BiomeId::RockyCoast) {
+                        if (nb == BiomeId::Ocean || nb == BiomeId::DeepOcean ||
+                            nb == BiomeId::Beach || nb == BiomeId::RockyCoast) {
                             foundOcean = true;
                         }
                     }
@@ -109,8 +110,8 @@ ColumnGrassResult generateColumnGrass(
             // 1. AQUATIC PLANTS IN FRESHWATER (Lakes, Rivers, Swamps — NEVER true Ocean!)
             // -----------------------------------------------------------------
             if (column.hasWater[idx] != 0U) {
-                // True open Ocean & RockyCoast sea water has NO freshwater cattails, reeds, or lily pads!
-                if (biome == BiomeId::Ocean || biome == BiomeId::RockyCoast ||
+                // True open Ocean, DeepOcean & RockyCoast sea water has NO freshwater cattails, reeds, or lily pads!
+                if (biome == BiomeId::Ocean || biome == BiomeId::DeepOcean || biome == BiomeId::RockyCoast ||
                     biome == BiomeId::SnowPeaks || biome == BiomeId::Desert || biome == BiomeId::Badlands) {
                     continue;
                 }
@@ -121,32 +122,30 @@ ColumnGrassResult generateColumnGrass(
                 const f32 aquaPatch = valueNoise2D(aquaSeed, static_cast<f32>(wx) * 0.11f, static_cast<f32>(wz) * 0.11f);
                 const bool isSwamp = (biome == BiomeId::Swamp);
 
-                // 1a. Emergent Cattails (Layer 4) & River Reeds (Layer 5) rooted in shallow water (0.10..1.20m)
-                if (waterDepth >= 0.10f && waterDepth <= 1.20f && flowSpeed < 3.4f && slope < 0.72f) {
-                    const f32 emergentChance = (isSwamp ? 0.58f : 0.36f) * std::clamp(aquaPatch * 1.45f - 0.20f, 0.0f, 1.0f);
+                // 1a. Emergent Cattails (Layer 4) & River Reeds (Layer 5) in natural clustered shallow-water clumps (0.10..0.85m)
+                if (waterDepth >= 0.10f && waterDepth <= 0.85f && flowSpeed < 3.0f && slope < 0.72f) {
+                    const f32 clumpMask = std::clamp(aquaPatch * 1.90f - 0.85f, 0.0f, 1.0f);
+                    const f32 emergentChance = (isSwamp ? 0.34f : 0.24f) * clumpMask;
                     if (next01(rng) < emergentChance) {
-                        const i32 count = (isSwamp && next01(rng) < 0.45f) ? 2 : 1;
-                        for (i32 k = 0; k < count; ++k) {
-                            const f32 ox = 0.16f + next01(rng) * 0.68f;
-                            const f32 oz = 0.16f + next01(rng) * 0.68f;
-                            const f32 yaw = next01(rng) * kTwoPi;
-                            const f32 windPhase = next01(rng);
-                            const bool isCattail = (next01(rng) < 0.58f);
-                            // Rise cleanly 1.05..1.65m ABOVE the water surface!
-                            const f32 height = waterDepth + 1.05f + next01(rng) * 0.60f;
-                            const f32 widthScale = 0.92f + next01(rng) * 0.32f;
-                            const f32 layer = isCattail ? 4.0f : 5.0f;
-                            const glm::vec3 tint = glm::vec3{0.34f, 0.48f, 0.24f} * (0.88f + next01(rng) * 0.24f);
-                            const f32 shade = 0.86f + next01(rng) * 0.20f;
+                        const f32 ox = 0.18f + next01(rng) * 0.64f;
+                        const f32 oz = 0.18f + next01(rng) * 0.64f;
+                        const f32 yaw = next01(rng) * kTwoPi;
+                        const f32 windPhase = next01(rng);
+                        const bool isCattail = (next01(rng) < 0.55f);
+                        // Rise cleanly 0.95..1.50m ABOVE the water surface!
+                        const f32 height = waterDepth + 0.95f + next01(rng) * 0.55f;
+                        const f32 widthScale = 0.90f + next01(rng) * 0.30f;
+                        const f32 layer = isCattail ? 4.0f : 5.0f;
+                        const glm::vec3 tint = glm::vec3{0.34f, 0.48f, 0.24f} * (0.88f + next01(rng) * 0.24f);
+                        const f32 shade = 0.86f + next01(rng) * 0.20f;
 
-                            out.instances.push_back(GrassInstanceData{
-                                glm::vec4{static_cast<f32>(wx) + ox, baseY, static_cast<f32>(wz) + oz, widthScale},
-                                glm::vec4{height, yaw, layer, windPhase},
-                                glm::vec4{tint, shade},
-                            });
-                            minY = std::min(minY, baseY);
-                            maxY = std::max(maxY, baseY + height);
-                        }
+                        out.instances.push_back(GrassInstanceData{
+                            glm::vec4{static_cast<f32>(wx) + ox, baseY, static_cast<f32>(wz) + oz, widthScale},
+                            glm::vec4{height, yaw, layer, windPhase},
+                            glm::vec4{tint, shade},
+                        });
+                        minY = std::min(minY, baseY);
+                        maxY = std::max(maxY, baseY + height);
                     }
                 }
 
@@ -203,7 +202,8 @@ ColumnGrassResult generateColumnGrass(
             // -----------------------------------------------------------------
             // 2. DRY LAND & RIPARIAN SHORELINE FLORA
             // -----------------------------------------------------------------
-            if (biome == BiomeId::Ocean || biome == BiomeId::Lake || biome == BiomeId::Desert ||
+            if (biome == BiomeId::Ocean || biome == BiomeId::DeepOcean || biome == BiomeId::Beach ||
+                biome == BiomeId::Lake || biome == BiomeId::Desert ||
                 biome == BiomeId::Badlands || biome == BiomeId::SnowPeaks) {
                 continue;
             }
@@ -211,7 +211,7 @@ ColumnGrassResult generateColumnGrass(
                 continue;
             }
 
-            const bool wetBank = isNearFreshwater(lx, lz) || (column.isRiverBed[idx] != 0U) || (biome == BiomeId::Swamp);
+            const bool wetBank = isNearFreshwater(lx, lz) || (column.isRiverBed[idx] != 0U);
             if (surfY < seaLevelY && !wetBank) {
                 continue;
             }
@@ -219,10 +219,11 @@ ColumnGrassResult generateColumnGrass(
             const f32 patch = valueNoise2D(patchSeed, static_cast<f32>(wx) * 0.085f, static_cast<f32>(wz) * 0.085f);
             const f32 tallPatch = valueNoise2D(tallSeed, static_cast<f32>(wx) * 0.065f, static_cast<f32>(wz) * 0.065f);
 
-            // Wet riverbank / shoreline patches: Cattails (4), River Reeds (5), Riparian Wildflowers (7)
+            // Wet riverbank / shoreline clumps: Cattails (4), River Reeds (5), Riparian Wildflowers (7)
             if (wetBank && slope < 0.78f) {
                 const f32 aquaPatch = valueNoise2D(aquaSeed, static_cast<f32>(wx) * 0.11f, static_cast<f32>(wz) * 0.11f);
-                const f32 bankChance = ((biome == BiomeId::Swamp) ? 0.62f : 0.44f) * std::clamp(aquaPatch * 1.35f - 0.10f, 0.0f, 1.0f);
+                const f32 clumpMask = std::clamp(aquaPatch * 1.85f - 0.78f, 0.0f, 1.0f);
+                const f32 bankChance = ((biome == BiomeId::Swamp) ? 0.36f : 0.28f) * clumpMask;
                 if (next01(rng) < bankChance) {
                     const f32 ox = 0.16f + next01(rng) * 0.68f;
                     const f32 oz = 0.16f + next01(rng) * 0.68f;
@@ -230,18 +231,18 @@ ColumnGrassResult generateColumnGrass(
                     const f32 windPhase = next01(rng);
                     const f32 pick = next01(rng);
                     f32 layer = 4.0f;
-                    f32 height = 1.65f;
-                    if (pick < 0.42f) {
+                    f32 height = 1.55f;
+                    if (pick < 0.40f) {
                         layer = 4.0f; // Cattails
-                        height = 1.45f + next01(rng) * 0.65f;
-                    } else if (pick < 0.78f) {
+                        height = 1.35f + next01(rng) * 0.55f;
+                    } else if (pick < 0.74f) {
                         layer = 5.0f; // River Reeds
-                        height = 1.35f + next01(rng) * 0.65f;
+                        height = 1.25f + next01(rng) * 0.55f;
                     } else {
                         layer = 7.0f; // Riparian Wildflowers
-                        height = 0.78f + next01(rng) * 0.36f;
+                        height = 0.74f + next01(rng) * 0.34f;
                     }
-                    const f32 widthScale = 0.90f + next01(rng) * 0.32f;
+                    const f32 widthScale = 0.88f + next01(rng) * 0.30f;
                     const f32 shade = 0.85f + next01(rng) * 0.20f;
                     out.instances.push_back(GrassInstanceData{
                         glm::vec4{static_cast<f32>(wx) + ox, baseY, static_cast<f32>(wz) + oz, widthScale},
@@ -262,7 +263,10 @@ ColumnGrassResult generateColumnGrass(
             const f32 meadowFactor = 1.0f - forest;
             const f32 slopeFade = 1.0f - std::clamp((slope - 0.58f) / 0.38f, 0.0f, 0.72f);
             f32 baseChance = (0.46f + meadowFactor * 0.36f + patch * 0.20f) * slopeFade;
-            if (biome == BiomeId::Taiga || biome == BiomeId::RedwoodForest) {
+            if (biome == BiomeId::Swamp) {
+                // Keep dry swamp floor open with muddy paths, moss, and scattered wetland tufts
+                baseChance = (0.22f + patch * 0.22f) * slopeFade;
+            } else if (biome == BiomeId::Taiga || biome == BiomeId::RedwoodForest) {
                 // Keep boreal & redwood forest floors clean so dark Podzol/ForestLitter & mossy boulders shine through!
                 baseChance = (0.18f + patch * 0.24f) * slopeFade;
             } else if (biome == BiomeId::HighlandMoor) {

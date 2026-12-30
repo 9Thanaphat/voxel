@@ -14,6 +14,7 @@ uniform vec3 u_CameraPos;
 uniform float u_GrassFadeStart;
 uniform float u_GrassFadeEnd;
 uniform vec3 u_WindDirAndSpeed;
+uniform vec4 u_PlayerBendPos; // xyz = player waist world pos, w = bend radius (m)
 
 out vec3 v_WorldPos;
 out vec2 v_Uv;
@@ -47,14 +48,32 @@ void main() {
     float windScale = clamp(u_WindDirAndSpeed.z / 8.5, 0.06, 2.5);
 
     float tipW = a_Pos.y * a_Pos.y;
-    float travelPhase = dot(basePos.xz, windDir) * 0.24 - u_TimeSec * (1.25 + windScale * 1.10) + phase;
-    float gust = 0.65 + 0.35 * sin(dot(basePos.xz, windDir) * 0.055 - u_TimeSec * (0.60 + windScale * 0.42));
+    float travelPhase = dot(basePos.xz, windDir) * 0.24 - u_TimeSec * 2.15 + phase;
+    float gust = 0.65 + 0.35 * sin(dot(basePos.xz, windDir) * 0.055 - u_TimeSec * 0.95);
     float baseAmp = (0.07 + 0.075 * height) * windScale * gust * tipW * distScale;
 
     float lean = baseAmp * 0.62;
     float osc = sin(travelPhase) * baseAmp;
     float crossOsc = cos(travelPhase * 0.83) * baseAmp * 0.42;
     vec2 bendXZ = windDir * (lean + osc) + windPerp * crossOsc;
+
+    // Interactive player parting: grass, cattails & reeds bend smoothly away from player body!
+    float bendRad = u_PlayerBendPos.w;
+    if (bendRad > 0.01) {
+        vec2 awayXZ = basePos.xz - u_PlayerBendPos.xz;
+        float distXZ = length(awayXZ);
+        float playerFeetY = u_PlayerBendPos.y - 0.85;
+        float dy = basePos.y - playerFeetY;
+        float vertMask = smoothstep(-1.4, -0.3, dy) * (1.0 - smoothstep(1.2, 2.2, dy));
+        float pushFactor = (1.0 - smoothstep(0.16, bendRad, distXZ)) * vertMask * distScale;
+        if (pushFactor > 0.001) {
+            vec2 pushDir = (distXZ > 1e-4) ? (awayXZ / distXZ) : vec2(c, s);
+            float stalkW = a_Pos.y * (0.42 + 0.58 * a_Pos.y);
+            float pushMag = pushFactor * min(0.92, 0.44 + height * 0.34);
+            bendXZ += pushDir * (pushMag * stalkW);
+            local.y -= pushFactor * pushFactor * 0.42 * height * stalkW;
+        }
+    }
 
     local.x += bendXZ.x;
     local.z += bendXZ.y;

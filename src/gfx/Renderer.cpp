@@ -389,6 +389,14 @@ u32 uploadInstances(InstancedTreeMesh& mesh, const std::vector<T>& data) {
         case '%': return {0x19, 0x1A, 0x04, 0x04, 0x0B, 0x13, 0x00};
         case '(': return {0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02};
         case ')': return {0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08};
+        case '[': return {0x0E, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0E};
+        case ']': return {0x0E, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0E};
+        case '+': return {0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00};
+        case '|': return {0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04};
+        case '!': return {0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04};
+        case '?': return {0x0E, 0x11, 0x01, 0x06, 0x04, 0x00, 0x04};
+        case '&': return {0x0C, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0D};
+        case '_': return {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F};
         default:  return {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
     }
 }
@@ -430,16 +438,24 @@ void pushUiText(
                 if (bits == 0U) {
                     continue;
                 }
-                for (int c = 0; c < 5; ++c) {
-                    if ((bits & static_cast<u8>(1U << (4 - c))) != 0U) {
-                        pushUiRect(
-                            verts,
-                            cursorX + static_cast<f32>(c) * pixelScale,
-                            y + static_cast<f32>(r) * pixelScale,
-                            pixelScale,
-                            pixelScale,
-                            color);
+                // Merge horizontal lit pixel runs per scanline (~2.5x fewer UI vertices!)
+                int c = 0;
+                while (c < 5) {
+                    if ((bits & static_cast<u8>(1U << (4 - c))) == 0U) {
+                        ++c;
+                        continue;
                     }
+                    const int runStart = c;
+                    while (c < 5 && (bits & static_cast<u8>(1U << (4 - c))) != 0U) {
+                        ++c;
+                    }
+                    pushUiRect(
+                        verts,
+                        cursorX + static_cast<f32>(runStart) * pixelScale,
+                        y + static_cast<f32>(r) * pixelScale,
+                        static_cast<f32>(c - runStart) * pixelScale,
+                        pixelScale,
+                        color);
                 }
             }
         }
@@ -538,7 +554,20 @@ struct BlockIconTiles {
         case BlockId::Granite:         return {28, 28, {1.0f, 1.0f, 1.0f}, {}, false};
         case BlockId::Basalt:          return {29, 29, {1.0f, 1.0f, 1.0f}, {}, false};
         case BlockId::OchreTerracotta: return {30, 30, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::HeatherGrass:    return {31, 1, {1.0f, 1.0f, 1.0f}, {0.42f, 0.50f, 0.26f}, true};
+        case BlockId::HeatherGrass:      return {31, 1, {1.0f, 1.0f, 1.0f}, {0.42f, 0.50f, 0.26f}, true};
+        case BlockId::StoneBrick:        return {32, 32, {1.0f, 1.0f, 1.0f}, {}, false};
+        case BlockId::CrackedStoneBrick: return {33, 33, {1.0f, 1.0f, 1.0f}, {}, false};
+        case BlockId::Farmland:          return {34, 3, {1.0f, 1.0f, 1.0f}, {}, false};
+        case BlockId::OakPlanks:         return {35, 35, {1.0f, 1.0f, 1.0f}, {}, false};
+        case BlockId::PinePlanks:        return {36, 36, {1.0f, 1.0f, 1.0f}, {}, false};
+        case BlockId::MapleLog:          return {37, 37, {1.0f, 1.0f, 1.0f}, {}, false};
+        case BlockId::SakuraLog:         return {38, 38, {1.0f, 1.0f, 1.0f}, {}, false};
+        case BlockId::AcaciaLog:         return {39, 39, {1.0f, 1.0f, 1.0f}, {}, false};
+        case BlockId::WillowLog:         return {40, 40, {1.0f, 1.0f, 1.0f}, {}, false};
+        case BlockId::RedwoodLog:        return {41, 41, {1.0f, 1.0f, 1.0f}, {}, false};
+        case BlockId::CypressLog:        return {42, 42, {1.0f, 1.0f, 1.0f}, {}, false};
+        case BlockId::DeadwoodLog:       return {43, 43, {1.0f, 1.0f, 1.0f}, {}, false};
+        case BlockId::Scaffold:          return {35, 22, {1.0f, 1.0f, 1.0f}, {}, false};
         case BlockId::Air:             break;
     }
     return {3, 3, {1.0f, 1.0f, 1.0f}, {}, false};
@@ -563,7 +592,96 @@ void pushUiTexturedQuad(
     verts.push_back(UiVertex{p2, color, uv2});
 }
 
-/// Draws a crisp 3D Isometric Mini-Cube textured directly from block_atlas.png (half-height for Slabs!).
+void pushUiThickSegment(
+    std::vector<UiVertex>& verts,
+    const glm::vec2& a,
+    const glm::vec2& b,
+    f32 thickness,
+    const glm::vec4& color) {
+    const glm::vec2 diff = b - a;
+    const f32 len = std::sqrt(diff.x * diff.x + diff.y * diff.y);
+    if (len < 1e-4f) {
+        return;
+    }
+    const glm::vec2 perp{-diff.y / len * (thickness * 0.5f), diff.x / len * (thickness * 0.5f)};
+    const glm::vec2 p0 = a - perp;
+    const glm::vec2 p1 = a + perp;
+    const glm::vec2 p2 = b + perp;
+    const glm::vec2 p3 = b - perp;
+    verts.push_back(UiVertex{p0, color});
+    verts.push_back(UiVertex{p2, color});
+    verts.push_back(UiVertex{p1, color});
+    verts.push_back(UiVertex{p0, color});
+    verts.push_back(UiVertex{p3, color});
+    verts.push_back(UiVertex{p2, color});
+}
+
+void pushUiAnnularWedge(
+    std::vector<UiVertex>& verts,
+    const glm::vec2& center,
+    f32 rIn,
+    f32 rOut,
+    f32 startAng,
+    f32 endAng,
+    i32 segments,
+    const glm::vec4& fillColor,
+    const glm::vec4& borderColor,
+    f32 borderThick) {
+    const i32 segs = std::max(4, segments);
+    for (i32 i = 0; i < segs; ++i) {
+        const f32 t0 = static_cast<f32>(i) / static_cast<f32>(segs);
+        const f32 t1 = static_cast<f32>(i + 1) / static_cast<f32>(segs);
+        const f32 a0 = startAng + (endAng - startAng) * t0;
+        const f32 a1 = startAng + (endAng - startAng) * t1;
+        const glm::vec2 d0{std::cos(a0), std::sin(a0)};
+        const glm::vec2 d1{std::cos(a1), std::sin(a1)};
+        const glm::vec2 i0 = center + d0 * rIn;
+        const glm::vec2 o0 = center + d0 * rOut;
+        const glm::vec2 o1 = center + d1 * rOut;
+        const glm::vec2 i1 = center + d1 * rIn;
+
+        verts.push_back(UiVertex{i0, fillColor});
+        verts.push_back(UiVertex{o1, fillColor});
+        verts.push_back(UiVertex{o0, fillColor});
+        verts.push_back(UiVertex{i0, fillColor});
+        verts.push_back(UiVertex{i1, fillColor});
+        verts.push_back(UiVertex{o1, fillColor});
+
+        pushUiThickSegment(verts, o0, o1, borderThick, borderColor);
+        pushUiThickSegment(verts, i0, i1, std::max(1.0f, borderThick * 0.75f), borderColor);
+    }
+    const glm::vec2 dStart{std::cos(startAng), std::sin(startAng)};
+    const glm::vec2 dEnd{std::cos(endAng), std::sin(endAng)};
+    pushUiThickSegment(verts, center + dStart * rIn, center + dStart * rOut, borderThick, borderColor);
+    pushUiThickSegment(verts, center + dEnd * rIn, center + dEnd * rOut, borderThick, borderColor);
+}
+
+void pushUiCircle(
+    std::vector<UiVertex>& verts,
+    const glm::vec2& center,
+    f32 radius,
+    i32 segments,
+    const glm::vec4& fillColor,
+    const glm::vec4& borderColor,
+    f32 borderThick) {
+    constexpr f32 kTwoPi = 6.28318530718f;
+    const i32 segs = std::max(8, segments);
+    for (i32 i = 0; i < segs; ++i) {
+        const f32 a0 = kTwoPi * static_cast<f32>(i) / static_cast<f32>(segs);
+        const f32 a1 = kTwoPi * static_cast<f32>(i + 1) / static_cast<f32>(segs);
+        const glm::vec2 p0 = center + glm::vec2{std::cos(a0), std::sin(a0)} * radius;
+        const glm::vec2 p1 = center + glm::vec2{std::cos(a1), std::sin(a1)} * radius;
+        verts.push_back(UiVertex{center, fillColor});
+        verts.push_back(UiVertex{p0, fillColor});
+        verts.push_back(UiVertex{p1, fillColor});
+        if (borderThick > 0.0f && borderColor.a > 0.0f) {
+            pushUiThickSegment(verts, p0, p1, borderThick, borderColor);
+        }
+    }
+}
+
+/// Draws a crisp 3D Isometric Mini-Block textured directly from block_atlas.png
+/// supporting Full Blocks, Slabs, Centered Walls, Side-Flush Vertical Slabs, 2-Step Stairs, and 45-deg Roofs!
 void pushUiIsometricBlockIcon(
     std::vector<UiVertex>& verts,
     const glm::vec2& center,
@@ -572,68 +690,141 @@ void pushUiIsometricBlockIcon(
     if (!isSolidBlock(rawId)) {
         return;
     }
-    constexpr f32 kAtlasMaterials = 32.0f;
+    constexpr f32 kAtlasMaterials = 44.0f;
     constexpr f32 kVariantGrid = 3.0f;
     constexpr f32 kTileU = 1.0f / (kAtlasMaterials * kVariantGrid);
     constexpr f32 kTileV = 1.0f / kVariantGrid;
 
     const BlockIconTiles info = iconTilesForBlock(rawId);
-    const bool slab = isSlab(rawId);
     const f32 dx = radius * 0.866f;
     const f32 dy = radius * 0.46f;
-    const f32 h = slab ? (radius * 0.50f) : (radius * 0.98f);
-    const f32 baseOffsetY = slab ? (radius * 0.72f) : (radius * 0.90f);
+    const f32 h = radius * 0.98f;
+    const f32 yBias = isBottomSlab(rawId) ? (radius * 0.16f) : 0.0f;
 
-    const glm::vec2 bot{center.x, center.y + baseOffsetY};
-    const glm::vec2 botL{center.x - dx, bot.y - dy};
-    const glm::vec2 botR{center.x + dx, bot.y - dy};
-    const glm::vec2 mid{center.x, bot.y - h};
-    const glm::vec2 topL{center.x - dx, botL.y - h};
-    const glm::vec2 topR{center.x + dx, botR.y - h};
-    const glm::vec2 topB{center.x, mid.y - dy * 2.0f};
+    auto iso = [&](f32 lx, f32 ly, f32 lz) noexcept -> glm::vec2 {
+        const f32 cx0 = lx - 0.5f;
+        const f32 cy0 = ly - 0.5f;
+        const f32 cz0 = lz - 0.5f;
+        return glm::vec2{
+            center.x + (cx0 - cz0) * dx,
+            center.y + (cx0 + cz0) * dy - cy0 * h + yBias,
+        };
+    };
 
-    auto tileUv = [&](i32 tileIndex, f32 vScale) noexcept -> std::array<glm::vec2, 4> {
-        const f32 u0 = static_cast<f32>(tileIndex) * kVariantGrid * kTileU;
-        const f32 u1 = u0 + kTileU;
-        const f32 v0 = 0.0f;
-        const f32 v1 = kTileV * vScale;
+    auto tileUvRect = [&](i32 tileIndex, f32 lu0, f32 lu1, f32 lv0, f32 lv1) noexcept -> std::array<glm::vec2, 4> {
+        const f32 baseU = static_cast<f32>(tileIndex) * kVariantGrid * kTileU;
+        const f32 u0 = baseU + lu0 * kTileU;
+        const f32 u1 = baseU + lu1 * kTileU;
+        const f32 v0 = lv0 * kTileV;
+        const f32 v1 = lv1 * kTileV;
         return {{{u0, v1}, {u1, v1}, {u1, v0}, {u0, v0}}};
     };
 
-    const f32 sideVScale = slab ? 0.5f : 1.0f;
-    const auto uvTop = tileUv(info.topTile, 1.0f);
-    const auto uvSide = tileUv(info.sideTile, sideVScale);
-
-    // Top diamond face (brightest)
-    pushUiTexturedQuad(
-        verts, mid, topR, topB, topL,
-        uvTop[0], uvTop[1], uvTop[2], uvTop[3],
-        glm::vec4{info.topTint * 1.02f, 1.0f});
-
-    // Left vertical face (medium shade)
     const glm::vec3 sideTint = (baseBlock(rawId) == BlockId::OakLeaves) ? info.topTint : glm::vec3{1.0f};
-    pushUiTexturedQuad(
-        verts, botL, bot, mid, topL,
-        uvSide[0], uvSide[1], uvSide[2], uvSide[3],
-        glm::vec4{sideTint * 0.80f, 1.0f});
 
-    // Right vertical face (deeper shade)
-    pushUiTexturedQuad(
-        verts, bot, botR, topR, mid,
-        uvSide[0], uvSide[1], uvSide[2], uvSide[3],
-        glm::vec4{sideTint * 0.64f, 1.0f});
+    auto drawIsoBox = [&](const BlockLocalBounds& bx) {
+        const glm::vec2 bot  = iso(bx.maxX, bx.minY, bx.maxZ);
+        const glm::vec2 botL = iso(bx.minX, bx.minY, bx.maxZ);
+        const glm::vec2 botR = iso(bx.maxX, bx.minY, bx.minZ);
+        const glm::vec2 mid  = iso(bx.maxX, bx.maxY, bx.maxZ);
+        const glm::vec2 topL = iso(bx.minX, bx.maxY, bx.maxZ);
+        const glm::vec2 topR = iso(bx.maxX, bx.maxY, bx.minZ);
+        const glm::vec2 topB = iso(bx.minX, bx.maxY, bx.minZ);
 
-    // Grass overhang overlay (atlas tile 2) on left & right sides
-    if (info.hasGrassSideOverlay) {
-        const auto uvOver = tileUv(2, sideVScale);
+        const f32 hSpan = std::max(0.1f, bx.maxY - bx.minY);
+        const auto uvTop = tileUvRect(info.topTile, bx.minX, bx.maxX, bx.minZ, bx.maxZ);
+        const auto uvLeft = tileUvRect(info.sideTile, bx.minX, bx.maxX, 0.0f, hSpan);
+        const auto uvRight = tileUvRect(info.sideTile, 1.0f - bx.maxZ, 1.0f - bx.minZ, 0.0f, hSpan);
+
+        pushUiTexturedQuad(verts, mid, topR, topB, topL, uvTop[0], uvTop[1], uvTop[2], uvTop[3], glm::vec4{info.topTint * 1.02f, 1.0f});
+        pushUiTexturedQuad(verts, botL, bot, mid, topL, uvLeft[0], uvLeft[1], uvLeft[2], uvLeft[3], glm::vec4{sideTint * 0.80f, 1.0f});
+        pushUiTexturedQuad(verts, bot, botR, topR, mid, uvRight[0], uvRight[1], uvRight[2], uvRight[3], glm::vec4{sideTint * 0.64f, 1.0f});
+
+        if (info.hasGrassSideOverlay) {
+            const auto uvOverL = tileUvRect(2, bx.minX, bx.maxX, 0.0f, hSpan);
+            const auto uvOverR = tileUvRect(2, 1.0f - bx.maxZ, 1.0f - bx.minZ, 0.0f, hSpan);
+            pushUiTexturedQuad(verts, botL, bot, mid, topL, uvOverL[0], uvOverL[1], uvOverL[2], uvOverL[3], glm::vec4{info.sideOverlayTint * 0.82f, 1.0f});
+            pushUiTexturedQuad(verts, bot, botR, topR, mid, uvOverR[0], uvOverR[1], uvOverR[2], uvOverR[3], glm::vec4{info.sideOverlayTint * 0.66f, 1.0f});
+        }
+    };
+
+    // 1) 45-degree Pitched Roof 3D Isometric Prism
+    if (isRoof(rawId)) {
+        const glm::vec2 p001 = iso(0.0f, 0.0f, 1.0f);
+        const glm::vec2 p101 = iso(1.0f, 0.0f, 1.0f);
+        const glm::vec2 p100 = iso(1.0f, 0.0f, 0.0f);
+        const glm::vec2 p110 = iso(1.0f, 1.0f, 0.0f);
+        const glm::vec2 p010 = iso(0.0f, 1.0f, 0.0f);
+
+        const auto uvSlope = tileUvRect(info.topTile, 0.0f, 1.0f, 0.0f, 1.0f);
         pushUiTexturedQuad(
-            verts, botL, bot, mid, topL,
-            uvOver[0], uvOver[1], uvOver[2], uvOver[3],
-            glm::vec4{info.sideOverlayTint * 0.82f, 1.0f});
-        pushUiTexturedQuad(
-            verts, bot, botR, topR, mid,
-            uvOver[0], uvOver[1], uvOver[2], uvOver[3],
-            glm::vec4{info.sideOverlayTint * 0.66f, 1.0f});
+            verts, p001, p101, p110, p010,
+            uvSlope[0], uvSlope[1], uvSlope[2], uvSlope[3],
+            glm::vec4{info.topTint * 1.02f, 1.0f});
+
+        // Right gable triangle (+X face)
+        const auto uvSide = tileUvRect(info.sideTile, 0.0f, 1.0f, 0.0f, 1.0f);
+        const glm::vec4 gCol{sideTint * 0.64f, 1.0f};
+        verts.push_back(UiVertex{p101, gCol, uvSide[0]});
+        verts.push_back(UiVertex{p100, gCol, uvSide[1]});
+        verts.push_back(UiVertex{p110, gCol, uvSide[2]});
+        return;
+    }
+
+    // 2) 2-Step Stair 3D Isometric Icon (back tall step + front half step, painter's order!)
+    if (isStair(rawId)) {
+        drawIsoBox(BlockLocalBounds{0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.5f});
+        drawIsoBox(BlockLocalBounds{0.0f, 0.0f, 0.5f, 1.0f, 0.5f, 1.0f});
+        return;
+    }
+
+    // 2.5) Sculpted 3D Plowed Farmland Icon (recessed earth base + 4 raised furrow ridges, back-to-front!)
+    if (isTilledFarmland(rawId)) {
+        drawIsoBox(BlockLocalBounds{0.0f, 0.0f, 0.0f, 1.0f, 0.84f, 1.0f});
+        for (i32 r = 0; r < 4; ++r) {
+            const f32 z0 = static_cast<f32>(r) * 0.25f + 0.075f;
+            const f32 z1 = static_cast<f32>(r) * 0.25f + 0.215f;
+            drawIsoBox(BlockLocalBounds{0.0f, 0.84f, z0, 1.0f, 0.96f, z1});
+        }
+        return;
+    }
+
+    // 3) Full, Slab, Centered Wall, Pillar, Side-Flush Vertical Slab
+    const BlockLocalBounds b = blockLocalBounds(rawId);
+    const bool showVoxelFrame = isWall(rawId) || isPillar(rawId) || isVertSlab(rawId);
+
+    if (showVoxelFrame) {
+        const glm::vec4 ghostBack{1.0f, 1.0f, 1.0f, 0.18f};
+        const glm::vec2 g000 = iso(0.0f, 0.0f, 0.0f);
+        const glm::vec2 g100 = iso(1.0f, 0.0f, 0.0f);
+        const glm::vec2 g001 = iso(0.0f, 0.0f, 1.0f);
+        const glm::vec2 g010 = iso(0.0f, 1.0f, 0.0f);
+        const glm::vec2 g110 = iso(1.0f, 1.0f, 0.0f);
+        const glm::vec2 g011 = iso(0.0f, 1.0f, 1.0f);
+        pushUiThickSegment(verts, g000, g100, 1.0f, ghostBack);
+        pushUiThickSegment(verts, g000, g001, 1.0f, ghostBack);
+        pushUiThickSegment(verts, g000, g010, 1.0f, ghostBack);
+        pushUiThickSegment(verts, g010, g110, 1.0f, ghostBack);
+        pushUiThickSegment(verts, g010, g011, 1.0f, ghostBack);
+    }
+
+    drawIsoBox(b);
+
+    if (showVoxelFrame) {
+        const glm::vec4 ghostFront{1.0f, 1.0f, 1.0f, 0.28f};
+        const glm::vec2 g101 = iso(1.0f, 0.0f, 1.0f);
+        const glm::vec2 g001 = iso(0.0f, 0.0f, 1.0f);
+        const glm::vec2 g100 = iso(1.0f, 0.0f, 0.0f);
+        const glm::vec2 g111 = iso(1.0f, 1.0f, 1.0f);
+        const glm::vec2 g011 = iso(0.0f, 1.0f, 1.0f);
+        const glm::vec2 g110 = iso(1.0f, 1.0f, 0.0f);
+        pushUiThickSegment(verts, g101, g001, 1.0f, ghostFront);
+        pushUiThickSegment(verts, g101, g100, 1.0f, ghostFront);
+        pushUiThickSegment(verts, g101, g111, 1.0f, ghostFront);
+        pushUiThickSegment(verts, g111, g011, 1.0f, ghostFront);
+        pushUiThickSegment(verts, g111, g110, 1.0f, ghostFront);
+        pushUiThickSegment(verts, g001, g011, 1.0f, ghostFront);
+        pushUiThickSegment(verts, g100, g110, 1.0f, ghostFront);
     }
 }
 
@@ -684,10 +875,18 @@ struct Frustum {
         glGetUniformLocation(programId, "u_AmbientGround"),
         glGetUniformLocation(programId, "u_AmbientSky"),
         glGetUniformLocation(programId, "u_ValleyFogParams"),
+        glGetUniformLocation(programId, "u_UnderwaterParams"),
+        glGetUniformLocation(programId, "u_PointLightCount"),
+        glGetUniformLocation(programId, "u_PointLightPosRadius[0]"),
+        glGetUniformLocation(programId, "u_PointLightColor[0]"),
     };
 }
 
-void uploadSkyUniforms(GLuint programId, const SkyUniformLocs& locs, const SkyFrameState& sky) noexcept {
+void uploadSkyUniforms(
+    GLuint programId,
+    const SkyUniformLocs& locs,
+    const SkyFrameState& sky,
+    const PointLightBatch& pointLights) noexcept {
     if (locs.skyStops >= 0) {
         glProgramUniform3fv(programId, locs.skyStops, 4, glm::value_ptr(sky.colorStops[0]));
     }
@@ -705,6 +904,29 @@ void uploadSkyUniforms(GLuint programId, const SkyUniformLocs& locs, const SkyFr
     }
     if (locs.valleyFogParams >= 0) {
         glProgramUniform4fv(programId, locs.valleyFogParams, 1, glm::value_ptr(sky.valleyFogParams));
+    }
+    if (locs.underwaterParams >= 0) {
+        glProgramUniform4fv(programId, locs.underwaterParams, 1, glm::value_ptr(sky.underwaterParams));
+    }
+    if (locs.pointLightCount >= 0) {
+        const int clampedCount = std::clamp(pointLights.count, 0, static_cast<int>(PointLightBatch::kMaxLights));
+        glProgramUniform1i(programId, locs.pointLightCount, clampedCount);
+        if (clampedCount > 0) {
+            if (locs.pointLightPosRadius >= 0) {
+                glProgramUniform4fv(
+                    programId,
+                    locs.pointLightPosRadius,
+                    static_cast<GLsizei>(clampedCount),
+                    glm::value_ptr(pointLights.posRadius[0]));
+            }
+            if (locs.pointLightColor >= 0) {
+                glProgramUniform4fv(
+                    programId,
+                    locs.pointLightColor,
+                    static_cast<GLsizei>(clampedCount),
+                    glm::value_ptr(pointLights.color[0]));
+            }
+        }
     }
 }
 
@@ -741,7 +963,8 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
     locSkySunDiskSharpness_ = glGetUniformLocation(skyProgram_.id(), "u_SunDiskSharpness");
     locSkyNightVis_ = glGetUniformLocation(skyProgram_.id(), "u_NightVis");
     locSkyTimeSec_ = glGetUniformLocation(skyProgram_.id(), "u_TimeSec");
-    locSkyWind_ = glGetUniformLocation(skyProgram_.id(), "u_WindDirAndSpeed");
+    locSkyCloudDrift_ = glGetUniformLocation(skyProgram_.id(), "u_CloudDriftXZ");
+    locSkyUnderwater_ = glGetUniformLocation(skyProgram_.id(), "u_UnderwaterParams");
 
     auroraProgram_ = gl::loadShaderProgram(
         assetsDir / "shaders" / "sky.vert",
@@ -829,6 +1052,7 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
     locTreeFogStart_ = glGetUniformLocation(treeProgram_.id(), "u_FogStart");
     locTreeFogEnd_ = glGetUniformLocation(treeProgram_.id(), "u_FogEnd");
     locTreeWind_ = glGetUniformLocation(treeProgram_.id(), "u_WindDirAndSpeed");
+    locTreePlayerBend_ = glGetUniformLocation(treeProgram_.id(), "u_PlayerBendPos");
     treeSkyLocs_ = querySkyUniformLocs(treeProgram_.id());
 
     foliageArrayTex_ = loadRgbaTexture2DArray(
@@ -850,6 +1074,7 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
     locGrassFogStart_ = glGetUniformLocation(grassProgram_.id(), "u_FogStart");
     locGrassFogEnd_ = glGetUniformLocation(grassProgram_.id(), "u_FogEnd");
     locGrassWind_ = glGetUniformLocation(grassProgram_.id(), "u_WindDirAndSpeed");
+    locGrassPlayerBend_ = glGetUniformLocation(grassProgram_.id(), "u_PlayerBendPos");
     grassSkyLocs_ = querySkyUniformLocs(grassProgram_.id());
 
     grassArrayTex_ = loadRgbaTexture2DArray(
@@ -977,6 +1202,7 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
     locWaterSunDir_ = glGetUniformLocation(waterProgram_.id(), "u_SunDir");
     locWaterFogStart_ = glGetUniformLocation(waterProgram_.id(), "u_FogStart");
     locWaterFogEnd_ = glGetUniformLocation(waterProgram_.id(), "u_FogEnd");
+    locWaterWind_ = glGetUniformLocation(waterProgram_.id(), "u_WindDirAndSpeed");
     waterSkyLocs_ = querySkyUniformLocs(waterProgram_.id());
 
     // 2048x2048 OpenGL 4.6 DSA Directional Sun Shadow Map + Hardware PCF (pure depth-only opaque pass!)
@@ -1002,6 +1228,7 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
     locShadowGrassCameraPos_ = glGetUniformLocation(shadowGrassProgram_.id(), "u_CameraPos");
     locShadowGrassFadeStart_ = glGetUniformLocation(shadowGrassProgram_.id(), "u_GrassFadeStart");
     locShadowGrassFadeEnd_ = glGetUniformLocation(shadowGrassProgram_.id(), "u_GrassFadeEnd");
+    locShadowGrassPlayerBend_ = glGetUniformLocation(shadowGrassProgram_.id(), "u_PlayerBendPos");
 
     shadowDepthTex_ = gl::createTexture(GL_TEXTURE_2D);
     glTextureStorage2D(shadowDepthTex_.id(), 1, GL_DEPTH_COMPONENT24, kShadowMapSize, kShadowMapSize);
@@ -1057,6 +1284,32 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
         glEnableVertexArrayAttrib(branchMesh_.vao.id(), 5);
         glVertexArrayAttribFormat(branchMesh_.vao.id(), 5, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BranchInstanceData, barkColorAndPhase)));
         glVertexArrayAttribBinding(branchMesh_.vao.id(), 5, 1);
+
+        // Dedicated Shadow-Pass Branch VAO/VBO (zero GPU-CPU buffer contention with main pass!)
+        shadowBranchMesh_.vao = gl::createVertexArray();
+        shadowBranchMesh_.instanceVbo = gl::createBuffer();
+        shadowBranchMesh_.instanceCapacity = 8192U;
+        shadowBranchMesh_.indexCount = branchMesh_.indexCount;
+        glNamedBufferStorage(shadowBranchMesh_.instanceVbo.id(), static_cast<GLsizeiptr>(shadowBranchMesh_.instanceCapacity * sizeof(BranchInstanceData)), nullptr, GL_DYNAMIC_STORAGE_BIT);
+        glVertexArrayVertexBuffer(shadowBranchMesh_.vao.id(), 0, branchMesh_.vbo.id(), 0, static_cast<GLsizei>(sizeof(CpuBranchVertex)));
+        glVertexArrayVertexBuffer(shadowBranchMesh_.vao.id(), 1, shadowBranchMesh_.instanceVbo.id(), 0, static_cast<GLsizei>(sizeof(BranchInstanceData)));
+        glVertexArrayElementBuffer(shadowBranchMesh_.vao.id(), branchMesh_.ebo.id());
+        glEnableVertexArrayAttrib(shadowBranchMesh_.vao.id(), 0);
+        glVertexArrayAttribFormat(shadowBranchMesh_.vao.id(), 0, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(CpuBranchVertex, pos)));
+        glVertexArrayAttribBinding(shadowBranchMesh_.vao.id(), 0, 0);
+        glEnableVertexArrayAttrib(shadowBranchMesh_.vao.id(), 1);
+        glVertexArrayAttribFormat(shadowBranchMesh_.vao.id(), 1, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(CpuBranchVertex, normal)));
+        glVertexArrayAttribBinding(shadowBranchMesh_.vao.id(), 1, 0);
+        glVertexArrayBindingDivisor(shadowBranchMesh_.vao.id(), 1, 1);
+        glEnableVertexArrayAttrib(shadowBranchMesh_.vao.id(), 3);
+        glVertexArrayAttribFormat(shadowBranchMesh_.vao.id(), 3, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BranchInstanceData, startAndR0)));
+        glVertexArrayAttribBinding(shadowBranchMesh_.vao.id(), 3, 1);
+        glEnableVertexArrayAttrib(shadowBranchMesh_.vao.id(), 4);
+        glVertexArrayAttribFormat(shadowBranchMesh_.vao.id(), 4, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BranchInstanceData, endAndR1)));
+        glVertexArrayAttribBinding(shadowBranchMesh_.vao.id(), 4, 1);
+        glEnableVertexArrayAttrib(shadowBranchMesh_.vao.id(), 5);
+        glVertexArrayAttribFormat(shadowBranchMesh_.vao.id(), 5, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BranchInstanceData, barkColorAndPhase)));
+        glVertexArrayAttribBinding(shadowBranchMesh_.vao.id(), 5, 1);
     }
 
     // Setup instanced foliage VAO
@@ -1105,6 +1358,38 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
         glEnableVertexArrayAttrib(foliageMesh_.vao.id(), 6);
         glVertexArrayAttribFormat(foliageMesh_.vao.id(), 6, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(FoliageInstanceData, phaseLayerVar)));
         glVertexArrayAttribBinding(foliageMesh_.vao.id(), 6, 1);
+
+        // Dedicated Shadow-Pass Foliage VAO/VBO (zero GPU-CPU buffer contention with main pass!)
+        shadowFoliageMesh_.vao = gl::createVertexArray();
+        shadowFoliageMesh_.instanceVbo = gl::createBuffer();
+        shadowFoliageMesh_.instanceCapacity = 16384U;
+        shadowFoliageMesh_.indexCount = foliageMesh_.indexCount;
+        glNamedBufferStorage(shadowFoliageMesh_.instanceVbo.id(), static_cast<GLsizeiptr>(shadowFoliageMesh_.instanceCapacity * sizeof(FoliageInstanceData)), nullptr, GL_DYNAMIC_STORAGE_BIT);
+        glVertexArrayVertexBuffer(shadowFoliageMesh_.vao.id(), 0, foliageMesh_.vbo.id(), 0, static_cast<GLsizei>(sizeof(CpuFoliageVertex)));
+        glVertexArrayVertexBuffer(shadowFoliageMesh_.vao.id(), 1, shadowFoliageMesh_.instanceVbo.id(), 0, static_cast<GLsizei>(sizeof(FoliageInstanceData)));
+        glVertexArrayElementBuffer(shadowFoliageMesh_.vao.id(), foliageMesh_.ebo.id());
+        glEnableVertexArrayAttrib(shadowFoliageMesh_.vao.id(), 0);
+        glVertexArrayAttribFormat(shadowFoliageMesh_.vao.id(), 0, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(CpuFoliageVertex, pos)));
+        glVertexArrayAttribBinding(shadowFoliageMesh_.vao.id(), 0, 0);
+        glEnableVertexArrayAttrib(shadowFoliageMesh_.vao.id(), 1);
+        glVertexArrayAttribFormat(shadowFoliageMesh_.vao.id(), 1, 2, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(CpuFoliageVertex, uv)));
+        glVertexArrayAttribBinding(shadowFoliageMesh_.vao.id(), 1, 0);
+        glEnableVertexArrayAttrib(shadowFoliageMesh_.vao.id(), 2);
+        glVertexArrayAttribFormat(shadowFoliageMesh_.vao.id(), 2, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(CpuFoliageVertex, normal)));
+        glVertexArrayAttribBinding(shadowFoliageMesh_.vao.id(), 2, 0);
+        glVertexArrayBindingDivisor(shadowFoliageMesh_.vao.id(), 1, 1);
+        glEnableVertexArrayAttrib(shadowFoliageMesh_.vao.id(), 3);
+        glVertexArrayAttribFormat(shadowFoliageMesh_.vao.id(), 3, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(FoliageInstanceData, centerAndRadius)));
+        glVertexArrayAttribBinding(shadowFoliageMesh_.vao.id(), 3, 1);
+        glEnableVertexArrayAttrib(shadowFoliageMesh_.vao.id(), 4);
+        glVertexArrayAttribFormat(shadowFoliageMesh_.vao.id(), 4, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(FoliageInstanceData, crownAndRot)));
+        glVertexArrayAttribBinding(shadowFoliageMesh_.vao.id(), 4, 1);
+        glEnableVertexArrayAttrib(shadowFoliageMesh_.vao.id(), 5);
+        glVertexArrayAttribFormat(shadowFoliageMesh_.vao.id(), 5, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(FoliageInstanceData, tintAndShade)));
+        glVertexArrayAttribBinding(shadowFoliageMesh_.vao.id(), 5, 1);
+        glEnableVertexArrayAttrib(shadowFoliageMesh_.vao.id(), 6);
+        glVertexArrayAttribFormat(shadowFoliageMesh_.vao.id(), 6, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(FoliageInstanceData, phaseLayerVar)));
+        glVertexArrayAttribBinding(shadowFoliageMesh_.vao.id(), 6, 1);
     }
 
     uiProgram_ = gl::loadShaderProgram(
@@ -1231,14 +1516,13 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
         glVertexArrayAttribBinding(thermalCubeMesh_.vao.id(), 3, 1);
     }
 
-    // 3D Blockbench Prop renderer (Unlit/Lit Campfire)
+    // 3D Blockbench Prop renderer (Campfires, Firewood Logs & Articulated Player Rig)
     propProgram_ = gl::loadShaderProgram(
         assetsDir / "shaders" / "prop.vert",
         assetsDir / "shaders" / "prop.frag");
     locPropViewProj_ = glGetUniformLocation(propProgram_.id(), "u_ViewProj");
     locPropLightViewProj_ = glGetUniformLocation(propProgram_.id(), "u_LightViewProj");
-    locPropWorldPos_ = glGetUniformLocation(propProgram_.id(), "u_WorldPos");
-    locPropYawRad_ = glGetUniformLocation(propProgram_.id(), "u_YawRad");
+    locPropModel_ = glGetUniformLocation(propProgram_.id(), "u_Model");
     locPropSunDir_ = glGetUniformLocation(propProgram_.id(), "u_SunDir");
     locPropCameraPos_ = glGetUniformLocation(propProgram_.id(), "u_CameraPos");
     locPropFogStart_ = glGetUniformLocation(propProgram_.id(), "u_FogStart");
@@ -1246,6 +1530,8 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
     locPropTimeSec_ = glGetUniformLocation(propProgram_.id(), "u_TimeSec");
     locPropLit_ = glGetUniformLocation(propProgram_.id(), "u_Lit");
     locPropCharAmount_ = glGetUniformLocation(propProgram_.id(), "u_CharAmount");
+    locPropGhostAlpha_ = glGetUniformLocation(propProgram_.id(), "u_GhostAlpha");
+    locPropTintColor_ = glGetUniformLocation(propProgram_.id(), "u_TintColor");
     propSkyLocs_ = querySkyUniformLocs(propProgram_.id());
 
     const std::filesystem::path campfirePngPath = assetsDir / "models" / "campfire_unlit.png";
@@ -1332,10 +1618,17 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
             glVertexArrayAttribFormat(firewoodMesh_.vao.id(), 2, 2, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(CpuPropVertex, uv)));
             glVertexArrayAttribBinding(firewoodMesh_.vao.id(), 2, 0);
         }
-        const std::array<std::filesystem::path, 3> fwTexPaths{{
+        const std::array<std::filesystem::path, 10> fwTexPaths{{
             assetsDir / "models" / "firewood_oak.png",
             assetsDir / "models" / "firewood_pine.png",
             assetsDir / "models" / "firewood_birch.png",
+            assetsDir / "models" / "firewood_maple.png",
+            assetsDir / "models" / "firewood_sakura.png",
+            assetsDir / "models" / "firewood_acacia.png",
+            assetsDir / "models" / "firewood_willow.png",
+            assetsDir / "models" / "firewood_redwood.png",
+            assetsDir / "models" / "firewood_cypress.png",
+            assetsDir / "models" / "firewood_deadwood.png",
         }};
         for (std::size_t s = 0; s < fwTexPaths.size(); ++s) {
             if (std::filesystem::exists(fwTexPaths[s])) {
@@ -1343,6 +1636,378 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
             }
         }
     }
+
+    // Load Blockbench Articulated Player Rig (.bbmodel + pixel-art texture)
+    const std::filesystem::path playerModelPath = assetsDir / "models" / "player.bbmodel";
+    const std::filesystem::path playerTexPath = assetsDir / "models" / "player.png";
+    if (std::filesystem::exists(playerModelPath) && std::filesystem::exists(playerTexPath)) {
+        playerTex_ = loadRgbaTexture2D(playerTexPath, true);
+        playerModel_ = loadBbModel(playerModelPath);
+        playerBoneMeshes_.resize(playerModel_.bones.size());
+        playerBoneMatrices_.resize(playerModel_.bones.size(), glm::mat4{1.0f});
+        for (std::size_t bi = 0; bi < playerModel_.bones.size(); ++bi) {
+            const BbBone& bone = playerModel_.bones[bi];
+            if (bone.vertices.empty() || bone.indices.empty()) {
+                continue;
+            }
+            PropGpuMesh& dst = playerBoneMeshes_[bi];
+            dst.vao = gl::createVertexArray();
+            dst.vbo = gl::createBuffer();
+            dst.ebo = gl::createBuffer();
+            dst.indexCount = static_cast<u32>(bone.indices.size());
+
+            glNamedBufferStorage(
+                dst.vbo.id(),
+                static_cast<GLsizeiptr>(bone.vertices.size() * sizeof(BbVertex)),
+                bone.vertices.data(),
+                0);
+            glNamedBufferStorage(
+                dst.ebo.id(),
+                static_cast<GLsizeiptr>(bone.indices.size() * sizeof(u32)),
+                bone.indices.data(),
+                0);
+            glVertexArrayVertexBuffer(dst.vao.id(), 0, dst.vbo.id(), 0, static_cast<GLsizei>(sizeof(BbVertex)));
+            glVertexArrayElementBuffer(dst.vao.id(), dst.ebo.id());
+
+            glEnableVertexArrayAttrib(dst.vao.id(), 0);
+            glVertexArrayAttribFormat(dst.vao.id(), 0, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BbVertex, pos)));
+            glVertexArrayAttribBinding(dst.vao.id(), 0, 0);
+
+            glEnableVertexArrayAttrib(dst.vao.id(), 1);
+            glVertexArrayAttribFormat(dst.vao.id(), 1, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BbVertex, normal)));
+            glVertexArrayAttribBinding(dst.vao.id(), 1, 0);
+
+            glEnableVertexArrayAttrib(dst.vao.id(), 2);
+            glVertexArrayAttribFormat(dst.vao.id(), 2, 2, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BbVertex, uv)));
+            glVertexArrayAttribBinding(dst.vao.id(), 2, 0);
+        }
+    }
+
+    // Load Blockbench Articulated Skeleton Warrior Rig (assets/models/skeleton.bbmodel + skeleton.png)
+    const std::filesystem::path skelModelPath = assetsDir / "models" / "skeleton.bbmodel";
+    const std::filesystem::path skelTexPath = assetsDir / "models" / "skeleton.png";
+    if (std::filesystem::exists(skelModelPath) && std::filesystem::exists(skelTexPath)) {
+        skeletonTex_ = loadRgbaTexture2D(skelTexPath, true);
+        skeletonModel_ = loadBbModel(skelModelPath);
+        skeletonBoneMeshes_.resize(skeletonModel_.bones.size());
+        skeletonBoneLocalCenter_.assign(skeletonModel_.bones.size(), glm::vec3{0.0f});
+        skeletonBoneLocalHalfExtents_.assign(skeletonModel_.bones.size(), glm::vec3{0.06f});
+        skeletonBoneMatrices_.resize(skeletonModel_.bones.size(), glm::mat4{1.0f});
+        for (std::size_t bi = 0; bi < skeletonModel_.bones.size(); ++bi) {
+            const BbBone& bone = skeletonModel_.bones[bi];
+            if (bone.vertices.empty() || bone.indices.empty()) {
+                continue;
+            }
+            glm::vec3 bMin{1e9f};
+            glm::vec3 bMax{-1e9f};
+            for (const BbVertex& v : bone.vertices) {
+                bMin = glm::min(bMin, v.pos);
+                bMax = glm::max(bMax, v.pos);
+            }
+            skeletonBoneLocalCenter_[bi] = 0.5f * (bMin + bMax);
+            skeletonBoneLocalHalfExtents_[bi] = glm::max(0.5f * (bMax - bMin), glm::vec3{0.025f});
+            PropGpuMesh& dst = skeletonBoneMeshes_[bi];
+            dst.vao = gl::createVertexArray();
+            dst.vbo = gl::createBuffer();
+            dst.ebo = gl::createBuffer();
+            dst.indexCount = static_cast<u32>(bone.indices.size());
+
+            glNamedBufferStorage(
+                dst.vbo.id(),
+                static_cast<GLsizeiptr>(bone.vertices.size() * sizeof(BbVertex)),
+                bone.vertices.data(),
+                0);
+            glNamedBufferStorage(
+                dst.ebo.id(),
+                static_cast<GLsizeiptr>(bone.indices.size() * sizeof(u32)),
+                bone.indices.data(),
+                0);
+            glVertexArrayVertexBuffer(dst.vao.id(), 0, dst.vbo.id(), 0, static_cast<GLsizei>(sizeof(BbVertex)));
+            glVertexArrayElementBuffer(dst.vao.id(), dst.ebo.id());
+
+            glEnableVertexArrayAttrib(dst.vao.id(), 0);
+            glVertexArrayAttribFormat(dst.vao.id(), 0, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BbVertex, pos)));
+            glVertexArrayAttribBinding(dst.vao.id(), 0, 0);
+
+            glEnableVertexArrayAttrib(dst.vao.id(), 1);
+            glVertexArrayAttribFormat(dst.vao.id(), 1, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BbVertex, normal)));
+            glVertexArrayAttribBinding(dst.vao.id(), 1, 0);
+
+            glEnableVertexArrayAttrib(dst.vao.id(), 2);
+            glVertexArrayAttribFormat(dst.vao.id(), 2, 2, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BbVertex, uv)));
+            glVertexArrayAttribBinding(dst.vao.id(), 2, 0);
+        }
+    }
+
+    // 1x1 crisp white texture + Load all 7 Blockbench Tool Models (assets/models/tools/*.bbmodel)
+    // Each .bbmodel has 2 groups: "handle" (warm wood) and "blade" (dynamically tinted by MetalType!).
+    {
+        whiteTex_ = gl::createTexture(GL_TEXTURE_2D);
+        glTextureStorage2D(whiteTex_.id(), 1, GL_RGBA8, 1, 1);
+        const u8 whitePx[4]{255U, 255U, 255U, 255U};
+        glTextureSubImage2D(whiteTex_.id(), 0, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, whitePx);
+        glTextureParameteri(whiteTex_.id(), GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTextureParameteri(whiteTex_.id(), GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+        auto uploadBoneMesh = [](const std::vector<BbVertex>& verts, const std::vector<u32>& indices) -> PropGpuMesh {
+            PropGpuMesh m{};
+            if (verts.empty() || indices.empty()) {
+                return m;
+            }
+            m.vao = gl::createVertexArray();
+            m.vbo = gl::createBuffer();
+            m.ebo = gl::createBuffer();
+            m.indexCount = static_cast<u32>(indices.size());
+            glNamedBufferStorage(m.vbo.id(), static_cast<GLsizeiptr>(verts.size() * sizeof(BbVertex)), verts.data(), 0);
+            glNamedBufferStorage(m.ebo.id(), static_cast<GLsizeiptr>(indices.size() * sizeof(u32)), indices.data(), 0);
+            glVertexArrayVertexBuffer(m.vao.id(), 0, m.vbo.id(), 0, static_cast<GLsizei>(sizeof(BbVertex)));
+            glVertexArrayElementBuffer(m.vao.id(), m.ebo.id());
+            glEnableVertexArrayAttrib(m.vao.id(), 0);
+            glVertexArrayAttribFormat(m.vao.id(), 0, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BbVertex, pos)));
+            glVertexArrayAttribBinding(m.vao.id(), 0, 0);
+            glEnableVertexArrayAttrib(m.vao.id(), 1);
+            glVertexArrayAttribFormat(m.vao.id(), 1, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BbVertex, normal)));
+            glVertexArrayAttribBinding(m.vao.id(), 1, 0);
+            glEnableVertexArrayAttrib(m.vao.id(), 2);
+            glVertexArrayAttribFormat(m.vao.id(), 2, 2, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BbVertex, uv)));
+            glVertexArrayAttribBinding(m.vao.id(), 2, 0);
+            return m;
+        };
+
+        const std::array<std::pair<ToolKind, const char*>, 7> kToolFiles{{
+            {ToolKind::FlintKnife,   "flint_knife.bbmodel"},
+            {ToolKind::FlintAxe,     "flint_axe.bbmodel"},
+            {ToolKind::MetalAxe,     "metal_axe.bbmodel"},
+            {ToolKind::MetalPickaxe, "metal_pickaxe.bbmodel"},
+            {ToolKind::MetalShovel,  "metal_shovel.bbmodel"},
+            {ToolKind::MetalHoe,     "metal_hoe.bbmodel"},
+            {ToolKind::MetalSword,   "metal_sword.bbmodel"},
+        }};
+
+        const std::filesystem::path toolsDir = assetsDir / "models" / "tools";
+        for (const auto& [kind, fname] : kToolFiles) {
+            const std::filesystem::path p = toolsDir / fname;
+            if (!std::filesystem::exists(p)) {
+                continue;
+            }
+            const BbModelData mdl = loadBbModel(p);
+            const std::size_t idx = static_cast<std::size_t>(kind);
+            if (idx >= toolModels_.size()) {
+                continue;
+            }
+            glm::vec3 bMin{1e9f};
+            glm::vec3 bMax{-1e9f};
+            bool anyVert = false;
+            for (const BbBone& bone : mdl.bones) {
+                for (const BbVertex& v : bone.vertices) {
+                    bMin = glm::min(bMin, v.pos);
+                    bMax = glm::max(bMax, v.pos);
+                    anyVert = true;
+                }
+                if (bone.name == "handle") {
+                    toolModels_[idx].handleMesh = uploadBoneMesh(bone.vertices, bone.indices);
+                } else if (bone.name == "blade") {
+                    toolModels_[idx].bladeMesh = uploadBoneMesh(bone.vertices, bone.indices);
+                }
+            }
+            if (anyVert) {
+                toolModels_[idx].boundsMin = bMin;
+                toolModels_[idx].boundsMax = bMax;
+            }
+            std::filesystem::path texPath = p;
+            texPath.replace_extension(".png");
+            if (std::filesystem::exists(texPath)) {
+                toolModels_[idx].texture = loadRgbaTexture2D(texPath, true);
+            }
+        }
+
+        // Load Blockbench Medieval Scaffolding 3D model + texture for authentic Hotbar & Creative Catalog icon!
+        const std::filesystem::path scaffoldPath = assetsDir / "models" / "blocks" / "medieval_scaffold.bbmodel";
+        if (std::filesystem::exists(scaffoldPath)) {
+            const BbModelData mdl = loadBbModel(scaffoldPath);
+            std::vector<BbVertex> mergedVerts;
+            std::vector<u32> mergedIndices;
+            glm::vec3 bMin{1e9f};
+            glm::vec3 bMax{-1e9f};
+            bool anyVert = false;
+            for (const BbBone& bone : mdl.bones) {
+                // Show iconic core medieval scaffold frame + X-braces + rope lashings + slatted deck in the icon!
+                if (bone.name.rfind("guard_", 0) == 0) {
+                    continue;
+                }
+                const u32 baseV = static_cast<u32>(mergedVerts.size());
+                for (const BbVertex& v : bone.vertices) {
+                    mergedVerts.push_back(v);
+                    bMin = glm::min(bMin, v.pos);
+                    bMax = glm::max(bMax, v.pos);
+                    anyVert = true;
+                }
+                for (const u32 idxV : bone.indices) {
+                    mergedIndices.push_back(baseV + idxV);
+                }
+            }
+            if (anyVert && !mergedIndices.empty()) {
+                scaffoldIconModel_.handleMesh = uploadBoneMesh(mergedVerts, mergedIndices);
+                scaffoldIconModel_.boundsMin = bMin;
+                scaffoldIconModel_.boundsMax = bMax;
+            }
+            std::filesystem::path sTexPath = scaffoldPath;
+            sTexPath.replace_extension(".png");
+            if (std::filesystem::exists(sTexPath)) {
+                scaffoldIconModel_.texture = loadRgbaTexture2D(sTexPath, true);
+            }
+        }
+
+        // Load Instanced Blockbench Ground Props (4 Cobblestone variants + 4 Under-Tree Stick variants)
+        groundPropProgram_ = gl::loadShaderProgram(
+            assetsDir / "shaders" / "ground_prop.vert",
+            assetsDir / "shaders" / "ground_prop.frag");
+        locGroundPropViewProj_ = glGetUniformLocation(groundPropProgram_.id(), "u_ViewProj");
+        locGroundPropLightViewProj_ = glGetUniformLocation(groundPropProgram_.id(), "u_LightViewProj");
+        locGroundPropSunDir_ = glGetUniformLocation(groundPropProgram_.id(), "u_SunDir");
+        locGroundPropCameraPos_ = glGetUniformLocation(groundPropProgram_.id(), "u_CameraPos");
+        locGroundPropFogStart_ = glGetUniformLocation(groundPropProgram_.id(), "u_FogStart");
+        locGroundPropFogEnd_ = glGetUniformLocation(groundPropProgram_.id(), "u_FogEnd");
+        groundPropSkyLocs_ = querySkyUniformLocs(groundPropProgram_.id());
+
+        auto uploadInstancedPropMesh = [](const std::vector<BbVertex>& verts, const std::vector<u32>& indices) -> InstancedTreeMesh {
+            InstancedTreeMesh m{};
+            if (verts.empty() || indices.empty()) {
+                return m;
+            }
+            m.vao = gl::createVertexArray();
+            m.vbo = gl::createBuffer();
+            m.ebo = gl::createBuffer();
+            m.instanceVbo = gl::createBuffer();
+            m.instanceCapacity = 256U;
+            m.indexCount = static_cast<u32>(indices.size());
+
+            glNamedBufferStorage(m.vbo.id(), static_cast<GLsizeiptr>(verts.size() * sizeof(BbVertex)), verts.data(), 0);
+            glNamedBufferStorage(m.ebo.id(), static_cast<GLsizeiptr>(indices.size() * sizeof(u32)), indices.data(), 0);
+            glNamedBufferStorage(
+                m.instanceVbo.id(),
+                static_cast<GLsizeiptr>(m.instanceCapacity * sizeof(GroundPropGpuInstance)),
+                nullptr,
+                GL_DYNAMIC_STORAGE_BIT);
+
+            glVertexArrayVertexBuffer(m.vao.id(), 0, m.vbo.id(), 0, static_cast<GLsizei>(sizeof(BbVertex)));
+            glVertexArrayVertexBuffer(m.vao.id(), 1, m.instanceVbo.id(), 0, static_cast<GLsizei>(sizeof(GroundPropGpuInstance)));
+            glVertexArrayElementBuffer(m.vao.id(), m.ebo.id());
+
+            glEnableVertexArrayAttrib(m.vao.id(), 0);
+            glVertexArrayAttribFormat(m.vao.id(), 0, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BbVertex, pos)));
+            glVertexArrayAttribBinding(m.vao.id(), 0, 0);
+
+            glEnableVertexArrayAttrib(m.vao.id(), 1);
+            glVertexArrayAttribFormat(m.vao.id(), 1, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BbVertex, normal)));
+            glVertexArrayAttribBinding(m.vao.id(), 1, 0);
+
+            glEnableVertexArrayAttrib(m.vao.id(), 2);
+            glVertexArrayAttribFormat(m.vao.id(), 2, 2, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BbVertex, uv)));
+            glVertexArrayAttribBinding(m.vao.id(), 2, 0);
+
+            glVertexArrayBindingDivisor(m.vao.id(), 1, 1);
+            glEnableVertexArrayAttrib(m.vao.id(), 3);
+            glVertexArrayAttribFormat(m.vao.id(), 3, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(GroundPropGpuInstance, posAndYaw)));
+            glVertexArrayAttribBinding(m.vao.id(), 3, 1);
+
+            glEnableVertexArrayAttrib(m.vao.id(), 4);
+            glVertexArrayAttribFormat(m.vao.id(), 4, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(GroundPropGpuInstance, scaleAndPad)));
+            glVertexArrayAttribBinding(m.vao.id(), 4, 1);
+
+            glEnableVertexArrayAttrib(m.vao.id(), 5);
+            glVertexArrayAttribFormat(m.vao.id(), 5, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(GroundPropGpuInstance, tintAndPad)));
+            glVertexArrayAttribBinding(m.vao.id(), 5, 1);
+            return m;
+        };
+
+        auto loadVariantPropSet = [&](
+            const std::filesystem::path& bbPath,
+            const std::filesystem::path& pngPath,
+            const char* groupPrefix,
+            std::array<InstancedTreeMesh, 4>& outMeshes,
+            gl::Texture& outTex,
+            ToolKind resourceToolKind) {
+            if (!std::filesystem::exists(bbPath)) {
+                return;
+            }
+            if (std::filesystem::exists(pngPath)) {
+                outTex = loadRgbaTexture2D(pngPath, true);
+            }
+            const BbModelData mdl = loadBbModel(bbPath);
+            for (std::size_t v = 0U; v < 4U; ++v) {
+                const std::string gName = std::string(groupPrefix) + std::to_string(v);
+                const i32 bi = mdl.findBone(gName);
+                if (bi < 0) {
+                    continue;
+                }
+                const BbBone& bone = mdl.bones[static_cast<std::size_t>(bi)];
+                outMeshes[v] = uploadInstancedPropMesh(bone.vertices, bone.indices);
+
+                // Also register variant 0 as the 3D Hotbar/Catalog icon & held-in-hand mesh!
+                if (v == 0U && !bone.vertices.empty()) {
+                    const std::size_t tIdx = static_cast<std::size_t>(resourceToolKind);
+                    if (tIdx < toolModels_.size()) {
+                        toolModels_[tIdx].handleMesh = uploadBoneMesh(bone.vertices, bone.indices);
+                        glm::vec3 bMin{1e9f};
+                        glm::vec3 bMax{-1e9f};
+                        for (const BbVertex& vert : bone.vertices) {
+                            bMin = glm::min(bMin, vert.pos);
+                            bMax = glm::max(bMax, vert.pos);
+                        }
+                        toolModels_[tIdx].boundsMin = bMin;
+                        toolModels_[tIdx].boundsMax = bMax;
+                        if (std::filesystem::exists(pngPath)) {
+                            toolModels_[tIdx].texture = loadRgbaTexture2D(pngPath, true);
+                        }
+                    }
+                }
+            }
+        };
+
+        const std::filesystem::path propsDir = assetsDir / "models" / "props";
+        loadVariantPropSet(
+            propsDir / "ground_cobble.bbmodel",
+            propsDir / "ground_cobble.png",
+            "cobble_",
+            cobbleVariantMeshes_,
+            cobblePropTex_,
+            ToolKind::Cobblestone);
+        loadVariantPropSet(
+            propsDir / "ground_flint.bbmodel",
+            propsDir / "ground_flint.png",
+            "flint_",
+            flintVariantMeshes_,
+            flintPropTex_,
+            ToolKind::Flint);
+        loadVariantPropSet(
+            propsDir / "ground_stick.bbmodel",
+            propsDir / "ground_stick.png",
+            "stick_",
+            stickVariantMeshes_,
+            stickPropTex_,
+            ToolKind::Stick);
+    }
+
+    // Dynamic single-draw-call VBO for 3D Voronoi block fracture shards
+    shardVao_ = gl::createVertexArray();
+    shardVbo_ = gl::createBuffer();
+    shardVboCapacity_ = 24576U;
+    glNamedBufferStorage(
+        shardVbo_.id(),
+        static_cast<GLsizeiptr>(shardVboCapacity_ * sizeof(ShardVertex)),
+        nullptr,
+        GL_DYNAMIC_STORAGE_BIT);
+    glVertexArrayVertexBuffer(shardVao_.id(), 0, shardVbo_.id(), 0, static_cast<GLsizei>(sizeof(ShardVertex)));
+    glEnableVertexArrayAttrib(shardVao_.id(), 0);
+    glVertexArrayAttribFormat(shardVao_.id(), 0, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(ShardVertex, pos)));
+    glVertexArrayAttribBinding(shardVao_.id(), 0, 0);
+    glEnableVertexArrayAttrib(shardVao_.id(), 1);
+    glVertexArrayAttribFormat(shardVao_.id(), 1, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(ShardVertex, normal)));
+    glVertexArrayAttribBinding(shardVao_.id(), 1, 0);
+    glEnableVertexArrayAttrib(shardVao_.id(), 2);
+    glVertexArrayAttribFormat(shardVao_.id(), 2, 2, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(ShardVertex, uv)));
+    glVertexArrayAttribBinding(shardVao_.id(), 2, 0);
 
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_CULL_FACE);
@@ -1491,8 +2156,20 @@ WaterGpuMesh Renderer::uploadWaterMesh(const WaterMeshData& meshData) const {
     glVertexArrayAttribFormat(gpu.vao.id(), 4, 1, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(WaterVertex, foam)));
     glVertexArrayAttribBinding(gpu.vao.id(), 4, 0);
 
+    glEnableVertexArrayAttrib(gpu.vao.id(), 5);
+    glVertexArrayAttribFormat(gpu.vao.id(), 5, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(WaterVertex, waterTint)));
+    glVertexArrayAttribBinding(gpu.vao.id(), 5, 0);
+
+    glEnableVertexArrayAttrib(gpu.vao.id(), 6);
+    glVertexArrayAttribFormat(gpu.vao.id(), 6, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(WaterVertex, oceanWaveMeta)));
+    glVertexArrayAttribBinding(gpu.vao.id(), 6, 0);
+
     gpu.indexCount = static_cast<u32>(meshData.indices.size());
     return gpu;
+}
+
+void Renderer::updateDynamicWaterMesh(const WaterMeshData& meshData) {
+    dynamicWaterMesh_ = uploadWaterMesh(meshData);
 }
 
 void Renderer::updateLoadedColumnMask(const std::array<u8, 64U * 64U>& mask, ColumnCoord origin) const noexcept {
@@ -1524,6 +2201,93 @@ void Renderer::ensureAuroraFbo(int framebufferWidth, int framebufferHeight) {
     glNamedFramebufferTexture(auroraFbo_.id(), GL_COLOR_ATTACHMENT0, auroraColorTex_.id(), 0);
 }
 
+std::vector<SkeletonBoneSpawnTransform>
+Renderer::captureSkeletonDeathPieces(const SkeletonRenderInstance& sk) const {
+    std::vector<SkeletonBoneSpawnTransform> out;
+    if (skeletonModel_.bones.empty() || skeletonBoneMeshes_.empty()) {
+        return out;
+    }
+
+    const glm::mat4 skRoot =
+        glm::translate(glm::mat4{1.0f}, sk.worldPos) *
+        glm::rotate(glm::mat4{1.0f}, sk.yawRad, glm::vec3{0.0f, 1.0f, 0.0f});
+
+    const f32 walkPhase = sk.animTimeSec * 6.5f;
+    const f32 legSwing = std::sin(walkPhase) * 32.0f * sk.moveSpeed01;
+    const f32 armWalkSwing = std::sin(walkPhase) * 14.0f * sk.moveSpeed01 *
+        (1.0f - std::clamp(sk.combatPose.blendWeight, 0.0f, 1.0f) * 0.75f);
+    const f32 breath = std::sin(sk.animTimeSec * 2.6f);
+    const f32 jawChatter = (sk.combatState == CombatState::Windup || sk.combatState == CombatState::Active)
+        ? (-18.0f - 6.0f * std::sin(sk.animTimeSec * 18.0f))
+        : (-4.0f - 3.0f * std::max(0.0f, breath));
+
+    std::array<BbPoseOverride, 10> skOverrides{{
+        BbPoseOverride{"torso", sk.combatPose.torsoRotDeg, glm::vec3{0.0f}},
+        BbPoseOverride{"jaw", glm::vec3{jawChatter, 0.0f, 0.0f}, glm::vec3{0.0f}},
+        BbPoseOverride{"arm_upper_r", sk.combatPose.armUpperR + glm::vec3{-armWalkSwing, 0.0f, 0.0f}, sk.combatPose.armOffsetR},
+        BbPoseOverride{"arm_lower_r", sk.combatPose.armLowerR, glm::vec3{0.0f}},
+        BbPoseOverride{"arm_upper_l", sk.combatPose.armUpperL + glm::vec3{armWalkSwing, 0.0f, 0.0f}, glm::vec3{0.0f}},
+        BbPoseOverride{"arm_lower_l", sk.combatPose.armLowerL, glm::vec3{0.0f}},
+        BbPoseOverride{"leg_upper_r", glm::vec3{legSwing, 0.0f, 2.0f}, glm::vec3{0.0f}},
+        BbPoseOverride{"leg_lower_r", glm::vec3{-std::max(0.0f, -legSwing) * 0.9f, 0.0f, 0.0f}, glm::vec3{0.0f}},
+        BbPoseOverride{"leg_upper_l", glm::vec3{-legSwing, 0.0f, -2.0f}, glm::vec3{0.0f}},
+        BbPoseOverride{"leg_lower_l", glm::vec3{-std::max(0.0f, legSwing) * 0.9f, 0.0f, 0.0f}, glm::vec3{0.0f}},
+    }};
+    BbPoseInput skPose{};
+    skPose.rootTransform = skRoot;
+    skPose.animTimeSec = sk.animTimeSec;
+    skPose.overrides = skOverrides;
+
+    std::vector<glm::mat4> boneMats(skeletonModel_.bones.size(), glm::mat4{1.0f});
+    evaluateBbPose(skeletonModel_, skPose, boneMats);
+
+    out.reserve(skeletonModel_.bones.size() + 1U);
+    for (std::size_t bi = 0U; bi < skeletonBoneMeshes_.size(); ++bi) {
+        if (skeletonBoneMeshes_[bi].indexCount == 0U) {
+            continue;
+        }
+        const glm::mat4& m = boneMats[bi];
+        const glm::vec3 lc = skeletonBoneLocalCenter_[bi];
+        const glm::vec3 he = skeletonBoneLocalHalfExtents_[bi];
+        const std::string& bname = skeletonModel_.bones[bi].name;
+        out.push_back(SkeletonBoneSpawnTransform{
+            static_cast<i32>(bi),
+            glm::vec3(m * glm::vec4(lc, 1.0f)),
+            glm::normalize(glm::quat_cast(glm::mat3(m))),
+            lc,
+            he,
+            (bname == "head" || bname == "jaw"),
+        });
+    }
+
+    // Also detach the skeleton's rusty medieval iron sword right out of hand_r!
+    const std::size_t swordIdx = static_cast<std::size_t>(ToolKind::MetalSword);
+    const i32 skelHandIdx = skeletonModel_.findBone("hand_r");
+    if (swordIdx < toolModels_.size() && skelHandIdx >= 0 &&
+        static_cast<std::size_t>(skelHandIdx) < boneMats.size() &&
+        (toolModels_[swordIdx].handleMesh.indexCount > 0U || toolModels_[swordIdx].bladeMesh.indexCount > 0U)) {
+        const ToolGpuModel& sw = toolModels_[swordIdx];
+        glm::mat4 swMat = boneMats[static_cast<std::size_t>(skelHandIdx)];
+        swMat = glm::translate(swMat, glm::vec3{0.0f, -0.10f, -0.04f});
+        swMat = glm::rotate(swMat, glm::radians(-70.0f + sk.combatPose.weaponPitchDeg), glm::vec3{1.0f, 0.0f, 0.0f});
+        swMat = glm::rotate(swMat, glm::radians(180.0f), glm::vec3{0.0f, 1.0f, 0.0f});
+        if (std::abs(sk.combatPose.weaponRollDeg) > 1e-3f) {
+            swMat = glm::rotate(swMat, glm::radians(sk.combatPose.weaponRollDeg), glm::vec3{0.0f, 0.0f, 1.0f});
+        }
+        const glm::vec3 swCenter = 0.5f * (sw.boundsMin + sw.boundsMax);
+        const glm::vec3 swHalf = glm::max(0.5f * (sw.boundsMax - sw.boundsMin), glm::vec3{0.025f});
+        out.push_back(SkeletonBoneSpawnTransform{
+            -1,
+            glm::vec3(swMat * glm::vec4(swCenter, 1.0f)),
+            glm::normalize(glm::quat_cast(glm::mat3(swMat))),
+            swCenter,
+            swHalf,
+            false,
+        });
+    }
+    return out;
+}
+
 RenderStats Renderer::renderFrame(
     const entt::registry& registry,
     entt::entity cameraEntity,
@@ -1545,7 +2309,14 @@ RenderStats Renderer::renderFrame(
     const std::vector<ThermalCubeInstance>& thermalCubes,
     const std::vector<CampfireRenderInstance>& campfires,
     const std::vector<LogRenderInstance>& logProps,
-    const MenuUiState& pauseOverlay) {
+    const PlayerRenderState& playerState,
+    const std::vector<ShardVertex>& fractureShards,
+    const std::vector<GhostBlueprintRenderInstance>& ghostBlueprints,
+    const MenuUiState& pauseOverlay,
+    const std::vector<ShardVertex>& crackOverlayVerts,
+    std::span<const SkeletonRenderInstance> skeletons,
+    std::span<const SkeletonBoneDebrisRenderInstance> skeletonDebris,
+    std::span<const FloatingCombatTextRender> floatingCombatTexts) {
     RenderStats stats{};
 
     // Non-stalling readback of GPU timer from 2 frames ago + start timing current frame
@@ -1606,85 +2377,439 @@ RenderStats Renderer::renderFrame(
     const glm::mat4 lightViewProj = lightProj * lightView;
     const Frustum lightFrustum = Frustum::fromViewProj(lightViewProj);
 
-    // Pre-build near tree shadow casters using pre-baked world-space instances (zero per-frame cos/sin!)
-    branchInstances_.clear();
-    foliageInstances_.clear();
-    const auto treeView = registry.view<const TreeEntity>();
-    for (const auto [te, tree] : treeView.each()) {
-        (void)te;
-        if (tree.shadowBranches.empty() && tree.foliage.empty()) {
-            continue;
-        }
-        if (!lightFrustum.intersectsAabb(tree.boundsMin, tree.boundsMax)) {
-            continue;
-        }
-        const glm::vec3 dTree = tree.basePos - camTransform.position;
-        const f32 dTreeSq = glm::dot(dTree, dTree);
-        if (dTreeSq > 145.0f * 145.0f) {
-            continue;
-        }
-        branchInstances_.insert(branchInstances_.end(), tree.shadowBranches.begin(), tree.shadowBranches.end());
-        if (dTreeSq > 75.0f * 75.0f) {
-            for (std::size_t fi = 0; fi < tree.foliage.size(); fi += 2U) {
-                foliageInstances_.push_back(tree.foliage[fi]);
+    // Build dynamic flickering warm point-light batch from nearest lit campfires (up to 8 lights)
+    PointLightBatch pointLights{};
+    if (!campfires.empty()) {
+        struct LitCandidate {
+            std::size_t idx = 0U;
+            f32 distSq = 0.0f;
+        };
+        std::vector<LitCandidate> litCands;
+        litCands.reserve(campfires.size());
+        for (std::size_t i = 0U; i < campfires.size(); ++i) {
+            if (!campfires[i].lit) {
+                continue;
             }
-        } else {
-            foliageInstances_.insert(foliageInstances_.end(), tree.foliage.begin(), tree.foliage.end());
+            const glm::vec3 d = campfires[i].worldPos - camTransform.position;
+            const f32 distSq = glm::dot(d, d);
+            if (distSq <= 160.0f * 160.0f) {
+                litCands.push_back(LitCandidate{i, distSq});
+            }
+        }
+        if (litCands.size() > PointLightBatch::kMaxLights) {
+            std::partial_sort(
+                litCands.begin(),
+                litCands.begin() + static_cast<std::ptrdiff_t>(PointLightBatch::kMaxLights),
+                litCands.end(),
+                [](const LitCandidate& a, const LitCandidate& b) noexcept {
+                    return a.distSq < b.distSq;
+                });
+            litCands.resize(PointLightBatch::kMaxLights);
+        }
+        for (const LitCandidate& cand : litCands) {
+            const CampfireRenderInstance& cf = campfires[cand.idx];
+            const f32 phase = cf.worldPos.x * 1.73f + cf.worldPos.z * 2.41f;
+            const f32 flicker =
+                0.88f +
+                0.07f * std::sin(timeSec * 8.3f + phase) +
+                0.04f * std::sin(timeSec * 15.7f + phase * 1.7f) +
+                0.03f * std::cos(timeSec * 23.1f + phase * 0.6f);
+            const f32 stageBoost = (cf.burnStage == 0U) ? 1.0f : 0.78f;
+            const glm::vec3 lightPos = cf.worldPos + glm::vec3{
+                0.025f * std::sin(timeSec * 11.2f + phase),
+                0.62f + 0.03f * std::sin(timeSec * 14.5f + phase),
+                0.025f * std::cos(timeSec * 9.8f + phase),
+            };
+            const f32 radius = 16.0f * (0.95f + 0.05f * flicker);
+            const glm::vec3 lightRgb = glm::vec3{3.20f, 1.38f, 0.44f} * (flicker * stageBoost);
+            const std::size_t outIdx = static_cast<std::size_t>(pointLights.count);
+            pointLights.posRadius[outIdx] = glm::vec4{lightPos, radius};
+            pointLights.color[outIdx] = glm::vec4{lightRgb, 1.0f};
+            ++pointLights.count;
         }
     }
-    const u32 shadowBranchCount = uploadInstances(branchMesh_, branchInstances_);
-    const u32 shadowFoliageCount = uploadInstances(foliageMesh_, foliageInstances_);
 
-    // Pre-build grass instances once and reuse the uploaded VBO for BOTH Pass 0 (Grass Shadows) & Pass 3.5!
-    grassInstances_.clear();
-    lilyInstances_.clear();
+    // Inject dynamic golden/crimson weapon glint point lights during Skeleton Parry Telegraph & Player Parry Flash!
+    for (const SkeletonRenderInstance& sk : skeletons) {
+        if (sk.telegraphIntensity01 <= 0.05f ||
+            pointLights.count >= static_cast<int>(PointLightBatch::kMaxLights)) {
+            continue;
+        }
+        const f32 tI = sk.telegraphIntensity01;
+        const glm::vec3 glintPos = sk.worldPos + glm::vec3{0.0f, 1.65f, 0.0f};
+        const glm::vec3 glintCol = sk.telegraphIsHeavy
+            ? (glm::vec3{4.20f, 0.85f, 0.30f} * tI)
+            : (glm::vec3{3.90f, 3.30f, 1.25f} * tI);
+        const std::size_t outIdx = static_cast<std::size_t>(pointLights.count);
+        pointLights.posRadius[outIdx] = glm::vec4{glintPos, 5.5f + 2.5f * tI};
+        pointLights.color[outIdx] = glm::vec4{glintCol, 1.0f};
+        ++pointLights.count;
+    }
+    if (playerState.combatFeedbackFlash > 0.08f &&
+        pointLights.count < static_cast<int>(PointLightBatch::kMaxLights)) {
+        const glm::vec3 flashPos = camTransform.position + camFwd * 1.15f;
+        const glm::vec3 flashCol = playerState.combatFeedbackColor * (3.6f * playerState.combatFeedbackFlash);
+        const std::size_t outIdx = static_cast<std::size_t>(pointLights.count);
+        pointLights.posRadius[outIdx] = glm::vec4{flashPos, 6.5f};
+        pointLights.color[outIdx] = glm::vec4{flashCol, 1.0f};
+        ++pointLights.count;
+    }
+
+    // Helper: emits dynamic branch & foliage instances for chopped (notched), shaking, falling, or stumped trees
+    auto emitDynamicTreeGeometry = [](
+        const TreeEntity& tree,
+        bool shadowPass,
+        bool midLod,
+        std::vector<BranchInstanceData>& outBranches,
+        std::vector<FoliageInstanceData>& outFoliage) {
+        const auto& srcBranches = (shadowPass || midLod) ? tree.shadowBranches : tree.branches;
+        const f32 cutY = tree.basePos.y + tree.chopCutY;
+        const glm::vec3 pivot{tree.basePos.x, cutY, tree.basePos.z};
+        const glm::vec3 freshWood{0.80f, 0.64f, 0.39f};
+        const glm::vec3 coreWood{0.74f, 0.56f, 0.32f};
+
+        auto lerpSegY = [](const glm::vec3& a, f32 ra, const glm::vec3& b, f32 rb, f32 targetY, glm::vec3& outP, f32& outR) noexcept {
+            const f32 dy = b.y - a.y;
+            const f32 t = (std::abs(dy) > 1e-4f) ? std::clamp((targetY - a.y) / dy, 0.0f, 1.0f) : 0.5f;
+            outP = a + (b - a) * t;
+            outR = ra + (rb - ra) * t;
+        };
+
+        // 1) Stump-Only state (after tree fell and burst into harvestable logs!)
+        if (tree.stumpOnly) {
+            bool emittedCap = false;
+            for (const BranchInstanceData& br : srcBranches) {
+                glm::vec3 s{br.startAndR0.x, br.startAndR0.y, br.startAndR0.z};
+                glm::vec3 e{br.endAndR1.x, br.endAndR1.y, br.endAndR1.z};
+                f32 r0 = br.startAndR0.w;
+                f32 r1 = br.endAndR1.w;
+                if (std::min(s.y, e.y) >= cutY - 0.01f) {
+                    continue;
+                }
+                if (std::max(s.y, e.y) > cutY) {
+                    if (s.y > e.y) { std::swap(s, e); std::swap(r0, r1); }
+                    glm::vec3 pCut{}; f32 rCut = r1;
+                    lerpSegY(s, r0, e, r1, cutY, pCut, rCut);
+                    outBranches.push_back(BranchInstanceData{
+                        glm::vec4{s, r0},
+                        glm::vec4{pCut, rCut},
+                        br.barkColorAndPhase,
+                    });
+                    if (!emittedCap) {
+                        outBranches.push_back(BranchInstanceData{
+                            glm::vec4{pCut - glm::vec3{0.0f, 0.03f, 0.0f}, rCut * 0.96f},
+                            glm::vec4{pCut + glm::vec3{0.0f, 0.015f, 0.0f}, rCut * 0.94f},
+                            glm::vec4{freshWood, 0.0f},
+                        });
+                        emittedCap = true;
+                    }
+                } else {
+                    outBranches.push_back(br);
+                }
+            }
+            return;
+        }
+
+        // 2) Falling Tree state: stationary cut stump below pivot + gravity-tipping upper tree above pivot!
+        if (tree.falling) {
+            const glm::vec3 fallAxis{tree.fallDirXZ.y, 0.0f, -tree.fallDirXZ.x};
+            const glm::mat4 fallMat =
+                glm::translate(glm::mat4{1.0f}, pivot) *
+                glm::rotate(glm::mat4{1.0f}, tree.fallAngleRad, fallAxis) *
+                glm::translate(glm::mat4{1.0f}, -pivot);
+            auto xformPt = [&](const glm::vec3& p) noexcept -> glm::vec3 {
+                return glm::vec3(fallMat * glm::vec4(p, 1.0f));
+            };
+
+            bool emittedCap = false;
+            for (const BranchInstanceData& br : srcBranches) {
+                glm::vec3 s{br.startAndR0.x, br.startAndR0.y, br.startAndR0.z};
+                glm::vec3 e{br.endAndR1.x, br.endAndR1.y, br.endAndR1.z};
+                f32 r0 = br.startAndR0.w;
+                f32 r1 = br.endAndR1.w;
+                const f32 minY = std::min(s.y, e.y);
+                const f32 maxY = std::max(s.y, e.y);
+                if (maxY <= cutY + 0.015f) {
+                    outBranches.push_back(br);
+                } else if (minY < cutY && maxY > cutY) {
+                    if (s.y > e.y) { std::swap(s, e); std::swap(r0, r1); }
+                    glm::vec3 pCut{}; f32 rCut = r0;
+                    lerpSegY(s, r0, e, r1, cutY, pCut, rCut);
+                    outBranches.push_back(BranchInstanceData{
+                        glm::vec4{s, r0},
+                        glm::vec4{pCut, rCut},
+                        br.barkColorAndPhase,
+                    });
+                    if (!emittedCap) {
+                        outBranches.push_back(BranchInstanceData{
+                            glm::vec4{pCut - glm::vec3{0.0f, 0.03f, 0.0f}, rCut * 0.96f},
+                            glm::vec4{pCut + glm::vec3{0.0f, 0.015f, 0.0f}, rCut * 0.94f},
+                            glm::vec4{freshWood, 0.0f},
+                        });
+                        outBranches.push_back(BranchInstanceData{
+                            glm::vec4{xformPt(pCut), rCut * 0.94f},
+                            glm::vec4{xformPt(pCut + glm::vec3{0.0f, 0.05f, 0.0f}), rCut * 0.96f},
+                            glm::vec4{freshWood, 0.0f},
+                        });
+                        emittedCap = true;
+                    }
+                    outBranches.push_back(BranchInstanceData{
+                        glm::vec4{xformPt(pCut + glm::vec3{0.0f, 0.04f, 0.0f}), rCut},
+                        glm::vec4{xformPt(e), r1},
+                        br.barkColorAndPhase,
+                    });
+                } else {
+                    outBranches.push_back(BranchInstanceData{
+                        glm::vec4{xformPt(s), r0},
+                        glm::vec4{xformPt(e), r1},
+                        br.barkColorAndPhase,
+                    });
+                }
+            }
+            const std::size_t step = midLod ? 2U : 1U;
+            for (std::size_t fi = 0; fi < tree.foliage.size(); fi += step) {
+                FoliageInstanceData inst = tree.foliage[fi];
+                const glm::vec3 c = xformPt(glm::vec3{inst.centerAndRadius.x, inst.centerAndRadius.y, inst.centerAndRadius.z});
+                const glm::vec3 cr = xformPt(glm::vec3{inst.crownAndRot.x, inst.crownAndRot.y, inst.crownAndRot.z});
+                inst.centerAndRadius = glm::vec4{c, inst.centerAndRadius.w * (midLod ? 1.24f : 1.0f)};
+                inst.crownAndRot = glm::vec4{cr, inst.crownAndRot.w};
+                outFoliage.push_back(inst);
+            }
+            return;
+        }
+
+        // 3) Standing tree with progressive Chop Notch and/or damped Axe Impact Shudder!
+        const bool hasShake = (tree.shakeTimer > 0.0f);
+        glm::mat4 shakeMat{1.0f};
+        if (hasShake) {
+            const f32 amp = std::clamp(tree.shakeTimer / 0.24f, 0.0f, 1.0f);
+            const f32 ang = std::sin(tree.shakeTimer * 48.0f) * amp * 0.048f;
+            const glm::vec2 dirXZ = -tree.chopFromDirXZ;
+            const glm::vec3 shakeAxis{dirXZ.y, 0.0f, -dirXZ.x};
+            shakeMat =
+                glm::translate(glm::mat4{1.0f}, pivot) *
+                glm::rotate(glm::mat4{1.0f}, ang, shakeAxis) *
+                glm::translate(glm::mat4{1.0f}, -pivot);
+        }
+        auto xformShake = [&](const glm::vec3& p) noexcept -> glm::vec3 {
+            return hasShake ? glm::vec3(shakeMat * glm::vec4(p, 1.0f)) : p;
+        };
+
+        const f32 chopAmt = std::clamp(tree.chopProgress, 0.0f, 0.96f);
+        const f32 notchHalfH = std::clamp(0.11f + chopAmt * 0.08f, 0.11f, 0.20f);
+        const f32 y0 = cutY - notchHalfH;
+        const f32 y1 = cutY + notchHalfH;
+        const glm::vec3 notchShift{-tree.chopFromDirXZ.x, 0.0f, -tree.chopFromDirXZ.y};
+
+        for (const BranchInstanceData& br : srcBranches) {
+            glm::vec3 s{br.startAndR0.x, br.startAndR0.y, br.startAndR0.z};
+            glm::vec3 e{br.endAndR1.x, br.endAndR1.y, br.endAndR1.z};
+            f32 r0 = br.startAndR0.w;
+            f32 r1 = br.endAndR1.w;
+            const f32 minY = std::min(s.y, e.y);
+            const f32 maxY = std::max(s.y, e.y);
+            const f32 hDistSq = (s.x - tree.basePos.x) * (s.x - tree.basePos.x) +
+                                (s.z - tree.basePos.z) * (s.z - tree.basePos.z);
+
+            if (chopAmt > 0.01f && minY < y1 && maxY > y0 && hDistSq <= (tree.baseTrunkRadius * 1.6f) * (tree.baseTrunkRadius * 1.6f)) {
+                if (s.y > e.y) { std::swap(s, e); std::swap(r0, r1); }
+                glm::vec3 pLow{}, pHigh{};
+                f32 rLow = r0, rHigh = r1;
+                lerpSegY(s, r0, e, r1, y0, pLow, rLow);
+                lerpSegY(s, r0, e, r1, y1, pHigh, rHigh);
+                const f32 rMid = 0.5f * (rLow + rHigh);
+
+                if (y0 > s.y + 0.02f) {
+                    outBranches.push_back(BranchInstanceData{glm::vec4{s, r0}, glm::vec4{pLow, rLow}, br.barkColorAndPhase});
+                }
+                // Pale fresh-cut bottom notch lip
+                outBranches.push_back(BranchInstanceData{
+                    glm::vec4{pLow, rLow * 0.97f},
+                    glm::vec4{pLow + glm::vec3{0.0f, 0.036f, 0.0f}, rLow * 0.88f},
+                    glm::vec4{freshWood, 0.0f},
+                });
+                // Pinched exposed heartwood core offset AWAY from axe side -> visible wedge cut mark!
+                const f32 coreRad = std::max(0.055f, rMid * (1.0f - 0.68f * chopAmt));
+                const glm::vec3 off = notchShift * (rMid * 0.44f * chopAmt);
+                outBranches.push_back(BranchInstanceData{
+                    glm::vec4{pLow + off + glm::vec3{0.0f, 0.028f, 0.0f}, coreRad},
+                    glm::vec4{xformShake(pHigh + off - glm::vec3{0.0f, 0.028f, 0.0f}), coreRad},
+                    glm::vec4{coreWood, 0.0f},
+                });
+                // Pale fresh-cut top notch lip
+                outBranches.push_back(BranchInstanceData{
+                    glm::vec4{xformShake(pHigh - glm::vec3{0.0f, 0.036f, 0.0f}), rHigh * 0.88f},
+                    glm::vec4{xformShake(pHigh), rHigh * 0.97f},
+                    glm::vec4{freshWood, 0.0f},
+                });
+                if (e.y > y1 + 0.02f) {
+                    outBranches.push_back(BranchInstanceData{glm::vec4{xformShake(pHigh), rHigh}, glm::vec4{xformShake(e), r1}, br.barkColorAndPhase});
+                }
+            } else if (minY >= cutY - 0.02f && hasShake) {
+                outBranches.push_back(BranchInstanceData{
+                    glm::vec4{xformShake(s), r0},
+                    glm::vec4{xformShake(e), r1},
+                    br.barkColorAndPhase,
+                });
+            } else {
+                outBranches.push_back(br);
+            }
+        }
+        const std::size_t step = midLod ? 2U : 1U;
+        for (std::size_t fi = 0; fi < tree.foliage.size(); fi += step) {
+            FoliageInstanceData inst = tree.foliage[fi];
+            if (hasShake) {
+                const glm::vec3 c = xformShake(glm::vec3{inst.centerAndRadius.x, inst.centerAndRadius.y, inst.centerAndRadius.z});
+                const glm::vec3 cr = xformShake(glm::vec3{inst.crownAndRot.x, inst.crownAndRot.y, inst.crownAndRot.z});
+                inst.centerAndRadius = glm::vec4{c, inst.centerAndRadius.w * (midLod ? 1.24f : 1.0f)};
+                inst.crownAndRot = glm::vec4{cr, inst.crownAndRot.w};
+            } else if (midLod) {
+                inst.centerAndRadius.w *= 1.24f;
+            }
+            outFoliage.push_back(inst);
+        }
+    };
+
+    // Cached GPU-resident Shadow Tree instances (dedicated VBOs -> zero per-frame copy & zero pipeline stall!)
+    const auto treeView = registry.view<const TreeEntity>();
+    const std::size_t treeEntityCount = treeView.size();
+    u64 treeVersionSum = 0ULL;
+    bool anyTreeAnimating = false;
+    for (const auto [te, tr] : treeView.each()) {
+        (void)te;
+        treeVersionSum += static_cast<u64>(tr.visualVersion);
+        if (tr.falling || tr.shakeTimer > 0.0f) {
+            anyTreeAnimating = true;
+        }
+    }
+    const glm::vec3 shadowCamDelta = camTransform.position - cachedShadowCamPos_;
+    const glm::vec3 shadowSunDelta = sunDir - cachedShadowSunDir_;
+    const bool rebuildShadowTrees =
+        anyTreeAnimating ||
+        (treeVersionSum != cachedShadowTreeVersionSum_) ||
+        (treeEntityCount != cachedShadowTreeCount_) ||
+        (glm::dot(shadowCamDelta, shadowCamDelta) > 3.5f * 3.5f) ||
+        (glm::dot(shadowSunDelta, shadowSunDelta) > 0.005f * 0.005f);
+
+    if (rebuildShadowTrees) {
+        branchInstances_.clear();
+        foliageInstances_.clear();
+        for (const auto [te, tree] : treeView.each()) {
+            (void)te;
+            if (tree.shadowBranches.empty() && tree.foliage.empty()) {
+                continue;
+            }
+            const glm::vec3 dTree = tree.basePos - camTransform.position;
+            const f32 dTreeSq = glm::dot(dTree, dTree);
+            if (dTreeSq > 118.0f * 118.0f) {
+                continue;
+            }
+            if (!tree.falling && !lightFrustum.intersectsAabb(tree.boundsMin, tree.boundsMax)) {
+                continue;
+            }
+            if (tree.chopProgress > 0.0f || tree.falling || tree.stumpOnly || tree.shakeTimer > 0.0f) {
+                emitDynamicTreeGeometry(tree, true, dTreeSq > 52.0f * 52.0f, branchInstances_, foliageInstances_);
+                continue;
+            }
+            branchInstances_.insert(branchInstances_.end(), tree.shadowBranches.begin(), tree.shadowBranches.end());
+            if (dTreeSq > 82.0f * 82.0f) {
+                for (std::size_t fi = 0; fi < tree.foliage.size(); fi += 3U) {
+                    foliageInstances_.push_back(tree.foliage[fi]);
+                }
+            } else if (dTreeSq > 52.0f * 52.0f) {
+                for (std::size_t fi = 0; fi < tree.foliage.size(); fi += 2U) {
+                    foliageInstances_.push_back(tree.foliage[fi]);
+                }
+            } else {
+                foliageInstances_.insert(foliageInstances_.end(), tree.foliage.begin(), tree.foliage.end());
+            }
+        }
+        cachedShadowBranchCount_ = uploadInstances(shadowBranchMesh_, branchInstances_);
+        cachedShadowFoliageCount_ = uploadInstances(shadowFoliageMesh_, foliageInstances_);
+        cachedShadowCamPos_ = camTransform.position;
+        cachedShadowSunDir_ = sunDir;
+        cachedShadowTreeCount_ = treeEntityCount;
+        cachedShadowTreeVersionSum_ = treeVersionSum;
+    }
+    const u32 shadowBranchCount = cachedShadowBranchCount_;
+    const u32 shadowFoliageCount = cachedShadowFoliageCount_;
+
+    // Cached GPU-resident Grass & Lily Pad VBOs: front-pack near shadow grass [0..grassShadowCount)
+    // so Pass 0 only draws near grass (~10x faster shadow pass!) and Pass 3.5 draws all grass in 1 call!
     constexpr f32 kGrassFadeStart = 245.0f;
     constexpr f32 kGrassFadeEnd = 320.0f;
     constexpr f32 kGrassThinDistSq = 105.0f * 105.0f;
     constexpr f32 kGrassFarThinDistSq = 190.0f * 190.0f;
     constexpr f32 kGrassMaxColDistSq = (kGrassFadeEnd + 16.0f) * (kGrassFadeEnd + 16.0f);
-    constexpr f32 kGrassShadowNearDistSq = 65.0f * 65.0f;
+    constexpr f32 kGrassShadowNearDistSq = 56.0f * 56.0f;
 
     const auto grassView = registry.view<const ColumnGrassData>();
+    std::size_t totalGrassEntities = 0U;
     for (const auto [ge, gd] : grassView.each()) {
         (void)ge;
-        if (gd.instances.empty() && gd.lilyPads.empty()) {
-            continue;
-        }
-        const glm::vec3 center = (gd.boundsMin + gd.boundsMax) * 0.5f;
-        const glm::vec3 diff = center - camTransform.position;
-        const f32 distSq = glm::dot(diff, diff);
-        if (distSq > kGrassMaxColDistSq) {
-            continue;
-        }
-        const bool inCam = frustum.intersectsAabb(gd.boundsMin, gd.boundsMax);
-        const bool inShadowNear = (distSq <= kGrassShadowNearDistSq) && lightFrustum.intersectsAabb(gd.boundsMin, gd.boundsMax);
-        if (!inCam && !inShadowNear) {
-            continue;
-        }
-        if (inCam && !gd.lilyPads.empty()) {
-            lilyInstances_.insert(lilyInstances_.end(), gd.lilyPads.begin(), gd.lilyPads.end());
-        }
-        if (gd.instances.empty()) {
-            continue;
-        }
-        if (distSq <= kGrassThinDistSq) {
-            grassInstances_.insert(grassInstances_.end(), gd.instances.begin(), gd.instances.end());
-        } else if (distSq <= kGrassFarThinDistSq) {
-            for (std::size_t i = 0; i < gd.instances.size(); i += 2U) {
-                GrassInstanceData inst = gd.instances[i];
-                inst.posAndScale.w *= 1.24f;
-                grassInstances_.push_back(inst);
-            }
-        } else {
-            for (std::size_t i = 0; i < gd.instances.size(); i += 3U) {
-                GrassInstanceData inst = gd.instances[i];
-                inst.posAndScale.w *= 1.42f;
-                grassInstances_.push_back(inst);
-            }
-        }
+        totalGrassEntities += gd.instances.size() + gd.lilyPads.size();
     }
-    const u32 grassCount = uploadInstances(grassMesh_, grassInstances_);
+    const glm::vec3 grassCamDelta = camTransform.position - cachedGrassCamPos_;
+    const bool rebuildGrass =
+        (totalGrassEntities != cachedGrassTotalCount_) ||
+        (glm::dot(grassCamDelta, grassCamDelta) > 2.2f * 2.2f) ||
+        (glm::dot(camFwd, cachedGrassCamFwd_) < 0.992f);
+
+    if (rebuildGrass) {
+        grassInstances_.clear();
+        grassFarScratch_.clear();
+        lilyInstances_.clear();
+
+        for (const auto [ge, gd] : grassView.each()) {
+            (void)ge;
+            if (gd.instances.empty() && gd.lilyPads.empty()) {
+                continue;
+            }
+            const glm::vec3 center = (gd.boundsMin + gd.boundsMax) * 0.5f;
+            const glm::vec3 diff = center - camTransform.position;
+            const f32 distSq = glm::dot(diff, diff);
+            if (distSq > kGrassMaxColDistSq) {
+                continue;
+            }
+            const bool inCam = frustum.intersectsAabb(gd.boundsMin, gd.boundsMax);
+            const bool inShadowNear = (distSq <= kGrassShadowNearDistSq) && lightFrustum.intersectsAabb(gd.boundsMin, gd.boundsMax);
+            if (!inCam && !inShadowNear) {
+                continue;
+            }
+            if (inCam && !gd.lilyPads.empty()) {
+                lilyInstances_.insert(lilyInstances_.end(), gd.lilyPads.begin(), gd.lilyPads.end());
+            }
+            if (gd.instances.empty()) {
+                continue;
+            }
+            if (distSq <= kGrassShadowNearDistSq) {
+                grassInstances_.insert(grassInstances_.end(), gd.instances.begin(), gd.instances.end());
+            } else if (distSq <= kGrassThinDistSq) {
+                grassFarScratch_.insert(grassFarScratch_.end(), gd.instances.begin(), gd.instances.end());
+            } else if (distSq <= kGrassFarThinDistSq) {
+                for (std::size_t i = 0; i < gd.instances.size(); i += 2U) {
+                    GrassInstanceData inst = gd.instances[i];
+                    inst.posAndScale.w *= 1.24f;
+                    grassFarScratch_.push_back(inst);
+                }
+            } else {
+                for (std::size_t i = 0; i < gd.instances.size(); i += 3U) {
+                    GrassInstanceData inst = gd.instances[i];
+                    inst.posAndScale.w *= 1.42f;
+                    grassFarScratch_.push_back(inst);
+                }
+            }
+        }
+        cachedGrassShadowCount_ = static_cast<u32>(grassInstances_.size());
+        grassInstances_.insert(grassInstances_.end(), grassFarScratch_.begin(), grassFarScratch_.end());
+        cachedGrassCount_ = uploadInstances(grassMesh_, grassInstances_);
+        cachedLilyCount_ = uploadInstances(lilyMesh_, lilyInstances_);
+        cachedGrassCamPos_ = camTransform.position;
+        cachedGrassCamFwd_ = camFwd;
+        cachedGrassTotalCount_ = totalGrassEntities;
+    }
+    const u32 grassCount = cachedGrassCount_;
+    const u32 grassShadowCount = cachedGrassShadowCount_;
 
     // Pass 0: Render Directional Sun Shadow Map (2048x2048 depth-only)
     glBindFramebuffer(GL_FRAMEBUFFER, shadowFbo_.id());
@@ -1721,10 +2846,10 @@ RenderStats Renderer::renderFrame(
         glProgramUniform1f(shadowTreeProgram_.id(), locShadowTreeTimeSec_, timeSec);
         if (shadowBranchCount > 0U) {
             glProgramUniform1i(shadowTreeProgram_.id(), locShadowTreeIsFoliage_, 0);
-            glBindVertexArray(branchMesh_.vao.id());
+            glBindVertexArray(shadowBranchMesh_.vao.id());
             glDrawElementsInstanced(
                 GL_TRIANGLES,
-                static_cast<GLsizei>(branchMesh_.indexCount),
+                static_cast<GLsizei>(shadowBranchMesh_.indexCount),
                 GL_UNSIGNED_INT,
                 nullptr,
                 static_cast<GLsizei>(shadowBranchCount));
@@ -1733,10 +2858,10 @@ RenderStats Renderer::renderFrame(
             glDisable(GL_CULL_FACE);
             glBindTextureUnit(2, foliageArrayTex_.id());
             glProgramUniform1i(shadowTreeProgram_.id(), locShadowTreeIsFoliage_, 1);
-            glBindVertexArray(foliageMesh_.vao.id());
+            glBindVertexArray(shadowFoliageMesh_.vao.id());
             glDrawElementsInstanced(
                 GL_TRIANGLES,
-                static_cast<GLsizei>(foliageMesh_.indexCount),
+                static_cast<GLsizei>(shadowFoliageMesh_.indexCount),
                 GL_UNSIGNED_INT,
                 nullptr,
                 static_cast<GLsizei>(shadowFoliageCount));
@@ -1744,22 +2869,28 @@ RenderStats Renderer::renderFrame(
         }
     }
 
-    if (grassCount > 0U) {
+    if (grassShadowCount > 0U) {
         glDisable(GL_CULL_FACE);
         glBindTextureUnit(3, grassArrayTex_.id());
         glUseProgram(shadowGrassProgram_.id());
         glProgramUniformMatrix4fv(shadowGrassProgram_.id(), locShadowGrassLightVp_, 1, GL_FALSE, glm::value_ptr(lightViewProj));
         glProgramUniform1f(shadowGrassProgram_.id(), locShadowGrassTimeSec_, timeSec);
         glProgramUniform3fv(shadowGrassProgram_.id(), locShadowGrassCameraPos_, 1, glm::value_ptr(camTransform.position));
-        glProgramUniform1f(shadowGrassProgram_.id(), locShadowGrassFadeStart_, 75.0f);
-        glProgramUniform1f(shadowGrassProgram_.id(), locShadowGrassFadeEnd_, 105.0f);
+        glProgramUniform1f(shadowGrassProgram_.id(), locShadowGrassFadeStart_, 42.0f);
+        glProgramUniform1f(shadowGrassProgram_.id(), locShadowGrassFadeEnd_, 58.0f);
+        if (locShadowGrassPlayerBend_ >= 0) {
+            const glm::vec4 bend = playerState.visible
+                ? glm::vec4{playerState.worldPos + glm::vec3{0.0f, 0.85f, 0.0f}, 1.35f}
+                : glm::vec4{0.0f};
+            glProgramUniform4fv(shadowGrassProgram_.id(), locShadowGrassPlayerBend_, 1, glm::value_ptr(bend));
+        }
         glBindVertexArray(grassMesh_.vao.id());
         glDrawElementsInstanced(
             GL_TRIANGLES,
             static_cast<GLsizei>(grassMesh_.indexCount),
             GL_UNSIGNED_INT,
             nullptr,
-            static_cast<GLsizei>(grassCount));
+            static_cast<GLsizei>(grassShadowCount));
         glEnable(GL_CULL_FACE);
     }
 
@@ -1778,7 +2909,7 @@ RenderStats Renderer::renderFrame(
     glProgramUniform1f(blockProgram_.id(), locTimeSec_, timeSec);
     glProgramUniform1f(blockProgram_.id(), locFogStart_, fogEnd * 0.52f);
     glProgramUniform1f(blockProgram_.id(), locFogEnd_, fogEnd);
-    uploadSkyUniforms(blockProgram_.id(), blockSkyLocs_, sky);
+    uploadSkyUniforms(blockProgram_.id(), blockSkyLocs_, sky, pointLights);
     glBindTextureUnit(0, blockAtlas_.id());
     glBindTextureUnit(2, foliageArrayTex_.id());
 
@@ -1846,7 +2977,7 @@ RenderStats Renderer::renderFrame(
     glProgramUniform1f(leafProgram_.id(), locLeafTimeSec_, timeSec);
     glProgramUniform1f(leafProgram_.id(), locLeafFogStart_, fogEnd * 0.52f);
     glProgramUniform1f(leafProgram_.id(), locLeafFogEnd_, fogEnd);
-    uploadSkyUniforms(leafProgram_.id(), leafSkyLocs_, sky);
+    uploadSkyUniforms(leafProgram_.id(), leafSkyLocs_, sky, pointLights);
 
     for (const VisibleChunkDraw& draw : visibleChunks) {
         if (draw.indexCount <= draw.opaqueIndexCount) {
@@ -1911,7 +3042,7 @@ RenderStats Renderer::renderFrame(
             glProgramUniform2i(lodProgram_.id(), locLodLoadedOrigin_, loadedMaskOrigin.x, loadedMaskOrigin.z);
             glProgramUniform1f(lodProgram_.id(), locLodFogStart_, fogEnd * 0.52f);
             glProgramUniform1f(lodProgram_.id(), locLodFogEnd_, fogEnd);
-            uploadSkyUniforms(lodProgram_.id(), lodSkyLocs_, sky);
+            uploadSkyUniforms(lodProgram_.id(), lodSkyLocs_, sky, pointLights);
             glBindTextureUnit(1, loadedColumnMaskTex_.id());
 
             for (const VisibleLodDraw& draw : visibleLod) {
@@ -1993,118 +3124,148 @@ RenderStats Renderer::renderFrame(
         }
     };
 
-    // Pass 3: Instanced Procedural 3D Trees using pre-baked world-space instances (10x faster main thread!)
-    branchInstances_.clear();
-    foliageInstances_.clear();
-    for (const auto [entity, tree] : treeView.each()) {
-        (void)entity;
-        if (tree.branches.empty() && tree.foliage.empty()) {
-            continue;
-        }
-        const glm::vec3 toTree = tree.basePos - camTransform.position;
-        const f32 distSq = glm::dot(toTree, toTree);
-        if (distSq > 340.0f * 340.0f) {
-            continue;
-        }
-        if (!frustum.intersectsAabb(tree.boundsMin, tree.boundsMax)) {
-            continue;
-        }
-
-        const bool midLod = (distSq > 70.0f * 70.0f);
-        const bool farLod = (distSq > 140.0f * 140.0f);
-        ++stats.treesDrawn;
-
-        if (farLod) {
-            if (!tree.foliage.empty()) {
-                pushLayeredLodTree(
-                    tree.basePos,
-                    tree.treeHeight,
-                    std::max(1.5f, tree.treeRadius * 0.76f),
-                    tree.baseTrunkRadius * 1.12f,
-                    tree.barkColor,
-                    tree.leafColor,
-                    tree.foliageLayer,
-                    tree.yawRad,
-                    true);
-            } else {
-                branchInstances_.push_back(BranchInstanceData{
-                    glm::vec4{tree.basePos, tree.baseTrunkRadius * 1.12f},
-                    glm::vec4{tree.basePos + glm::vec3{0.0f, tree.treeHeight * 0.72f, 0.0f}, tree.baseTrunkRadius * 0.42f},
-                    glm::vec4{tree.barkColor, 0.0f},
-                });
-            }
-            continue;
-        }
-
-        if (midLod) {
-            branchInstances_.insert(branchInstances_.end(), tree.shadowBranches.begin(), tree.shadowBranches.end());
-            for (std::size_t fi = 0; fi < tree.foliage.size(); fi += 2U) {
-                FoliageInstanceData inst = tree.foliage[fi];
-                inst.centerAndRadius.w *= 1.24f;
-                foliageInstances_.push_back(inst);
-            }
-        } else {
-            branchInstances_.insert(branchInstances_.end(), tree.branches.begin(), tree.branches.end());
-            foliageInstances_.insert(foliageInstances_.end(), tree.foliage.begin(), tree.foliage.end());
-        }
-    }
-
-    // Also push distant LOD forest tree impostors (outside directional near-chunk radius out to 1580m!)
-    constexpr f32 kLodTreeMaxDistSq = 1580.0f * 1580.0f;
-    constexpr f32 kLodTreeThreeTierDistSq = 820.0f * 820.0f;
-    for (const auto [le, ltag, lgpu] : lodView.each()) {
-        (void)le;
-        (void)lgpu;
-        if (ltag.trees.empty()) {
-            continue;
-        }
-        if (!frustum.intersectsAabb(ltag.boundsMin, ltag.boundsMax)) {
-            continue;
-        }
-        for (const LodTreeImpostor& imp : ltag.trees) {
-            const glm::vec3 d = imp.basePos - camTransform.position;
-            const f32 dSq = glm::dot(d, d);
-            if (dSq > kLodTreeMaxDistSq) {
-                continue;
-            }
-            const f32 horizDist = std::hypot(d.x, d.z);
-            const f32 dotFwd = (horizDist > 1.0f) ? ((d.x * fwdXZ.x + d.z * fwdXZ.z) / horizDist) : 1.0f;
-            const f32 coneT = std::clamp((dotFwd + 0.25f) / 0.90f, 0.0f, 1.0f);
-            const f32 smoothT = coneT * coneT * (3.0f - 2.0f * coneT);
-            const f32 nearTreeCut = 135.0f + (305.0f - 135.0f) * smoothT;
-            if (horizDist < nearTreeCut) {
-                continue;
-            }
-            const f32 trunkRad = std::max(0.24f, imp.crownRadius * 0.14f);
-            pushLayeredLodTree(
-                imp.basePos,
-                imp.height,
-                imp.crownRadius,
-                trunkRad,
-                glm::vec3{0.31f, 0.23f, 0.16f},
-                imp.foliageColor,
-                imp.foliageLayer,
-                imp.yawRad,
-                dSq < kLodTreeThreeTierDistSq);
-            ++stats.treesDrawn;
-        }
-    }
-
-    // Also push buoyant FloatingBody wooden logs into the instanced branch pass!
+    // Pass 3: GPU-Resident Cached Instanced 3D Trees (rebuilds only on camera/world delta or active FloatingBody!)
     const auto floatView = registry.view<const FloatingBody>();
-    for (const auto [fe, fb] : floatView.each()) {
-        (void)fe;
-        const glm::vec3 axis{std::cos(fb.yawRad), 0.0f, std::sin(fb.yawRad)};
-        const glm::vec3 halfAxis = axis * (fb.length * 0.5f);
-        branchInstances_.push_back(BranchInstanceData{
-            glm::vec4{fb.position - halfAxis, fb.radius},
-            glm::vec4{fb.position + halfAxis, fb.radius},
-            glm::vec4{0.56f, 0.36f, 0.18f, 0.0f},
-        });
+    const std::size_t lodTileCount = lodView.size_hint();
+    const glm::vec3 treeCamDelta = camTransform.position - cachedTreeCamPos_;
+    const bool rebuildMainTrees =
+        anyTreeAnimating ||
+        (treeVersionSum != cachedTreeVersionSum_) ||
+        (floatView.begin() != floatView.end()) ||
+        (treeEntityCount != cachedTreeEntityCount_) ||
+        (lodTileCount != cachedLodTileCount_) ||
+        (glm::dot(treeCamDelta, treeCamDelta) > 2.2f * 2.2f) ||
+        (glm::dot(camFwd, cachedTreeCamFwd_) < 0.992f);
+
+    if (rebuildMainTrees) {
+        branchInstances_.clear();
+        foliageInstances_.clear();
+        u32 treesDrawnCount = 0U;
+        for (const auto [entity, tree] : treeView.each()) {
+            (void)entity;
+            if (tree.branches.empty() && tree.foliage.empty()) {
+                continue;
+            }
+            const glm::vec3 toTree = tree.basePos - camTransform.position;
+            const f32 distSq = glm::dot(toTree, toTree);
+            if (distSq > 340.0f * 340.0f) {
+                continue;
+            }
+            if (!tree.falling && !frustum.intersectsAabb(tree.boundsMin, tree.boundsMax)) {
+                continue;
+            }
+
+            const bool isDynamicTree = (tree.chopProgress > 0.0f || tree.falling || tree.stumpOnly || tree.shakeTimer > 0.0f);
+            const bool midLod = (distSq > 70.0f * 70.0f);
+            const bool farLod = !isDynamicTree && (distSq > 140.0f * 140.0f);
+            ++treesDrawnCount;
+
+            if (isDynamicTree) {
+                emitDynamicTreeGeometry(tree, false, midLod, branchInstances_, foliageInstances_);
+                continue;
+            }
+
+            if (farLod) {
+                if (!tree.foliage.empty()) {
+                    pushLayeredLodTree(
+                        tree.basePos,
+                        tree.treeHeight,
+                        std::max(1.5f, tree.treeRadius * 0.76f),
+                        tree.baseTrunkRadius * 1.12f,
+                        tree.barkColor,
+                        tree.leafColor,
+                        tree.foliageLayer,
+                        tree.yawRad,
+                        true);
+                } else {
+                    branchInstances_.push_back(BranchInstanceData{
+                        glm::vec4{tree.basePos, tree.baseTrunkRadius * 1.12f},
+                        glm::vec4{tree.basePos + glm::vec3{0.0f, tree.treeHeight * 0.72f, 0.0f}, tree.baseTrunkRadius * 0.42f},
+                        glm::vec4{tree.barkColor, 0.0f},
+                    });
+                }
+                continue;
+            }
+
+            if (midLod) {
+                branchInstances_.insert(branchInstances_.end(), tree.shadowBranches.begin(), tree.shadowBranches.end());
+                for (std::size_t fi = 0; fi < tree.foliage.size(); fi += 2U) {
+                    FoliageInstanceData inst = tree.foliage[fi];
+                    inst.centerAndRadius.w *= 1.24f;
+                    foliageInstances_.push_back(inst);
+                }
+            } else {
+                branchInstances_.insert(branchInstances_.end(), tree.branches.begin(), tree.branches.end());
+                foliageInstances_.insert(foliageInstances_.end(), tree.foliage.begin(), tree.foliage.end());
+            }
+        }
+
+        // Also push distant LOD forest tree impostors (outside directional near-chunk radius out to 1580m!)
+        constexpr f32 kLodTreeMaxDistSq = 1580.0f * 1580.0f;
+        constexpr f32 kLodTreeThreeTierDistSq = 820.0f * 820.0f;
+        for (const auto [le, ltag, lgpu] : lodView.each()) {
+            (void)le;
+            (void)lgpu;
+            if (ltag.trees.empty()) {
+                continue;
+            }
+            if (!frustum.intersectsAabb(ltag.boundsMin, ltag.boundsMax)) {
+                continue;
+            }
+            for (const LodTreeImpostor& imp : ltag.trees) {
+                const glm::vec3 d = imp.basePos - camTransform.position;
+                const f32 dSq = glm::dot(d, d);
+                if (dSq > kLodTreeMaxDistSq) {
+                    continue;
+                }
+                const f32 horizDist = std::hypot(d.x, d.z);
+                const f32 dotFwd = (horizDist > 1.0f) ? ((d.x * fwdXZ.x + d.z * fwdXZ.z) / horizDist) : 1.0f;
+                const f32 coneT = std::clamp((dotFwd + 0.25f) / 0.90f, 0.0f, 1.0f);
+                const f32 smoothT = coneT * coneT * (3.0f - 2.0f * coneT);
+                const f32 nearTreeCut = 135.0f + (305.0f - 135.0f) * smoothT;
+                if (horizDist < nearTreeCut) {
+                    continue;
+                }
+                const f32 trunkRad = std::max(0.24f, imp.crownRadius * 0.14f);
+                pushLayeredLodTree(
+                    imp.basePos,
+                    imp.height,
+                    imp.crownRadius,
+                    trunkRad,
+                    glm::vec3{0.31f, 0.23f, 0.16f},
+                    imp.foliageColor,
+                    imp.foliageLayer,
+                    imp.yawRad,
+                    dSq < kLodTreeThreeTierDistSq);
+                ++treesDrawnCount;
+            }
+        }
+
+        // Also push buoyant FloatingBody wooden logs into the instanced branch pass!
+        for (const auto [fe, fb] : floatView.each()) {
+            (void)fe;
+            const glm::vec3 axis{std::cos(fb.yawRad), 0.0f, std::sin(fb.yawRad)};
+            const glm::vec3 halfAxis = axis * (fb.length * 0.5f);
+            branchInstances_.push_back(BranchInstanceData{
+                glm::vec4{fb.position - halfAxis, fb.radius},
+                glm::vec4{fb.position + halfAxis, fb.radius},
+                glm::vec4{0.56f, 0.36f, 0.18f, 0.0f},
+            });
+        }
+
+        cachedBranchCount_ = uploadInstances(branchMesh_, branchInstances_);
+        cachedFoliageCount_ = uploadInstances(foliageMesh_, foliageInstances_);
+        cachedTreesDrawn_ = treesDrawnCount;
+        cachedTreeCamPos_ = camTransform.position;
+        cachedTreeCamFwd_ = camFwd;
+        cachedTreeEntityCount_ = treeEntityCount;
+        cachedTreeVersionSum_ = treeVersionSum;
+        cachedLodTileCount_ = lodTileCount;
     }
 
-    const u32 branchCount = uploadInstances(branchMesh_, branchInstances_);
-    const u32 foliageCount = uploadInstances(foliageMesh_, foliageInstances_);
+    stats.treesDrawn += cachedTreesDrawn_;
+    const u32 branchCount = cachedBranchCount_;
+    const u32 foliageCount = cachedFoliageCount_;
     if (branchCount > 0U || foliageCount > 0U) {
         glUseProgram(treeProgram_.id());
         glProgramUniformMatrix4fv(treeProgram_.id(), locTreeViewProj_, 1, GL_FALSE, glm::value_ptr(viewProj));
@@ -2122,7 +3283,13 @@ RenderStats Renderer::renderFrame(
                 hudWind.globalFlowDirXZ.y,
                 hudWind.localSpeedMs);
         }
-        uploadSkyUniforms(treeProgram_.id(), treeSkyLocs_, sky);
+        if (locTreePlayerBend_ >= 0) {
+            const glm::vec4 bend = playerState.visible
+                ? glm::vec4{playerState.worldPos + glm::vec3{0.0f, 1.0f, 0.0f}, 1.65f}
+                : glm::vec4{0.0f};
+            glProgramUniform4fv(treeProgram_.id(), locTreePlayerBend_, 1, glm::value_ptr(bend));
+        }
+        uploadSkyUniforms(treeProgram_.id(), treeSkyLocs_, sky, pointLights);
 
         if (branchCount > 0U) {
             glProgramUniform1i(treeProgram_.id(), locTreeIsFoliage_, 0);
@@ -2173,7 +3340,13 @@ RenderStats Renderer::renderFrame(
                 hudWind.globalFlowDirXZ.y,
                 hudWind.localSpeedMs);
         }
-        uploadSkyUniforms(grassProgram_.id(), grassSkyLocs_, sky);
+        if (locGrassPlayerBend_ >= 0) {
+            const glm::vec4 bend = playerState.visible
+                ? glm::vec4{playerState.worldPos + glm::vec3{0.0f, 0.85f, 0.0f}, 1.35f}
+                : glm::vec4{0.0f};
+            glProgramUniform4fv(grassProgram_.id(), locGrassPlayerBend_, 1, glm::value_ptr(bend));
+        }
+        uploadSkyUniforms(grassProgram_.id(), grassSkyLocs_, sky, pointLights);
 
         glBindVertexArray(grassMesh_.vao.id());
         glDrawElementsInstanced(
@@ -2186,9 +3359,24 @@ RenderStats Renderer::renderFrame(
         glEnable(GL_CULL_FACE);
     }
 
-    // Pass 3.6: 3D Blockbench Props (Campfires across 3 burn stages + Stacked Horizontal Firewood Logs)
+    // Pass 3.6: 3D Blockbench Props (Campfires, Firewood Logs, Player Rig, Skeleton Warriors, Shattered Bones & Shards)
+    const bool drawPlayer = playerState.visible && !playerBoneMeshes_.empty() && static_cast<bool>(playerTex_);
+    const bool drawSkeletons = !skeletons.empty() && !skeletonBoneMeshes_.empty() && static_cast<bool>(skeletonTex_);
+    const bool drawSkeletonDebris = !skeletonDebris.empty() && !skeletonBoneMeshes_.empty() && static_cast<bool>(skeletonTex_);
+    const bool drawShards = !fractureShards.empty();
+    const bool hasSolidGhostBase = std::any_of(
+        ghostBlueprints.begin(),
+        ghostBlueprints.end(),
+        [](const GhostBlueprintRenderInstance& gb) noexcept {
+            return gb.kind == BlueprintKind::Campfire && gb.stonesComplete;
+        });
     if ((!campfires.empty() && campfireMeshes_[0].indexCount > 0U) ||
-        (!logProps.empty() && firewoodMesh_.indexCount > 0U)) {
+        (!logProps.empty() && firewoodMesh_.indexCount > 0U) ||
+        drawPlayer ||
+        drawSkeletons ||
+        drawSkeletonDebris ||
+        drawShards ||
+        (hasSolidGhostBase && campfireMeshes_[2].indexCount > 0U)) {
         glUseProgram(propProgram_.id());
         glProgramUniformMatrix4fv(propProgram_.id(), locPropViewProj_, 1, GL_FALSE, glm::value_ptr(viewProj));
         glProgramUniformMatrix4fv(propProgram_.id(), locPropLightViewProj_, 1, GL_FALSE, glm::value_ptr(lightViewProj));
@@ -2197,7 +3385,33 @@ RenderStats Renderer::renderFrame(
         glProgramUniform1f(propProgram_.id(), locPropFogStart_, fogEnd * 0.52f);
         glProgramUniform1f(propProgram_.id(), locPropFogEnd_, fogEnd);
         glProgramUniform1f(propProgram_.id(), locPropTimeSec_, timeSec);
-        uploadSkyUniforms(propProgram_.id(), propSkyLocs_, sky);
+        if (locPropGhostAlpha_ >= 0) {
+            glProgramUniform1f(propProgram_.id(), locPropGhostAlpha_, 1.0f);
+        }
+        if (locPropTintColor_ >= 0) {
+            glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
+        }
+        uploadSkyUniforms(propProgram_.id(), propSkyLocs_, sky, pointLights);
+
+        if (hasSolidGhostBase && campfireMeshes_[2].indexCount > 0U) {
+            glBindTextureUnit(0, campfireTex_.id());
+            glBindVertexArray(campfireMeshes_[2].vao.id());
+            glProgramUniform1f(propProgram_.id(), locPropLit_, 0.0f);
+            if (locPropCharAmount_ >= 0) {
+                glProgramUniform1f(propProgram_.id(), locPropCharAmount_, 0.0f);
+            }
+            for (const GhostBlueprintRenderInstance& gb : ghostBlueprints) {
+                if (gb.kind != BlueprintKind::Campfire || !gb.stonesComplete) {
+                    continue;
+                }
+                const glm::mat4 model =
+                    glm::translate(glm::mat4{1.0f}, gb.worldPos) *
+                    glm::rotate(glm::mat4{1.0f}, gb.yawRad, glm::vec3{0.0f, 1.0f, 0.0f});
+                glProgramUniformMatrix4fv(propProgram_.id(), locPropModel_, 1, GL_FALSE, glm::value_ptr(model));
+                glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(campfireMeshes_[2].indexCount), GL_UNSIGNED_INT, nullptr);
+                stats.trianglesDrawn += campfireMeshes_[2].indexCount / 3U;
+            }
+        }
 
         if (!campfires.empty() && campfireMeshes_[0].indexCount > 0U) {
             glBindTextureUnit(0, campfireTex_.id());
@@ -2211,9 +3425,11 @@ RenderStats Renderer::renderFrame(
                 const PropGpuMesh& stageMesh = (campfireMeshes_[stageIdx].indexCount > 0U)
                     ? campfireMeshes_[stageIdx]
                     : campfireMeshes_[0];
+                const glm::mat4 model =
+                    glm::translate(glm::mat4{1.0f}, cf.worldPos) *
+                    glm::rotate(glm::mat4{1.0f}, cf.yawRad, glm::vec3{0.0f, 1.0f, 0.0f});
                 glBindVertexArray(stageMesh.vao.id());
-                glProgramUniform3fv(propProgram_.id(), locPropWorldPos_, 1, glm::value_ptr(cf.worldPos));
-                glProgramUniform1f(propProgram_.id(), locPropYawRad_, cf.yawRad);
+                glProgramUniformMatrix4fv(propProgram_.id(), locPropModel_, 1, GL_FALSE, glm::value_ptr(model));
                 glProgramUniform1f(propProgram_.id(), locPropLit_, cf.lit ? 1.0f : 0.0f);
                 if (locPropCharAmount_ >= 0) {
                     glProgramUniform1f(propProgram_.id(), locPropCharAmount_, cf.charAmount);
@@ -2231,22 +3447,761 @@ RenderStats Renderer::renderFrame(
             }
             u8 boundSpecies = 255U;
             for (const LogRenderInstance& lg : logProps) {
-                const glm::vec3 bMin = lg.worldPos + glm::vec3{-0.55f, 0.0f, -0.55f};
-                const glm::vec3 bMax = lg.worldPos + glm::vec3{ 0.55f, 0.30f,  0.55f};
+                const f32 sc = std::max(0.25f, lg.scale);
+                const glm::vec3 bMin = lg.worldPos + glm::vec3{-0.55f * sc, 0.0f, -0.55f * sc};
+                const glm::vec3 bMax = lg.worldPos + glm::vec3{ 0.55f * sc, 0.30f * sc,  0.55f * sc};
                 if (!frustum.intersectsAabb(bMin, bMax)) {
                     continue;
                 }
-                const u8 sp = std::min<u8>(lg.species, 2U);
+                const u8 sp = std::min<u8>(lg.species, static_cast<u8>(firewoodTextures_.size() - 1U));
                 if (sp != boundSpecies && firewoodTextures_[sp]) {
                     glBindTextureUnit(0, firewoodTextures_[sp].id());
                     boundSpecies = sp;
                 }
-                glProgramUniform3fv(propProgram_.id(), locPropWorldPos_, 1, glm::value_ptr(lg.worldPos));
-                glProgramUniform1f(propProgram_.id(), locPropYawRad_, lg.yawRad);
+                const glm::mat4 model =
+                    glm::translate(glm::mat4{1.0f}, lg.worldPos) *
+                    glm::rotate(glm::mat4{1.0f}, lg.yawRad, glm::vec3{0.0f, 1.0f, 0.0f}) *
+                    glm::scale(glm::mat4{1.0f}, glm::vec3{sc});
+                glProgramUniformMatrix4fv(propProgram_.id(), locPropModel_, 1, GL_FALSE, glm::value_ptr(model));
                 glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(firewoodMesh_.indexCount), GL_UNSIGNED_INT, nullptr);
                 stats.trianglesDrawn += firewoodMesh_.indexCount / 3U;
             }
         }
+
+        if (drawPlayer) {
+            glBindTextureUnit(0, playerTex_.id());
+            glProgramUniform1f(propProgram_.id(), locPropLit_, 0.0f);
+            if (locPropCharAmount_ >= 0) {
+                glProgramUniform1f(propProgram_.id(), locPropCharAmount_, 0.0f);
+            }
+
+            const glm::mat4 rootMat =
+                glm::translate(glm::mat4{1.0f}, playerState.worldPos) *
+                glm::rotate(glm::mat4{1.0f}, playerState.bodyYawRad, glm::vec3{0.0f, 1.0f, 0.0f});
+
+            std::array<BbPoseOverride, 8> overrides{};
+            std::size_t overrideCount = 0U;
+            overrides[overrideCount++] = BbPoseOverride{
+                "head",
+                glm::vec3{playerState.headPitchDeg, playerState.headYawOffsetDeg, 0.0f},
+                glm::vec3{0.0f},
+            };
+
+            const bool useEquipAnim =
+                (playerState.equipPhase != EquipAnimPhase::None) &&
+                (playerState.equipProgress01 > 0.0f && playerState.equipProgress01 < 1.0f);
+            const bool useCombatPose =
+                !useEquipAnim &&
+                (playerState.combatPose.blendWeight > 0.01f) &&
+                (playerState.swingProgress01 <= 0.0f);
+            const f32 combatBlendW = useCombatPose ? std::clamp(playerState.combatPose.blendWeight, 0.0f, 1.0f) : 0.0f;
+            f32 equipDampen = 0.0f;
+            f32 equipWristPitchDeg = 0.0f;
+            f32 equipWristRollDeg = 0.0f;
+
+            if (useEquipAnim) {
+                // Smooth over-the-shoulder draw (unsheathe) & holster (sheathe) animation!
+                // Bell curve peaks at t = 0.50 right when the palm touches the tool hilt on the back.
+                const f32 p = std::clamp(playerState.equipProgress01, 0.0f, 1.0f);
+                const f32 rawBell = std::sin(p * 3.14159265f);
+                const f32 reach = rawBell * rawBell * (3.0f - 2.0f * rawBell);
+                const f32 uprightKeep = 1.0f - std::max(playerState.proneBlend, playerState.crouchBlend * 0.55f);
+                const bool leftShoulder = (playerState.equipHolsterSlot == 1U);
+                equipDampen = std::clamp(reach * 1.15f, 0.0f, 1.0f);
+
+                const glm::vec3 torsoTwist = leftShoulder
+                    ? glm::vec3{4.0f, 18.0f, 0.0f}
+                    : glm::vec3{4.0f, -14.0f, 0.0f};
+                const glm::vec3 armUpReach = leftShoulder
+                    ? glm::vec3{148.0f, 10.0f, 26.0f}
+                    : glm::vec3{148.0f, -6.0f, 12.0f};
+                const glm::vec3 armLowReach = leftShoulder
+                    ? glm::vec3{114.0f, 0.0f, 0.0f}
+                    : glm::vec3{116.0f, 0.0f, 0.0f};
+
+                const glm::vec3 baseUp = playerState.hideHead
+                    ? glm::vec3{20.0f + std::clamp(playerState.headPitchDeg * 0.35f, -20.0f, 25.0f), 0.0f, -4.0f}
+                    : glm::vec3{18.0f, 0.0f, 2.0f};
+                const glm::vec3 baseLow{26.0f, 0.0f, 0.0f};
+
+                overrides[overrideCount++] = BbPoseOverride{
+                    "torso",
+                    torsoTwist * (reach * uprightKeep),
+                    glm::vec3{0.0f},
+                };
+                overrides[overrideCount++] = BbPoseOverride{
+                    "arm_upper_r",
+                    glm::mix(baseUp, armUpReach, reach),
+                    glm::vec3{0.0f, 0.03f * reach, 0.04f * reach},
+                };
+                overrides[overrideCount++] = BbPoseOverride{
+                    "arm_lower_r",
+                    glm::mix(baseLow, armLowReach, reach),
+                    glm::vec3{0.0f},
+                };
+                overrides[overrideCount++] = BbPoseOverride{
+                    "arm_upper_l",
+                    glm::vec3{16.0f * reach, -10.0f * reach, -8.0f * reach},
+                    glm::vec3{0.0f},
+                };
+                overrides[overrideCount++] = BbPoseOverride{
+                    "arm_lower_l",
+                    glm::vec3{28.0f * reach, 0.0f, 0.0f},
+                    glm::vec3{0.0f},
+                };
+                equipWristPitchDeg = -58.0f * reach;
+                equipWristRollDeg  = (leftShoulder ? -36.0f : 36.0f) * reach;
+            } else if (useCombatPose) {
+                const f32 uprightKeep = 1.0f - std::max(playerState.proneBlend, playerState.crouchBlend * 0.65f);
+                const f32 fpsPitch = playerState.hideHead
+                    ? std::clamp(playerState.headPitchDeg * 0.45f, -30.0f, 38.0f)
+                    : 0.0f;
+                overrides[overrideCount++] = BbPoseOverride{
+                    "torso",
+                    playerState.combatPose.torsoRotDeg * (combatBlendW * uprightKeep),
+                    glm::vec3{0.0f},
+                };
+                overrides[overrideCount++] = BbPoseOverride{
+                    "arm_upper_r",
+                    playerState.combatPose.armUpperR * combatBlendW + glm::vec3{fpsPitch, 0.0f, 0.0f},
+                    playerState.combatPose.armOffsetR * combatBlendW,
+                };
+                overrides[overrideCount++] = BbPoseOverride{
+                    "arm_lower_r",
+                    playerState.combatPose.armLowerR * combatBlendW,
+                    glm::vec3{0.0f},
+                };
+                overrides[overrideCount++] = BbPoseOverride{
+                    "arm_upper_l",
+                    playerState.combatPose.armUpperL * combatBlendW,
+                    glm::vec3{0.0f},
+                };
+                overrides[overrideCount++] = BbPoseOverride{
+                    "arm_lower_l",
+                    playerState.combatPose.armLowerL * combatBlendW,
+                    glm::vec3{0.0f},
+                };
+            } else if (playerState.hideHead) {
+                // True-FPS Vintage Story feel: raise arm with camera pitch, yielding cleanly to two-handed actions & prone!
+                const f32 p = std::clamp(playerState.swingProgress01, 0.0f, 1.0f);
+                const f32 swingLift = std::sin(p * 3.14159265f);
+                const f32 pitchAssist = std::clamp(playerState.headPitchDeg * 0.55f, -35.0f, 45.0f);
+                const bool isAxeAction = (p > 0.0f) &&
+                    (playerState.actionAnim == PlayerActionAnim::AxeChop ||
+                     playerState.actionAnim == PlayerActionAnim::AxeAttack);
+                const f32 uprightScale = 1.0f - std::clamp(playerState.proneBlend, 0.0f, 1.0f);
+                const f32 baseLiftScale = (isAxeAction ? (1.0f - 0.80f * swingLift) : 1.0f) * uprightScale;
+                overrides[overrideCount++] = BbPoseOverride{
+                    "arm_upper_r",
+                    glm::vec3{18.0f * baseLiftScale + pitchAssist * (0.35f + 0.45f * swingLift) * uprightScale, 0.0f, -4.0f * baseLiftScale},
+                    glm::vec3{0.0f},
+                };
+                overrides[overrideCount++] = BbPoseOverride{
+                    "arm_lower_r",
+                    glm::vec3{22.0f * baseLiftScale, 0.0f, 0.0f},
+                    glm::vec3{0.0f},
+                };
+            }
+
+            BbPoseInput pose{};
+            pose.rootTransform = rootMat;
+            pose.animTimeSec = playerState.animTimeSec;
+            pose.locomotionSpeed01 = playerState.locomotionSpeed01;
+            pose.isRunning = playerState.isRunning;
+            pose.isFlying = playerState.isFlying;
+            pose.sneakBlend = playerState.sneakBlend;
+            pose.crouchBlend = playerState.crouchBlend;
+            pose.proneBlend = playerState.proneBlend;
+            pose.actionAnim = playerState.actionAnim;
+            pose.swingProgress01 = playerState.swingProgress01;
+            pose.upperBodyDampen01 = std::max(combatBlendW, equipDampen);
+            pose.overrides = std::span<const BbPoseOverride>(overrides.data(), overrideCount);
+
+            evaluateBbPose(playerModel_, pose, playerBoneMatrices_);
+
+            for (std::size_t bi = 0; bi < playerBoneMeshes_.size(); ++bi) {
+                const PropGpuMesh& boneMesh = playerBoneMeshes_[bi];
+                if (boneMesh.indexCount == 0U) {
+                    continue;
+                }
+                if (playerState.hideHead && playerModel_.bones[bi].name == "head") {
+                    continue;
+                }
+                glBindVertexArray(boneMesh.vao.id());
+                glProgramUniformMatrix4fv(
+                    propProgram_.id(),
+                    locPropModel_,
+                    1,
+                    GL_FALSE,
+                    glm::value_ptr(playerBoneMatrices_[bi]));
+                glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(boneMesh.indexCount), GL_UNSIGNED_INT, nullptr);
+                stats.trianglesDrawn += boneMesh.indexCount / 3U;
+            }
+
+            // Render up to 2 Smart Auto-Holstered 3D Tools strapped cleanly across the player's back (torso bone)!
+            if (const i32 torsoBoneIdx = playerModel_.findBone("torso");
+                torsoBoneIdx >= 0 && static_cast<std::size_t>(torsoBoneIdx) < playerBoneMatrices_.size()) {
+                renderBackHolsteredTools(
+                    playerBoneMatrices_[static_cast<std::size_t>(torsoBoneIdx)],
+                    playerState.backHolster,
+                    &stats.trianglesDrawn);
+            }
+
+            if (playerState.heldItem.isTool() || playerState.heldItem.isResource()) {
+                const std::size_t tIdx = static_cast<std::size_t>(playerState.heldItem.tool);
+                const i32 handBoneIdx = playerModel_.findBone("arm_lower_r");
+                if (tIdx < toolModels_.size() && handBoneIdx >= 0 &&
+                    static_cast<std::size_t>(handBoneIdx) < playerBoneMatrices_.size()) {
+                    const ToolGpuModel& tm = toolModels_[tIdx];
+                    const MetalMaterialInfo mi = metalMaterialInfo(
+                        isFlintOnlyTool(playerState.heldItem.tool) ? MetalType::Flint : playerState.heldItem.metal);
+
+                    // Procedural wrist pitch & blade roll synced 1:1 with EquipAnim, CombatAnimPose, or harvesting clips
+                    f32 wristPitchDeg = useEquipAnim
+                        ? equipWristPitchDeg
+                        : (useCombatPose ? (playerState.combatPose.weaponPitchDeg * combatBlendW) : 0.0f);
+                    f32 wristRollDeg  = useEquipAnim
+                        ? equipWristRollDeg
+                        : (useCombatPose ? (playerState.combatPose.weaponRollDeg * combatBlendW) : 0.0f);
+                    if (playerState.swingProgress01 > 0.0f) {
+                        const f32 p = std::clamp(playerState.swingProgress01, 0.0f, 1.0f);
+                        auto sampleCurve = [](f32 t, const std::array<glm::vec3, 6>& pts, std::size_t count, f32& outA, f32& outB) noexcept {
+                            // pts[i] = {time01, pitchDeg, rollDeg}
+                            if (t <= pts[0].x) { outA = pts[0].y; outB = pts[0].z; return; }
+                            for (std::size_t i = 0; i + 1U < count; ++i) {
+                                if (t <= pts[i + 1U].x) {
+                                    const f32 u = std::clamp((t - pts[i].x) / std::max(1e-4f, pts[i + 1U].x - pts[i].x), 0.0f, 1.0f);
+                                    const f32 s = u * u * (3.0f - 2.0f * u);
+                                    outA = pts[i].y + (pts[i + 1U].y - pts[i].y) * s;
+                                    outB = pts[i].z + (pts[i + 1U].z - pts[i].z) * s;
+                                    return;
+                                }
+                            }
+                            outA = pts[count - 1U].y;
+                            outB = pts[count - 1U].z;
+                        };
+                        if (playerState.actionAnim == PlayerActionAnim::AxeChop) {
+                            constexpr std::array<glm::vec3, 6> kChopWrist{{
+                                {0.00f,   0.0f, 20.0f},
+                                {0.436f, -14.0f, 56.0f},
+                                {0.513f,   8.0f, 64.0f},
+                                {0.590f,  20.0f, 68.0f},
+                                {0.692f,  12.0f, 58.0f},
+                                {1.00f,    0.0f,  0.0f},
+                            }};
+                            sampleCurve(p, kChopWrist, 6U, wristPitchDeg, wristRollDeg);
+                        } else if (playerState.actionAnim == PlayerActionAnim::AxeAttack) {
+                            constexpr std::array<glm::vec3, 6> kAtkWrist{{
+                                {0.00f,   0.0f,  0.0f},
+                                {0.238f, -18.0f, 12.0f},
+                                {0.524f,  26.0f, 22.0f},
+                                {0.714f,  18.0f, 14.0f},
+                                {1.00f,   0.0f,  0.0f},
+                                {1.00f,   0.0f,  0.0f},
+                            }};
+                            sampleCurve(p, kAtkWrist, 5U, wristPitchDeg, wristRollDeg);
+                        } else if (playerState.actionAnim == PlayerActionAnim::PickaxeMine) {
+                            // Matches pickaxe_mine keyframes (0.00 -> 0.16 -> 0.32 -> 0.39 -> 0.43 -> 0.52 -> 0.76s)
+                            constexpr std::array<glm::vec3, 7> kPickWrist{{
+                                {0.000f,   0.0f, 0.0f},
+                                {0.211f, -14.0f, 0.0f},
+                                {0.421f, -28.0f, 0.0f},
+                                {0.513f,  12.0f, 0.0f},
+                                {0.566f,  32.0f, 0.0f},
+                                {0.684f,  18.0f, 0.0f},
+                                {1.000f,   0.0f, 0.0f},
+                            }};
+                            if (p <= kPickWrist[0].x) {
+                                wristPitchDeg = kPickWrist[0].y;
+                            } else {
+                                wristPitchDeg = kPickWrist.back().y;
+                                for (std::size_t wi = 0U; wi + 1U < kPickWrist.size(); ++wi) {
+                                    if (p <= kPickWrist[wi + 1U].x) {
+                                        const f32 u = std::clamp(
+                                            (p - kPickWrist[wi].x) / std::max(1e-4f, kPickWrist[wi + 1U].x - kPickWrist[wi].x),
+                                            0.0f,
+                                            1.0f);
+                                        const f32 s = u * u * (3.0f - 2.0f * u);
+                                        wristPitchDeg = kPickWrist[wi].y + (kPickWrist[wi + 1U].y - kPickWrist[wi].y) * s;
+                                        break;
+                                    }
+                                }
+                            }
+                            wristRollDeg = 0.0f;
+                        } else if (playerState.actionAnim == PlayerActionAnim::ShovelDig) {
+                            // Matches shovel_dig keyframes (0.00 -> 0.22 -> 0.36 plunge -> 0.45 lift -> 0.54 side-flick -> 0.72s)
+                            constexpr std::array<glm::vec3, 6> kShovelWrist{{
+                                {0.000f,   6.0f,  0.0f},
+                                {0.306f,  18.0f,  0.0f},
+                                {0.500f,  22.0f,  0.0f},
+                                {0.625f, -14.0f, 16.0f},
+                                {0.750f, -26.0f, 36.0f},
+                                {1.000f,   0.0f,  0.0f},
+                            }};
+                            sampleCurve(p, kShovelWrist, 6U, wristPitchDeg, wristRollDeg);
+                        } else if (playerState.actionAnim == PlayerActionAnim::HoeTill) {
+                            // Matches hoe_till keyframes (0.00 -> 0.20 raise -> 0.33 chop -> 0.46 pull-back drag -> 0.64s)
+                            constexpr std::array<glm::vec3, 6> kHoeWrist{{
+                                {0.000f,   0.0f, 0.0f},
+                                {0.313f, -18.0f, 0.0f},
+                                {0.516f,  18.0f, 0.0f},
+                                {0.719f,  28.0f, 0.0f},
+                                {1.000f,   0.0f, 0.0f},
+                                {1.000f,   0.0f, 0.0f},
+                            }};
+                            sampleCurve(p, kHoeWrist, 5U, wristPitchDeg, wristRollDeg);
+                        } else if (playerState.actionAnim == PlayerActionAnim::KnifeCut) {
+                            // Horizontal stalk-slicing knife orientation (roll +78 deg flat blade sweeping right -> left!)
+                            constexpr std::array<glm::vec3, 6> kKnifeWrist{{
+                                {0.000f,  0.0f, 12.0f},
+                                {0.288f, 10.0f, 74.0f},
+                                {0.538f, 16.0f, 82.0f},
+                                {0.731f,  8.0f, 52.0f},
+                                {1.000f,  0.0f,  0.0f},
+                                {1.000f,  0.0f,  0.0f},
+                            }};
+                            sampleCurve(p, kKnifeWrist, 5U, wristPitchDeg, wristRollDeg);
+                        }
+                    }
+
+                    // arm_lower_r bone matrix is already at elbow pivot (5.6, 16.5, 0)px;
+                    // palm/fist sits at bone-local (0, -0.28m, -0.05m).
+                    // Player faces -Z; rotate 180Y (edge forward) then (-68 + wristPitch)X, then wristRoll Z!
+                    glm::mat4 toolMat = playerBoneMatrices_[static_cast<std::size_t>(handBoneIdx)];
+                    toolMat = glm::translate(toolMat, glm::vec3{0.0f, -0.28f, -0.05f});
+                    if (playerState.heldItem.tool == ToolKind::Cobblestone ||
+                        playerState.heldItem.tool == ToolKind::Flint) {
+                        toolMat = glm::rotate(toolMat, glm::radians(-20.0f + wristPitchDeg), glm::vec3{1.0f, 0.0f, 0.0f});
+                        toolMat = glm::scale(toolMat, glm::vec3{0.58f});
+                        toolMat = glm::translate(toolMat, glm::vec3{0.0f, -0.08f, -0.04f});
+                    } else if (playerState.heldItem.tool == ToolKind::Stick) {
+                        toolMat = glm::rotate(toolMat, glm::radians(-62.0f + wristPitchDeg), glm::vec3{1.0f, 0.0f, 0.0f});
+                        toolMat = glm::rotate(toolMat, glm::radians(90.0f), glm::vec3{0.0f, 0.0f, 1.0f});
+                        toolMat = glm::scale(toolMat, glm::vec3{0.85f});
+                        toolMat = glm::translate(toolMat, glm::vec3{0.16f, -0.03f, 0.0f});
+                    } else {
+                        toolMat = glm::rotate(toolMat, glm::radians(-68.0f + wristPitchDeg), glm::vec3{1.0f, 0.0f, 0.0f});
+                        toolMat = glm::rotate(toolMat, glm::radians(180.0f), glm::vec3{0.0f, 1.0f, 0.0f});
+                        if (std::abs(wristRollDeg) > 1e-3f) {
+                            toolMat = glm::rotate(toolMat, glm::radians(wristRollDeg), glm::vec3{0.0f, 0.0f, 1.0f});
+                        }
+                    }
+
+                    const bool hasTex = static_cast<bool>(tm.texture);
+                    glBindTextureUnit(0, hasTex ? tm.texture.id() : whiteTex_.id());
+                    glProgramUniformMatrix4fv(propProgram_.id(), locPropModel_, 1, GL_FALSE, glm::value_ptr(toolMat));
+
+                    if (tm.handleMesh.indexCount > 0U) {
+                        if (locPropTintColor_ >= 0) {
+                            if (hasTex) {
+                                glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
+                            } else {
+                                glProgramUniform3f(propProgram_.id(), locPropTintColor_, 0.46f, 0.30f, 0.16f);
+                            }
+                        }
+                        glBindVertexArray(tm.handleMesh.vao.id());
+                        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(tm.handleMesh.indexCount), GL_UNSIGNED_INT, nullptr);
+                        stats.trianglesDrawn += tm.handleMesh.indexCount / 3U;
+                    }
+                    if (tm.bladeMesh.indexCount > 0U) {
+                        if (locPropTintColor_ >= 0) {
+                            if (hasTex && isFlintOnlyTool(playerState.heldItem.tool)) {
+                                // Flint tools carry full knapped-flint pixel art directly in their texture!
+                                glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
+                            } else if (hasTex) {
+                                // Metal tools use neutral forged-metal grayscale (~0.78 mid, ~0.96 edge) multiplied by alloy hue!
+                                const glm::vec3 alloyTint = glm::min(glm::vec3(1.45f), mi.bladeColor * 1.28f);
+                                glProgramUniform3f(propProgram_.id(), locPropTintColor_, alloyTint.r, alloyTint.g, alloyTint.b);
+                            } else {
+                                glProgramUniform3f(
+                                    propProgram_.id(),
+                                    locPropTintColor_,
+                                    mi.bladeColor.r,
+                                    mi.bladeColor.g,
+                                    mi.bladeColor.b);
+                            }
+                        }
+                        glBindVertexArray(tm.bladeMesh.vao.id());
+                        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(tm.bladeMesh.indexCount), GL_UNSIGNED_INT, nullptr);
+                        stats.trianglesDrawn += tm.bladeMesh.indexCount / 3U;
+                    }
+                    if (locPropTintColor_ >= 0) {
+                        glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
+                    }
+                }
+            }
+        }
+
+        if (drawSkeletons) {
+            glProgramUniform1f(propProgram_.id(), locPropLit_, 0.0f);
+            if (locPropCharAmount_ >= 0) {
+                glProgramUniform1f(propProgram_.id(), locPropCharAmount_, 0.0f);
+            }
+            const std::size_t swordIdx = static_cast<std::size_t>(ToolKind::MetalSword);
+            const i32 skelHandIdx = skeletonModel_.findBone("hand_r");
+
+            for (const SkeletonRenderInstance& sk : skeletons) {
+                const glm::vec3 bMin = sk.worldPos + glm::vec3{-0.75f, 0.0f, -0.75f};
+                const glm::vec3 bMax = sk.worldPos + glm::vec3{ 0.75f, 2.15f,  0.75f};
+                if (!frustum.intersectsAabb(bMin, bMax)) {
+                    continue;
+                }
+
+                const glm::mat4 skRoot =
+                    glm::translate(glm::mat4{1.0f}, sk.worldPos) *
+                    glm::rotate(glm::mat4{1.0f}, sk.yawRad, glm::vec3{0.0f, 1.0f, 0.0f});
+
+                const f32 walkPhase = sk.animTimeSec * 6.5f;
+                const f32 legSwing = std::sin(walkPhase) * 32.0f * sk.moveSpeed01;
+                const f32 armWalkSwing = std::sin(walkPhase) * 14.0f * sk.moveSpeed01 * (1.0f - std::clamp(sk.combatPose.blendWeight, 0.0f, 1.0f) * 0.75f);
+                const f32 breath = std::sin(sk.animTimeSec * 2.6f);
+                const f32 jawChatter = (sk.combatState == CombatState::Windup || sk.combatState == CombatState::Active)
+                    ? (-18.0f - 6.0f * std::sin(sk.animTimeSec * 18.0f))
+                    : (-4.0f - 3.0f * std::max(0.0f, breath));
+
+                const glm::vec3 torsoRot = sk.combatPose.torsoRotDeg;
+                const glm::vec3 armUpR   = sk.combatPose.armUpperR + glm::vec3{-armWalkSwing, 0.0f, 0.0f};
+                const glm::vec3 armLowR  = sk.combatPose.armLowerR;
+                const glm::vec3 armUpL   = sk.combatPose.armUpperL + glm::vec3{armWalkSwing, 0.0f, 0.0f};
+                const glm::vec3 armLowL  = sk.combatPose.armLowerL;
+
+                std::array<BbPoseOverride, 10> skOverrides{{
+                    BbPoseOverride{"torso", torsoRot, glm::vec3{0.0f}},
+                    BbPoseOverride{"jaw", glm::vec3{jawChatter, 0.0f, 0.0f}, glm::vec3{0.0f}},
+                    BbPoseOverride{"arm_upper_r", armUpR, sk.combatPose.armOffsetR},
+                    BbPoseOverride{"arm_lower_r", armLowR, glm::vec3{0.0f}},
+                    BbPoseOverride{"arm_upper_l", armUpL, glm::vec3{0.0f}},
+                    BbPoseOverride{"arm_lower_l", armLowL, glm::vec3{0.0f}},
+                    BbPoseOverride{"leg_upper_r", glm::vec3{legSwing, 0.0f, 2.0f}, glm::vec3{0.0f}},
+                    BbPoseOverride{"leg_lower_r", glm::vec3{-std::max(0.0f, -legSwing) * 0.9f, 0.0f, 0.0f}, glm::vec3{0.0f}},
+                    BbPoseOverride{"leg_upper_l", glm::vec3{-legSwing, 0.0f, -2.0f}, glm::vec3{0.0f}},
+                    BbPoseOverride{"leg_lower_l", glm::vec3{-std::max(0.0f, legSwing) * 0.9f, 0.0f, 0.0f}, glm::vec3{0.0f}},
+                }};
+                BbPoseInput skPose{};
+                skPose.rootTransform = skRoot;
+                skPose.animTimeSec = sk.animTimeSec;
+                skPose.overrides = skOverrides;
+                evaluateBbPose(skeletonModel_, skPose, skeletonBoneMatrices_);
+
+                glBindTextureUnit(0, skeletonTex_.id());
+                if (locPropTintColor_ >= 0) {
+                    const f32 fl = sk.hitFlash01;
+                    glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f + 0.45f * fl, 1.0f - 0.55f * fl, 1.0f - 0.55f * fl);
+                }
+                for (std::size_t bi = 0U; bi < skeletonBoneMeshes_.size(); ++bi) {
+                    const PropGpuMesh& bm = skeletonBoneMeshes_[bi];
+                    if (bm.indexCount == 0U) continue;
+                    glBindVertexArray(bm.vao.id());
+                    glProgramUniformMatrix4fv(propProgram_.id(), locPropModel_, 1, GL_FALSE, glm::value_ptr(skeletonBoneMatrices_[bi]));
+                    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(bm.indexCount), GL_UNSIGNED_INT, nullptr);
+                    stats.trianglesDrawn += bm.indexCount / 3U;
+                }
+
+                // Draw Skeleton's rusty medieval iron sword in its right hand!
+                if (swordIdx < toolModels_.size() && skelHandIdx >= 0 &&
+                    static_cast<std::size_t>(skelHandIdx) < skeletonBoneMatrices_.size()) {
+                    const ToolGpuModel& sw = toolModels_[swordIdx];
+                    glm::mat4 swMat = skeletonBoneMatrices_[static_cast<std::size_t>(skelHandIdx)];
+                    swMat = glm::translate(swMat, glm::vec3{0.0f, -0.10f, -0.04f});
+                    swMat = glm::rotate(swMat, glm::radians(-70.0f + sk.combatPose.weaponPitchDeg), glm::vec3{1.0f, 0.0f, 0.0f});
+                    swMat = glm::rotate(swMat, glm::radians(180.0f), glm::vec3{0.0f, 1.0f, 0.0f});
+                    if (std::abs(sk.combatPose.weaponRollDeg) > 1e-3f) {
+                        swMat = glm::rotate(swMat, glm::radians(sk.combatPose.weaponRollDeg), glm::vec3{0.0f, 0.0f, 1.0f});
+                    }
+                    glBindTextureUnit(0, sw.texture ? sw.texture.id() : whiteTex_.id());
+                    glProgramUniformMatrix4fv(propProgram_.id(), locPropModel_, 1, GL_FALSE, glm::value_ptr(swMat));
+                    if (sw.handleMesh.indexCount > 0U) {
+                        if (locPropTintColor_ >= 0) glProgramUniform3f(propProgram_.id(), locPropTintColor_, 0.9f, 0.85f, 0.8f);
+                        glBindVertexArray(sw.handleMesh.vao.id());
+                        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(sw.handleMesh.indexCount), GL_UNSIGNED_INT, nullptr);
+                        stats.trianglesDrawn += sw.handleMesh.indexCount / 3U;
+                    }
+                    if (sw.bladeMesh.indexCount > 0U) {
+                        if (locPropTintColor_ >= 0) {
+                            // Make Skeleton's sword blade visibly glow gold (Parryable) or crimson (Heavy) during telegraph!
+                            const f32 g = sk.telegraphIntensity01;
+                            const glm::vec3 baseBlade{0.72f, 0.66f, 0.62f};
+                            const glm::vec3 glowTarget = sk.telegraphIsHeavy
+                                ? glm::vec3{1.95f, 0.42f, 0.22f}
+                                : glm::vec3{1.85f, 1.65f, 0.78f};
+                            const glm::vec3 finalBlade = glm::mix(baseBlade, glowTarget, g);
+                            glProgramUniform3f(propProgram_.id(), locPropTintColor_, finalBlade.r, finalBlade.g, finalBlade.b);
+                        }
+                        glBindVertexArray(sw.bladeMesh.vao.id());
+                        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(sw.bladeMesh.indexCount), GL_UNSIGNED_INT, nullptr);
+                        stats.trianglesDrawn += sw.bladeMesh.indexCount / 3U;
+                    }
+                }
+                if (locPropTintColor_ >= 0) {
+                    glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
+                }
+            }
+        }
+
+        if (drawSkeletonDebris) {
+            glProgramUniform1f(propProgram_.id(), locPropLit_, 0.0f);
+            if (locPropCharAmount_ >= 0) {
+                glProgramUniform1f(propProgram_.id(), locPropCharAmount_, 0.0f);
+            }
+            const std::size_t swordIdx = static_cast<std::size_t>(ToolKind::MetalSword);
+            bool boundSkelTex = false;
+
+            for (const SkeletonBoneDebrisRenderInstance& piece : skeletonDebris) {
+                const glm::vec3 pOrigin{piece.modelMatrix[3]};
+                const glm::vec3 bMin = pOrigin - glm::vec3{0.65f};
+                const glm::vec3 bMax = pOrigin + glm::vec3{0.65f};
+                if (!frustum.intersectsAabb(bMin, bMax)) {
+                    continue;
+                }
+
+                if (piece.boneIndex >= 0 &&
+                    static_cast<std::size_t>(piece.boneIndex) < skeletonBoneMeshes_.size()) {
+                    const PropGpuMesh& bm = skeletonBoneMeshes_[static_cast<std::size_t>(piece.boneIndex)];
+                    if (bm.indexCount == 0U) continue;
+                    if (!boundSkelTex) {
+                        glBindTextureUnit(0, skeletonTex_.id());
+                        boundSkelTex = true;
+                    }
+                    if (locPropTintColor_ >= 0) {
+                        glProgramUniform3f(propProgram_.id(), locPropTintColor_, piece.tint.r, piece.tint.g, piece.tint.b);
+                    }
+                    glBindVertexArray(bm.vao.id());
+                    glProgramUniformMatrix4fv(propProgram_.id(), locPropModel_, 1, GL_FALSE, glm::value_ptr(piece.modelMatrix));
+                    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(bm.indexCount), GL_UNSIGNED_INT, nullptr);
+                    stats.trianglesDrawn += bm.indexCount / 3U;
+                } else if (piece.boneIndex < 0 && swordIdx < toolModels_.size()) {
+                    const ToolGpuModel& sw = toolModels_[swordIdx];
+                    boundSkelTex = false;
+                    glBindTextureUnit(0, sw.texture ? sw.texture.id() : whiteTex_.id());
+                    glProgramUniformMatrix4fv(propProgram_.id(), locPropModel_, 1, GL_FALSE, glm::value_ptr(piece.modelMatrix));
+                    if (sw.handleMesh.indexCount > 0U) {
+                        if (locPropTintColor_ >= 0) {
+                            glProgramUniform3f(
+                                propProgram_.id(),
+                                locPropTintColor_,
+                                0.9f * piece.tint.r,
+                                0.85f * piece.tint.g,
+                                0.8f * piece.tint.b);
+                        }
+                        glBindVertexArray(sw.handleMesh.vao.id());
+                        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(sw.handleMesh.indexCount), GL_UNSIGNED_INT, nullptr);
+                        stats.trianglesDrawn += sw.handleMesh.indexCount / 3U;
+                    }
+                    if (sw.bladeMesh.indexCount > 0U) {
+                        if (locPropTintColor_ >= 0) {
+                            glProgramUniform3f(
+                                propProgram_.id(),
+                                locPropTintColor_,
+                                0.72f * piece.tint.r,
+                                0.66f * piece.tint.g,
+                                0.62f * piece.tint.b);
+                        }
+                        glBindVertexArray(sw.bladeMesh.vao.id());
+                        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(sw.bladeMesh.indexCount), GL_UNSIGNED_INT, nullptr);
+                        stats.trianglesDrawn += sw.bladeMesh.indexCount / 3U;
+                    }
+                }
+            }
+            if (locPropTintColor_ >= 0) {
+                glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
+            }
+        }
+
+        if (drawShards) {
+            if (fractureShards.size() > shardVboCapacity_) {
+                shardVboCapacity_ = std::max(fractureShards.size(), shardVboCapacity_ * 2U);
+                shardVbo_ = gl::createBuffer();
+                glNamedBufferStorage(
+                    shardVbo_.id(),
+                    static_cast<GLsizeiptr>(shardVboCapacity_ * sizeof(ShardVertex)),
+                    nullptr,
+                    GL_DYNAMIC_STORAGE_BIT);
+                glVertexArrayVertexBuffer(
+                    shardVao_.id(),
+                    0,
+                    shardVbo_.id(),
+                    0,
+                    static_cast<GLsizei>(sizeof(ShardVertex)));
+            }
+            glNamedBufferSubData(
+                shardVbo_.id(),
+                0,
+                static_cast<GLsizeiptr>(fractureShards.size() * sizeof(ShardVertex)),
+                fractureShards.data());
+
+            const glm::mat4 identity{1.0f};
+            glBindTextureUnit(0, blockAtlas_.id());
+            glProgramUniformMatrix4fv(propProgram_.id(), locPropModel_, 1, GL_FALSE, glm::value_ptr(identity));
+            glProgramUniform1f(propProgram_.id(), locPropLit_, 0.0f);
+            if (locPropCharAmount_ >= 0) {
+                glProgramUniform1f(propProgram_.id(), locPropCharAmount_, 0.0f);
+            }
+            glBindVertexArray(shardVao_.id());
+            glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(fractureShards.size()));
+            stats.trianglesDrawn += static_cast<u32>(fractureShards.size() / 3U);
+        }
+    }
+
+    // Pass 3.72: Minecraft-Style 10-Stage Multiplicative Pixelated Block Breaking Crack Overlay
+    if (!crackOverlayVerts.empty() && propProgram_) {
+        if (crackOverlayVerts.size() > shardVboCapacity_) {
+            shardVboCapacity_ = std::max(crackOverlayVerts.size(), shardVboCapacity_ * 2U);
+            shardVbo_ = gl::createBuffer();
+            glNamedBufferStorage(
+                shardVbo_.id(),
+                static_cast<GLsizeiptr>(shardVboCapacity_ * sizeof(ShardVertex)),
+                nullptr,
+                GL_DYNAMIC_STORAGE_BIT);
+            glVertexArrayVertexBuffer(
+                shardVao_.id(),
+                0,
+                shardVbo_.id(),
+                0,
+                static_cast<GLsizei>(sizeof(ShardVertex)));
+        }
+        glNamedBufferSubData(
+            shardVbo_.id(),
+            0,
+            static_cast<GLsizeiptr>(crackOverlayVerts.size() * sizeof(ShardVertex)),
+            crackOverlayVerts.data());
+
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_DST_COLOR, GL_ZERO); // Multiplicative darken — authentic Minecraft destroy_stage look!
+        glDepthMask(GL_FALSE);
+        glUseProgram(propProgram_.id());
+        const glm::mat4 identity{1.0f};
+        glProgramUniformMatrix4fv(propProgram_.id(), locPropViewProj_, 1, GL_FALSE, glm::value_ptr(viewProj));
+        glProgramUniformMatrix4fv(propProgram_.id(), locPropLightViewProj_, 1, GL_FALSE, glm::value_ptr(lightViewProj));
+        glProgramUniformMatrix4fv(propProgram_.id(), locPropModel_, 1, GL_FALSE, glm::value_ptr(identity));
+        glProgramUniform3fv(propProgram_.id(), locPropSunDir_, 1, glm::value_ptr(sunDir));
+        glProgramUniform3fv(propProgram_.id(), locPropCameraPos_, 1, glm::value_ptr(camTransform.position));
+        glProgramUniform1f(propProgram_.id(), locPropFogStart_, fogEnd * 0.52f);
+        glProgramUniform1f(propProgram_.id(), locPropFogEnd_, fogEnd);
+        glProgramUniform1f(propProgram_.id(), locPropTimeSec_, timeSec);
+        glProgramUniform1f(propProgram_.id(), locPropLit_, 0.0f);
+        if (locPropCharAmount_ >= 0) glProgramUniform1f(propProgram_.id(), locPropCharAmount_, 0.0f);
+        if (locPropGhostAlpha_ >= 0) glProgramUniform1f(propProgram_.id(), locPropGhostAlpha_, 1.0f);
+        if (locPropTintColor_ >= 0) glProgramUniform3f(propProgram_.id(), locPropTintColor_, 0.24f, 0.24f, 0.26f);
+        uploadSkyUniforms(propProgram_.id(), propSkyLocs_, sky, pointLights);
+
+        glBindTextureUnit(0, whiteTex_.id());
+        glBindVertexArray(shardVao_.id());
+        glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(crackOverlayVerts.size()));
+        stats.trianglesDrawn += static_cast<u32>(crackOverlayVerts.size() / 3U);
+
+        if (locPropTintColor_ >= 0) glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
+        glDepthMask(GL_TRUE);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDisable(GL_BLEND);
+    }
+
+    // Pass 3.75: Instanced Blockbench Ground Foraging Props (4 Cobblestone + 4 Flint + 4 Under-Tree Stick variants)
+    if (groundPropProgram_) {
+            for (std::size_t v = 0U; v < 4U; ++v) {
+                cobbleInstances_[v].clear();
+                flintInstances_[v].clear();
+                stickInstances_[v].clear();
+            }
+            constexpr f32 kMaxPropDistSq = 78.0f * 78.0f;
+            const auto gpView = registry.view<const ColumnGroundProps>();
+            for (const auto [e, gpCol] : gpView.each()) {
+                (void)e;
+                if (gpCol.props.empty()) {
+                    continue;
+                }
+                const glm::vec3 colCenter = 0.5f * (gpCol.boundsMin + gpCol.boundsMax);
+                const glm::vec3 toCol = colCenter - camTransform.position;
+                if (glm::dot(toCol, toCol) > (92.0f * 92.0f)) {
+                    continue;
+                }
+                if (!frustum.intersectsAabb(gpCol.boundsMin, gpCol.boundsMax)) {
+                    continue;
+                }
+                for (const GroundPropData& prop : gpCol.props) {
+                    const glm::vec3 d = prop.worldPos - camTransform.position;
+                    if (glm::dot(d, d) > kMaxPropDistSq) {
+                        continue;
+                    }
+                    const std::size_t vIdx = static_cast<std::size_t>(prop.variant % 4U);
+                    const GroundPropGpuInstance inst{
+                        glm::vec4{prop.worldPos, prop.yawRad},
+                        glm::vec4{prop.scale, 0.0f},
+                        glm::vec4{prop.tint, 1.0f},
+                    };
+                    if (prop.kind == GroundPropKind::Cobblestone) {
+                        cobbleInstances_[vIdx].push_back(inst);
+                    } else if (prop.kind == GroundPropKind::Flint) {
+                        flintInstances_[vIdx].push_back(inst);
+                    } else {
+                        stickInstances_[vIdx].push_back(inst);
+                    }
+                }
+            }
+
+            bool anyGroundProps = false;
+            for (std::size_t v = 0U; v < 4U; ++v) {
+                if (!cobbleInstances_[v].empty() || !flintInstances_[v].empty() || !stickInstances_[v].empty()) {
+                    anyGroundProps = true;
+                    break;
+                }
+            }
+
+            if (anyGroundProps) {
+                glUseProgram(groundPropProgram_.id());
+                glProgramUniformMatrix4fv(groundPropProgram_.id(), locGroundPropViewProj_, 1, GL_FALSE, glm::value_ptr(viewProj));
+                glProgramUniformMatrix4fv(groundPropProgram_.id(), locGroundPropLightViewProj_, 1, GL_FALSE, glm::value_ptr(lightViewProj));
+                glProgramUniform3fv(groundPropProgram_.id(), locGroundPropSunDir_, 1, glm::value_ptr(sunDir));
+                glProgramUniform3fv(groundPropProgram_.id(), locGroundPropCameraPos_, 1, glm::value_ptr(camTransform.position));
+                glProgramUniform1f(groundPropProgram_.id(), locGroundPropFogStart_, fogEnd * 0.42f);
+                glProgramUniform1f(groundPropProgram_.id(), locGroundPropFogEnd_, fogEnd);
+                uploadSkyUniforms(groundPropProgram_.id(), groundPropSkyLocs_, sky, pointLights);
+
+                auto drawVariantBatch = [&](
+                    std::array<InstancedTreeMesh, 4>& meshes,
+                    const std::array<std::vector<GroundPropGpuInstance>, 4>& batches,
+                    const gl::Texture& tex) {
+                    glBindTextureUnit(0, tex ? tex.id() : whiteTex_.id());
+                    for (std::size_t v = 0U; v < 4U; ++v) {
+                        const auto& insts = batches[v];
+                        InstancedTreeMesh& m = meshes[v];
+                        if (insts.empty() || m.indexCount == 0U) {
+                            continue;
+                        }
+                        if (insts.size() > m.instanceCapacity) {
+                            m.instanceCapacity = std::max(insts.size(), m.instanceCapacity * 2U);
+                            m.instanceVbo = gl::createBuffer();
+                            glNamedBufferStorage(
+                                m.instanceVbo.id(),
+                                static_cast<GLsizeiptr>(m.instanceCapacity * sizeof(GroundPropGpuInstance)),
+                                nullptr,
+                                GL_DYNAMIC_STORAGE_BIT);
+                            glVertexArrayVertexBuffer(
+                                m.vao.id(),
+                                1,
+                                m.instanceVbo.id(),
+                                0,
+                                static_cast<GLsizei>(sizeof(GroundPropGpuInstance)));
+                        }
+                        glNamedBufferSubData(
+                            m.instanceVbo.id(),
+                            0,
+                            static_cast<GLsizeiptr>(insts.size() * sizeof(GroundPropGpuInstance)),
+                            insts.data());
+                        glBindVertexArray(m.vao.id());
+                        glDrawElementsInstanced(
+                            GL_TRIANGLES,
+                            static_cast<GLsizei>(m.indexCount),
+                            GL_UNSIGNED_INT,
+                            nullptr,
+                            static_cast<GLsizei>(insts.size()));
+                        stats.trianglesDrawn += (m.indexCount / 3U) * static_cast<u32>(insts.size());
+                    }
+                };
+
+                drawVariantBatch(cobbleVariantMeshes_, cobbleInstances_, cobblePropTex_);
+                drawVariantBatch(flintVariantMeshes_, flintInstances_, flintPropTex_);
+                drawVariantBatch(stickVariantMeshes_, stickInstances_, stickPropTex_);
+            }
     }
 
     // Pass 3.8: Procedural Skybox (4-stop gradient + Sun + Twinkling Stars + 25% res Aurora FBO)
@@ -2265,7 +4220,27 @@ RenderStats Renderer::renderFrame(
         glDrawArrays(GL_TRIANGLES, 0, 3);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, safeW, safeH);
-        glEnable(GL_DEPTH_TEST);
+        // Dynamic single-draw-call VBO for 3D Voronoi block fracture shards
+    shardVao_ = gl::createVertexArray();
+    shardVbo_ = gl::createBuffer();
+    shardVboCapacity_ = 24576U;
+    glNamedBufferStorage(
+        shardVbo_.id(),
+        static_cast<GLsizeiptr>(shardVboCapacity_ * sizeof(ShardVertex)),
+        nullptr,
+        GL_DYNAMIC_STORAGE_BIT);
+    glVertexArrayVertexBuffer(shardVao_.id(), 0, shardVbo_.id(), 0, static_cast<GLsizei>(sizeof(ShardVertex)));
+    glEnableVertexArrayAttrib(shardVao_.id(), 0);
+    glVertexArrayAttribFormat(shardVao_.id(), 0, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(ShardVertex, pos)));
+    glVertexArrayAttribBinding(shardVao_.id(), 0, 0);
+    glEnableVertexArrayAttrib(shardVao_.id(), 1);
+    glVertexArrayAttribFormat(shardVao_.id(), 1, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(ShardVertex, normal)));
+    glVertexArrayAttribBinding(shardVao_.id(), 1, 0);
+    glEnableVertexArrayAttrib(shardVao_.id(), 2);
+    glVertexArrayAttribFormat(shardVao_.id(), 2, 2, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(ShardVertex, uv)));
+    glVertexArrayAttribBinding(shardVao_.id(), 2, 0);
+
+    glEnable(GL_DEPTH_TEST);
         glEnable(GL_CULL_FACE);
     }
 
@@ -2289,13 +4264,15 @@ RenderStats Renderer::renderFrame(
         glProgramUniform1f(skyProgram_.id(), locSkySunDiskSharpness_, sky.sunDiskSharpness);
         glProgramUniform1f(skyProgram_.id(), locSkyNightVis_, sky.nightVisibility);
         glProgramUniform1f(skyProgram_.id(), locSkyTimeSec_, timeSec);
-        if (locSkyWind_ >= 0) {
-            glProgramUniform3f(
+        if (locSkyCloudDrift_ >= 0) {
+            glProgramUniform2f(
                 skyProgram_.id(),
-                locSkyWind_,
-                hudWind.globalFlowDirXZ.x,
-                hudWind.globalFlowDirXZ.y,
-                hudWind.globalSpeedMs);
+                locSkyCloudDrift_,
+                sky.cloudDriftXZ.x,
+                sky.cloudDriftXZ.y);
+        }
+        if (locSkyUnderwater_ >= 0) {
+            glProgramUniform4fv(skyProgram_.id(), locSkyUnderwater_, 1, glm::value_ptr(sky.underwaterParams));
         }
         glBindVertexArray(skyVao_.id());
         glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -2304,9 +4281,9 @@ RenderStats Renderer::renderFrame(
         glDepthFunc(GL_LESS);
     }
 
-    // Pass 4: Translucent Flowing Rivers, Waterfalls & Oceans
+    // Pass 4: Translucent Flowing Rivers, Waterfalls, Oceans & Local Dynamic Voxel Water
     const auto waterView = registry.view<const WaterColumnTag, const WaterGpuMesh>();
-    if (waterView.begin() != waterView.end()) {
+    if (waterView.begin() != waterView.end() || !dynamicWaterMesh_.empty()) {
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glDepthMask(GL_FALSE);
@@ -2320,7 +4297,15 @@ RenderStats Renderer::renderFrame(
         glProgramUniform3fv(waterProgram_.id(), locWaterSunDir_, 1, glm::value_ptr(sunDir));
         glProgramUniform1f(waterProgram_.id(), locWaterFogStart_, fogEnd * 0.52f);
         glProgramUniform1f(waterProgram_.id(), locWaterFogEnd_, fogEnd);
-        uploadSkyUniforms(waterProgram_.id(), waterSkyLocs_, sky);
+        if (locWaterWind_ >= 0) {
+            glProgramUniform3f(
+                waterProgram_.id(),
+                locWaterWind_,
+                hudWind.globalFlowDirXZ.x,
+                hudWind.globalFlowDirXZ.y,
+                hudWind.globalSpeedMs);
+        }
+        uploadSkyUniforms(waterProgram_.id(), waterSkyLocs_, sky, pointLights);
 
         for (const auto [we, wtag, wgpu] : waterView.each()) {
             (void)we;
@@ -2335,13 +4320,19 @@ RenderStats Renderer::renderFrame(
             stats.trianglesDrawn += wgpu.indexCount / 3U;
         }
 
+        if (!dynamicWaterMesh_.empty()) {
+            glBindVertexArray(dynamicWaterMesh_.vao.id());
+            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(dynamicWaterMesh_.indexCount), GL_UNSIGNED_INT, nullptr);
+            stats.trianglesDrawn += dynamicWaterMesh_.indexCount / 3U;
+        }
+
         glEnable(GL_CULL_FACE);
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
     }
 
-    // Pass 4.5: Floating Lily Pads & Lotus Blossoms on calm water (1 Draw Call!)
-    const u32 lilyCount = uploadInstances(lilyMesh_, lilyInstances_);
+    // Pass 4.5: Floating Lily Pads & Lotus Blossoms on calm water (1 Draw Call, VBO already cached!)
+    const u32 lilyCount = cachedLilyCount_;
     if (lilyCount > 0U) {
         glDisable(GL_CULL_FACE);
         glBindTextureUnit(3, lilyArrayTex_.id());
@@ -2355,7 +4346,7 @@ RenderStats Renderer::renderFrame(
         glProgramUniform3fv(lilyProgram_.id(), locLilySunDir_, 1, glm::value_ptr(sunDir));
         glProgramUniform1f(lilyProgram_.id(), locLilyFogStart_, fogEnd * 0.42f);
         glProgramUniform1f(lilyProgram_.id(), locLilyFogEnd_, fogEnd);
-        uploadSkyUniforms(lilyProgram_.id(), lilySkyLocs_, sky);
+        uploadSkyUniforms(lilyProgram_.id(), lilySkyLocs_, sky, pointLights);
 
         glBindVertexArray(lilyMesh_.vao.id());
         glDrawElementsInstanced(
@@ -2366,6 +4357,55 @@ RenderStats Renderer::renderFrame(
             static_cast<GLsizei>(lilyCount));
         stats.trianglesDrawn += (lilyMesh_.indexCount / 3U) * lilyCount;
         glEnable(GL_CULL_FACE);
+    }
+
+    // Pass 4.6: Translucent Monochrome Ghost Blueprints (Campfire / Firewood Pile under construction!)
+    if (!ghostBlueprints.empty()) {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_FALSE);
+        glUseProgram(propProgram_.id());
+        glProgramUniformMatrix4fv(propProgram_.id(), locPropViewProj_, 1, GL_FALSE, glm::value_ptr(viewProj));
+        glProgramUniformMatrix4fv(propProgram_.id(), locPropLightViewProj_, 1, GL_FALSE, glm::value_ptr(lightViewProj));
+        glProgramUniform3fv(propProgram_.id(), locPropSunDir_, 1, glm::value_ptr(sunDir));
+        glProgramUniform3fv(propProgram_.id(), locPropCameraPos_, 1, glm::value_ptr(camTransform.position));
+        glProgramUniform1f(propProgram_.id(), locPropFogStart_, fogEnd * 0.52f);
+        glProgramUniform1f(propProgram_.id(), locPropFogEnd_, fogEnd);
+        glProgramUniform1f(propProgram_.id(), locPropTimeSec_, timeSec);
+        glProgramUniform1f(propProgram_.id(), locPropLit_, 0.0f);
+        if (locPropCharAmount_ >= 0) {
+            glProgramUniform1f(propProgram_.id(), locPropCharAmount_, 0.0f);
+        }
+        if (locPropGhostAlpha_ >= 0) {
+            glProgramUniform1f(propProgram_.id(), locPropGhostAlpha_, 0.44f);
+        }
+        uploadSkyUniforms(propProgram_.id(), propSkyLocs_, sky, pointLights);
+
+        for (const GhostBlueprintRenderInstance& gb : ghostBlueprints) {
+            const glm::vec3 bMin = gb.worldPos + glm::vec3{-0.60f, 0.0f, -0.60f};
+            const glm::vec3 bMax = gb.worldPos + glm::vec3{ 0.60f, 0.70f,  0.60f};
+            if (!frustum.intersectsAabb(bMin, bMax)) {
+                continue;
+            }
+            if (gb.kind == BlueprintKind::Campfire && campfireMeshes_[0].indexCount > 0U) {
+                glBindTextureUnit(0, campfireTex_.id());
+                glBindVertexArray(campfireMeshes_[0].vao.id());
+                const glm::mat4 model =
+                    glm::translate(glm::mat4{1.0f}, gb.worldPos) *
+                    glm::rotate(glm::mat4{1.0f}, gb.yawRad, glm::vec3{0.0f, 1.0f, 0.0f});
+                glProgramUniformMatrix4fv(propProgram_.id(), locPropModel_, 1, GL_FALSE, glm::value_ptr(model));
+                glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(campfireMeshes_[0].indexCount), GL_UNSIGNED_INT, nullptr);
+                stats.trianglesDrawn += campfireMeshes_[0].indexCount / 3U;
+            }
+        }
+        if (locPropGhostAlpha_ >= 0) {
+            glProgramUniform1f(propProgram_.id(), locPropGhostAlpha_, 1.0f);
+        }
+        if (locPropTintColor_ >= 0) {
+            glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
+        }
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
     }
 
     // Pass 4.8: 3D Shape-Aware Block Selection Wireframe Box (hidden when F1 hides HUD)
@@ -2434,7 +4474,25 @@ RenderStats Renderer::renderFrame(
     }
 
     if (!pauseOverlay.hideHud || pauseOverlay.mode != MenuScreenMode::None) {
-        renderHud(camTransform.position, camFwd, sky, perfStats, hudWaterSample, hudWind, hudThermo, hotbar, hudBiome, targetedBlock, targetedSoil, pauseOverlay, safeW, safeH);
+        renderHud(
+            camTransform.position,
+            camFwd,
+            viewProj,
+            sky,
+            perfStats,
+            hudWaterSample,
+            hudWind,
+            hudThermo,
+            hotbar,
+            hudBiome,
+            targetedBlock,
+            targetedSoil,
+            playerState,
+            pauseOverlay,
+            skeletons,
+            floatingCombatTexts,
+            safeW,
+            safeH);
     }
 
     glEndQuery(GL_TIME_ELAPSED);
@@ -2449,7 +4507,18 @@ void Renderer::flushUiVerts(int framebufferWidth, int framebufferHeight) {
         return;
     }
 
-    const std::size_t count = std::min(uiVerts_.size(), uiVboCapacity_);
+    if (uiVerts_.size() > uiVboCapacity_) {
+        uiVboCapacity_ = std::max(uiVerts_.size(), uiVboCapacity_ * 2U);
+        uiVbo_ = gl::createBuffer();
+        glNamedBufferStorage(
+            uiVbo_.id(),
+            static_cast<GLsizeiptr>(uiVboCapacity_ * sizeof(UiVertex)),
+            nullptr,
+            GL_DYNAMIC_STORAGE_BIT);
+        glVertexArrayVertexBuffer(uiVao_.id(), 0, uiVbo_.id(), 0, static_cast<GLsizei>(sizeof(UiVertex)));
+    }
+
+    const std::size_t count = uiVerts_.size();
     glNamedBufferSubData(
         uiVbo_.id(),
         0,
@@ -2476,6 +4545,430 @@ void Renderer::flushUiVerts(int framebufferWidth, int framebufferHeight) {
     glEnable(GL_DEPTH_TEST);
 }
 
+void Renderer::renderUiToolIcons(
+    int framebufferWidth,
+    int framebufferHeight,
+    std::span<const UiToolIconDraw> icons) {
+    if (icons.empty() || !propProgram_) {
+        return;
+    }
+
+    const f32 fbW = static_cast<f32>(std::max(1, framebufferWidth));
+    const f32 fbH = static_cast<f32>(std::max(1, framebufferHeight));
+
+    // Standard right-handed orthographic projection (bottom-left origin, +Z toward viewer)
+    // so all .bbmodel cubes keep standard CCW back-face culling and crisp 3D depth!
+    const glm::mat4 uiOrtho = glm::ortho(0.0f, fbW, 0.0f, fbH, -250.0f, 250.0f);
+    // Offset shadow projection outside [0..1] Z so prop.frag skips world shadow sampling (100% clean studio light)
+    const glm::mat4 noShadowMat = glm::translate(glm::mat4(1.0f), glm::vec3{0.0f, 0.0f, 5.0f});
+
+    glClear(GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_BACK);
+    glDisable(GL_BLEND);
+
+    glUseProgram(propProgram_.id());
+    glProgramUniformMatrix4fv(propProgram_.id(), locPropViewProj_, 1, GL_FALSE, glm::value_ptr(uiOrtho));
+    glProgramUniformMatrix4fv(propProgram_.id(), locPropLightViewProj_, 1, GL_FALSE, glm::value_ptr(noShadowMat));
+    const glm::vec3 studioSun = glm::normalize(glm::vec3{0.42f, 0.68f, 0.60f});
+    glProgramUniform3fv(propProgram_.id(), locPropSunDir_, 1, glm::value_ptr(studioSun));
+    glProgramUniform3f(propProgram_.id(), locPropCameraPos_, fbW * 0.5f, fbH * 0.5f, 200.0f);
+    glProgramUniform1f(propProgram_.id(), locPropFogStart_, 1e6f);
+    glProgramUniform1f(propProgram_.id(), locPropFogEnd_, 2e6f);
+    glProgramUniform1f(propProgram_.id(), locPropTimeSec_, 0.0f);
+    if (locPropLit_ >= 0) glProgramUniform1f(propProgram_.id(), locPropLit_, 0.0f);
+    if (locPropCharAmount_ >= 0) glProgramUniform1f(propProgram_.id(), locPropCharAmount_, 0.0f);
+    if (locPropGhostAlpha_ >= 0) glProgramUniform1f(propProgram_.id(), locPropGhostAlpha_, 1.0f);
+    if (propSkyLocs_.sunColor >= 0) glProgramUniform3f(propProgram_.id(), propSkyLocs_.sunColor, 1.08f, 1.06f, 1.00f);
+    if (propSkyLocs_.ambientSky >= 0) glProgramUniform3f(propProgram_.id(), propSkyLocs_.ambientSky, 0.62f, 0.64f, 0.68f);
+    if (propSkyLocs_.ambientGround >= 0) glProgramUniform3f(propProgram_.id(), propSkyLocs_.ambientGround, 0.36f, 0.36f, 0.38f);
+    if (propSkyLocs_.valleyFogParams >= 0) glProgramUniform4f(propProgram_.id(), propSkyLocs_.valleyFogParams, 0.0f, 0.0f, 1.0f, 0.0f);
+    if (propSkyLocs_.underwaterParams >= 0) glProgramUniform4f(propProgram_.id(), propSkyLocs_.underwaterParams, 0.0f, 0.0f, 0.0f, 0.0f);
+    if (propSkyLocs_.pointLightCount >= 0) glProgramUniform1i(propProgram_.id(), propSkyLocs_.pointLightCount, 0);
+
+    for (const UiToolIconDraw& ic : icons) {
+        if (ic.isScaffoldBlock) {
+            const ToolGpuModel& sm = scaffoldIconModel_;
+            if (sm.handleMesh.indexCount == 0U) {
+                continue;
+            }
+            glm::mat4 rot(1.0f);
+            rot = glm::rotate(rot, glm::radians(26.0f), glm::vec3{1.0f, 0.0f, 0.0f});
+            rot = glm::rotate(rot, glm::radians(38.0f), glm::vec3{0.0f, 1.0f, 0.0f});
+            glm::vec3 rMin{1e9f};
+            glm::vec3 rMax{-1e9f};
+            for (int mask = 0; mask < 8; ++mask) {
+                const glm::vec3 corner{
+                    (mask & 1) ? sm.boundsMax.x : sm.boundsMin.x,
+                    (mask & 2) ? sm.boundsMax.y : sm.boundsMin.y,
+                    (mask & 4) ? sm.boundsMax.z : sm.boundsMin.z,
+                };
+                const glm::vec3 rc = glm::vec3(rot * glm::vec4(corner, 1.0f));
+                rMin = glm::min(rMin, rc);
+                rMax = glm::max(rMax, rc);
+            }
+            const glm::vec3 rotCenter = (rMin + rMax) * 0.5f;
+            const f32 maxProj = std::max({rMax.x - rMin.x, rMax.y - rMin.y, 0.05f});
+            const f32 scale = (ic.radius * 2.02f) / maxProj;
+            const f32 glY = fbH - ic.center.y;
+            glm::mat4 model(1.0f);
+            model = glm::translate(model, glm::vec3{ic.center.x, glY, 0.0f});
+            model = glm::scale(model, glm::vec3{scale});
+            model = glm::translate(model, -rotCenter);
+            model = model * rot;
+
+            glBindTextureUnit(0, sm.texture ? sm.texture.id() : whiteTex_.id());
+            glProgramUniformMatrix4fv(propProgram_.id(), locPropModel_, 1, GL_FALSE, glm::value_ptr(model));
+            if (locPropTintColor_ >= 0) {
+                glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
+            }
+            glBindVertexArray(sm.handleMesh.vao.id());
+            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(sm.handleMesh.indexCount), GL_UNSIGNED_INT, nullptr);
+            continue;
+        }
+
+        const std::size_t tIdx = static_cast<std::size_t>(ic.tool);
+        if (ic.tool == ToolKind::None || tIdx >= toolModels_.size()) {
+            continue;
+        }
+        const ToolGpuModel& tm = toolModels_[tIdx];
+        if (tm.handleMesh.indexCount == 0U && tm.bladeMesh.indexCount == 0U) {
+            continue;
+        }
+
+        // Iconic 3/4 diagonal presentation angle tailored to each tool / resource's principal plane:
+        // - Cobblestone: isometric rock angle (+28 pitch, +32 yaw)
+        // - Stick: diagonal forest twig (+24 pitch, +18 yaw, -36 tilt)
+        // - Shovel scoop spans X -> gentle +24 deg Y yaw shows full broad scoop + thickness
+        // - Axe/Pickaxe/Hoe/Sword/Knife profiles span Z -> -70 deg Y yaw shows full profile + 3D thickness
+        f32 yawDeg = (ic.tool == ToolKind::MetalShovel) ? 24.0f : -70.0f;
+        f32 pitchDeg = (ic.tool == ToolKind::MetalShovel) ? 16.0f : 14.0f;
+        f32 tiltDeg = -42.0f;
+        if (ic.tool == ToolKind::Cobblestone || ic.tool == ToolKind::Flint) {
+            yawDeg = 32.0f;
+            pitchDeg = 28.0f;
+            tiltDeg = 0.0f;
+        } else if (ic.tool == ToolKind::Stick) {
+            yawDeg = 18.0f;
+            pitchDeg = 24.0f;
+            tiltDeg = -34.0f;
+        }
+
+        glm::mat4 rot(1.0f);
+        rot = glm::rotate(rot, glm::radians(tiltDeg), glm::vec3{0.0f, 0.0f, 1.0f});
+        rot = glm::rotate(rot, glm::radians(pitchDeg), glm::vec3{1.0f, 0.0f, 0.0f});
+        rot = glm::rotate(rot, glm::radians(yawDeg), glm::vec3{0.0f, 1.0f, 0.0f});
+
+        // Compute exact rotated 2D AABB from the 8 corners of the tool's real 3D mesh bounds
+        // so even asymmetric heads (Axe, Hoe) center 100% accurately inside every slot!
+        glm::vec3 rMin{1e9f};
+        glm::vec3 rMax{-1e9f};
+        for (int mask = 0; mask < 8; ++mask) {
+            const glm::vec3 corner{
+                (mask & 1) ? tm.boundsMax.x : tm.boundsMin.x,
+                (mask & 2) ? tm.boundsMax.y : tm.boundsMin.y,
+                (mask & 4) ? tm.boundsMax.z : tm.boundsMin.z,
+            };
+            const glm::vec3 rc = glm::vec3(rot * glm::vec4(corner, 1.0f));
+            rMin = glm::min(rMin, rc);
+            rMax = glm::max(rMax, rc);
+        }
+        const glm::vec3 rotCenter = (rMin + rMax) * 0.5f;
+        const f32 maxProj = std::max({rMax.x - rMin.x, rMax.y - rMin.y, 0.05f});
+        const f32 scale = (ic.radius * 2.02f) / maxProj;
+
+        const f32 glY = fbH - ic.center.y;
+        glm::mat4 model(1.0f);
+        model = glm::translate(model, glm::vec3{ic.center.x, glY, 0.0f});
+        model = glm::scale(model, glm::vec3{scale});
+        model = glm::translate(model, -rotCenter);
+        model = model * rot;
+
+        const bool hasTex = static_cast<bool>(tm.texture);
+        glBindTextureUnit(0, hasTex ? tm.texture.id() : whiteTex_.id());
+        glProgramUniformMatrix4fv(propProgram_.id(), locPropModel_, 1, GL_FALSE, glm::value_ptr(model));
+
+        const MetalMaterialInfo mi = metalMaterialInfo(isFlintOnlyTool(ic.tool) ? MetalType::Flint : ic.metal);
+
+        if (tm.handleMesh.indexCount > 0U) {
+            if (locPropTintColor_ >= 0) {
+                if (hasTex) {
+                    glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
+                } else {
+                    glProgramUniform3f(propProgram_.id(), locPropTintColor_, 0.46f, 0.30f, 0.16f);
+                }
+            }
+            glBindVertexArray(tm.handleMesh.vao.id());
+            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(tm.handleMesh.indexCount), GL_UNSIGNED_INT, nullptr);
+        }
+        if (tm.bladeMesh.indexCount > 0U) {
+            if (locPropTintColor_ >= 0) {
+                if (hasTex && isFlintOnlyTool(ic.tool)) {
+                    glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
+                } else if (hasTex) {
+                    const glm::vec3 alloyTint = glm::min(glm::vec3(1.45f), mi.bladeColor * 1.28f);
+                    glProgramUniform3f(propProgram_.id(), locPropTintColor_, alloyTint.r, alloyTint.g, alloyTint.b);
+                } else {
+                    glProgramUniform3f(propProgram_.id(), locPropTintColor_, mi.bladeColor.r, mi.bladeColor.g, mi.bladeColor.b);
+                }
+            }
+            glBindVertexArray(tm.bladeMesh.vao.id());
+            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(tm.bladeMesh.indexCount), GL_UNSIGNED_INT, nullptr);
+        }
+    }
+    if (locPropTintColor_ >= 0) {
+        glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
+    }
+}
+
+void Renderer::renderBackHolsteredTools(
+    const glm::mat4& torsoMat,
+    const std::array<BackHolsterSlotRender, 2>& backHolster,
+    u32* outTrianglesDrawn) const {
+    for (std::size_t slot = 0U; slot < 2U; ++slot) {
+        const BackHolsterSlotRender& bh = backHolster[slot];
+        if (!bh.visible || bh.tool == ToolKind::None || isResourceItem(bh.tool)) {
+            continue;
+        }
+        const std::size_t tIdx = static_cast<std::size_t>(bh.tool);
+        if (tIdx >= toolModels_.size()) {
+            continue;
+        }
+        const ToolGpuModel& tm = toolModels_[tIdx];
+        if (tm.handleMesh.indexCount == 0U && tm.bladeMesh.indexCount == 0U) {
+            continue;
+        }
+        const MetalMaterialInfo mi = metalMaterialInfo(isFlintOnlyTool(bh.tool) ? MetalType::Flint : bh.metal);
+        const f32 sideSign = (slot == 0U) ? 1.0f : -1.0f; // 0 = Right shoulder diagonal, 1 = Left shoulder X-cross
+        const f32 backZ = (slot == 0U) ? 0.168f : 0.210f; // 4.2cm layered separation prevents any Z-fighting!
+
+        glm::mat4 m = torsoMat;
+        if (bh.tool == ToolKind::FlintKnife) {
+            // Tucked neatly across the lower back belt
+            m = glm::translate(m, glm::vec3{0.05f * sideSign, 0.07f, backZ - 0.008f});
+            m = glm::rotate(m, glm::radians(-68.0f * sideSign), glm::vec3{0.0f, 0.0f, 1.0f});
+            m = glm::rotate(m, glm::radians(90.0f * sideSign), glm::vec3{0.0f, 1.0f, 0.0f});
+            m = glm::translate(m, glm::vec3{0.0f, -0.10f, 0.0f});
+        } else if (bh.tool == ToolKind::MetalSword) {
+            // Iconic medieval back-sheathed sword: hilt/pommel peeking above shoulder, blade angling diagonally down!
+            m = glm::translate(m, glm::vec3{0.01f * sideSign, 0.24f, backZ});
+            m = glm::rotate(m, glm::radians((180.0f - 36.0f) * sideSign), glm::vec3{0.0f, 0.0f, 1.0f});
+            m = glm::rotate(m, glm::radians(90.0f), glm::vec3{0.0f, 1.0f, 0.0f});
+            m = glm::translate(m, glm::vec3{0.0f, -0.26f, 0.0f});
+        } else if (bh.tool == ToolKind::MetalShovel) {
+            // Shovel scoop is flat in XY plane already (no 90Y needed)
+            m = glm::translate(m, glm::vec3{0.01f * sideSign, 0.23f, backZ});
+            m = glm::rotate(m, glm::radians(-36.0f * sideSign), glm::vec3{0.0f, 0.0f, 1.0f});
+            m = glm::translate(m, glm::vec3{0.0f, -0.20f, 0.0f});
+        } else {
+            // Axe / Pickaxe / Hoe: rotate 90 deg Y so blade/pick head lies 100% flat parallel to back (zero chest poke!)
+            m = glm::translate(m, glm::vec3{0.01f * sideSign, 0.24f, backZ});
+            m = glm::rotate(m, glm::radians(-36.0f * sideSign), glm::vec3{0.0f, 0.0f, 1.0f});
+            m = glm::rotate(m, glm::radians(90.0f * sideSign), glm::vec3{0.0f, 1.0f, 0.0f});
+            m = glm::translate(m, glm::vec3{0.0f, -0.15f, 0.0f});
+        }
+
+        const bool hasTex = static_cast<bool>(tm.texture);
+        glBindTextureUnit(0, hasTex ? tm.texture.id() : whiteTex_.id());
+        glProgramUniformMatrix4fv(propProgram_.id(), locPropModel_, 1, GL_FALSE, glm::value_ptr(m));
+        if (tm.handleMesh.indexCount > 0U) {
+            if (locPropTintColor_ >= 0) {
+                if (hasTex) {
+                    glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
+                } else {
+                    glProgramUniform3f(propProgram_.id(), locPropTintColor_, 0.46f, 0.30f, 0.16f);
+                }
+            }
+            glBindVertexArray(tm.handleMesh.vao.id());
+            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(tm.handleMesh.indexCount), GL_UNSIGNED_INT, nullptr);
+            if (outTrianglesDrawn != nullptr) {
+                *outTrianglesDrawn += tm.handleMesh.indexCount / 3U;
+            }
+        }
+        if (tm.bladeMesh.indexCount > 0U) {
+            if (locPropTintColor_ >= 0) {
+                if (hasTex && isFlintOnlyTool(bh.tool)) {
+                    glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
+                } else if (hasTex) {
+                    const glm::vec3 alloyTint = glm::min(glm::vec3(1.45f), mi.bladeColor * 1.28f);
+                    glProgramUniform3f(propProgram_.id(), locPropTintColor_, alloyTint.r, alloyTint.g, alloyTint.b);
+                } else {
+                    glProgramUniform3f(propProgram_.id(), locPropTintColor_, mi.bladeColor.r, mi.bladeColor.g, mi.bladeColor.b);
+                }
+            }
+            glBindVertexArray(tm.bladeMesh.vao.id());
+            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(tm.bladeMesh.indexCount), GL_UNSIGNED_INT, nullptr);
+            if (outTrianglesDrawn != nullptr) {
+                *outTrianglesDrawn += tm.bladeMesh.indexCount / 3U;
+            }
+        }
+    }
+    if (locPropTintColor_ >= 0) {
+        glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
+    }
+}
+
+void Renderer::renderUiPlayerPreview(
+    int framebufferWidth,
+    int framebufferHeight,
+    const UiRect& box,
+    f32 mouseX,
+    f32 mouseY,
+    f32 timeSec,
+    const HotbarItem& heldItem,
+    const std::array<BackHolsterSlotRender, 2>& backHolster) {
+    if (!propProgram_ || !playerTex_ || playerBoneMeshes_.empty()) {
+        return;
+    }
+    const int vpX = std::max(0, static_cast<int>(std::floor(box.x)));
+    const int vpW = std::max(1, static_cast<int>(std::floor(box.w)));
+    const int vpH = std::max(1, static_cast<int>(std::floor(box.h)));
+    const int vpY = std::max(0, framebufferHeight - static_cast<int>(std::floor(box.y + box.h)));
+
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(vpX, vpY, vpW, vpH);
+    glViewport(vpX, vpY, vpW, vpH);
+    glClear(GL_DEPTH_BUFFER_BIT);
+
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_BACK);
+    glDisable(GL_BLEND);
+
+    const f32 aspect = static_cast<f32>(vpW) / static_cast<f32>(vpH);
+    const glm::mat4 proj = glm::perspective(glm::radians(30.0f), aspect, 0.1f, 30.0f);
+    const glm::mat4 view = glm::lookAt(
+        glm::vec3{0.0f, 1.02f, 4.15f},
+        glm::vec3{0.0f, 0.94f, 0.0f},
+        glm::vec3{0.0f, 1.0f, 0.0f});
+    const glm::mat4 vp = proj * view;
+    const glm::mat4 noShadowMat = glm::translate(glm::mat4{1.0f}, glm::vec3{0.0f, 0.0f, 5.0f});
+
+    // Minecraft-style smooth mouse cursor look-at tracking!
+    const f32 boxCx = box.x + box.w * 0.5f;
+    const f32 headCy = box.y + box.h * 0.28f;
+    const f32 normX = (mouseX >= 0.0f) ? std::clamp((mouseX - boxCx) / 240.0f, -1.0f, 1.0f) : 0.12f;
+    const f32 normY = (mouseY >= 0.0f) ? std::clamp((mouseY - headCy) / 210.0f, -1.0f, 1.0f) : 0.0f;
+    const f32 bodyYawDeg = 180.0f + normX * 22.0f + std::sin(timeSec * 0.9f) * 2.5f;
+    const f32 headYawDeg = normX * 36.0f;
+    const f32 headPitchDeg = -normY * 26.0f;
+
+    const glm::mat4 rootMat = glm::rotate(glm::mat4{1.0f}, glm::radians(bodyYawDeg), glm::vec3{0.0f, 1.0f, 0.0f});
+    std::array<BbPoseOverride, 1> overrides{{
+        BbPoseOverride{"head", glm::vec3{headPitchDeg, headYawDeg, 0.0f}, glm::vec3{0.0f}},
+    }};
+    BbPoseInput pose{};
+    pose.rootTransform = rootMat;
+    pose.animTimeSec = timeSec;
+    pose.locomotionSpeed01 = 0.0f;
+    pose.isRunning = false;
+    pose.isFlying = false;
+    pose.actionAnim = PlayerActionAnim::None;
+    pose.swingProgress01 = 0.0f;
+    pose.overrides = overrides;
+    evaluateBbPose(playerModel_, pose, playerBoneMatrices_);
+
+    glUseProgram(propProgram_.id());
+    glProgramUniformMatrix4fv(propProgram_.id(), locPropViewProj_, 1, GL_FALSE, glm::value_ptr(vp));
+    glProgramUniformMatrix4fv(propProgram_.id(), locPropLightViewProj_, 1, GL_FALSE, glm::value_ptr(noShadowMat));
+    const glm::vec3 studioSun = glm::normalize(glm::vec3{0.38f, 0.66f, 0.64f});
+    glProgramUniform3fv(propProgram_.id(), locPropSunDir_, 1, glm::value_ptr(studioSun));
+    glProgramUniform3f(propProgram_.id(), locPropCameraPos_, 0.0f, 1.02f, 4.15f);
+    glProgramUniform1f(propProgram_.id(), locPropFogStart_, 1e6f);
+    glProgramUniform1f(propProgram_.id(), locPropFogEnd_, 2e6f);
+    glProgramUniform1f(propProgram_.id(), locPropTimeSec_, timeSec);
+    if (locPropLit_ >= 0) glProgramUniform1f(propProgram_.id(), locPropLit_, 0.0f);
+    if (locPropCharAmount_ >= 0) glProgramUniform1f(propProgram_.id(), locPropCharAmount_, 0.0f);
+    if (locPropGhostAlpha_ >= 0) glProgramUniform1f(propProgram_.id(), locPropGhostAlpha_, 1.0f);
+    if (locPropTintColor_ >= 0) glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
+    if (propSkyLocs_.sunColor >= 0) glProgramUniform3f(propProgram_.id(), propSkyLocs_.sunColor, 1.05f, 1.04f, 1.00f);
+    if (propSkyLocs_.ambientSky >= 0) glProgramUniform3f(propProgram_.id(), propSkyLocs_.ambientSky, 0.58f, 0.60f, 0.64f);
+    if (propSkyLocs_.ambientGround >= 0) glProgramUniform3f(propProgram_.id(), propSkyLocs_.ambientGround, 0.34f, 0.34f, 0.36f);
+    if (propSkyLocs_.valleyFogParams >= 0) glProgramUniform4f(propProgram_.id(), propSkyLocs_.valleyFogParams, 0.0f, 0.0f, 1.0f, 0.0f);
+    if (propSkyLocs_.underwaterParams >= 0) glProgramUniform4f(propProgram_.id(), propSkyLocs_.underwaterParams, 0.0f, 0.0f, 0.0f, 0.0f);
+    if (propSkyLocs_.pointLightCount >= 0) glProgramUniform1i(propProgram_.id(), propSkyLocs_.pointLightCount, 0);
+
+    glBindTextureUnit(0, playerTex_.id());
+    for (std::size_t bi = 0U; bi < playerBoneMeshes_.size(); ++bi) {
+        const PropGpuMesh& boneMesh = playerBoneMeshes_[bi];
+        if (boneMesh.indexCount == 0U) {
+            continue;
+        }
+        glBindVertexArray(boneMesh.vao.id());
+        glProgramUniformMatrix4fv(propProgram_.id(), locPropModel_, 1, GL_FALSE, glm::value_ptr(playerBoneMatrices_[bi]));
+        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(boneMesh.indexCount), GL_UNSIGNED_INT, nullptr);
+    }
+
+    // Show back-holstered tools peeking cleanly behind the shoulders in the [E] Character Preview too!
+    if (const i32 torsoBoneIdx = playerModel_.findBone("torso");
+        torsoBoneIdx >= 0 && static_cast<std::size_t>(torsoBoneIdx) < playerBoneMatrices_.size()) {
+        renderBackHolsteredTools(
+            playerBoneMatrices_[static_cast<std::size_t>(torsoBoneIdx)],
+            backHolster,
+            nullptr);
+    }
+
+    // Also render the player's currently held tool/resource right in their hand in the portrait!
+    if (heldItem.isTool() || heldItem.isResource()) {
+        const std::size_t tIdx = static_cast<std::size_t>(heldItem.tool);
+        const i32 handBoneIdx = playerModel_.findBone("arm_lower_r");
+        if (tIdx < toolModels_.size() && handBoneIdx >= 0 &&
+            static_cast<std::size_t>(handBoneIdx) < playerBoneMatrices_.size()) {
+            const ToolGpuModel& tm = toolModels_[tIdx];
+            const MetalMaterialInfo mi = metalMaterialInfo(
+                isFlintOnlyTool(heldItem.tool) ? MetalType::Flint : heldItem.metal);
+            glm::mat4 toolMat = playerBoneMatrices_[static_cast<std::size_t>(handBoneIdx)];
+            toolMat = glm::translate(toolMat, glm::vec3{0.0f, -0.28f, -0.05f});
+            if (heldItem.tool == ToolKind::Cobblestone || heldItem.tool == ToolKind::Flint) {
+                toolMat = glm::rotate(toolMat, glm::radians(-20.0f), glm::vec3{1.0f, 0.0f, 0.0f});
+                toolMat = glm::scale(toolMat, glm::vec3{0.58f});
+                toolMat = glm::translate(toolMat, glm::vec3{0.0f, -0.08f, -0.04f});
+            } else if (heldItem.tool == ToolKind::Stick) {
+                toolMat = glm::rotate(toolMat, glm::radians(-62.0f), glm::vec3{1.0f, 0.0f, 0.0f});
+                toolMat = glm::rotate(toolMat, glm::radians(90.0f), glm::vec3{0.0f, 0.0f, 1.0f});
+                toolMat = glm::scale(toolMat, glm::vec3{0.85f});
+                toolMat = glm::translate(toolMat, glm::vec3{0.16f, -0.03f, 0.0f});
+            } else {
+                toolMat = glm::rotate(toolMat, glm::radians(-68.0f), glm::vec3{1.0f, 0.0f, 0.0f});
+                toolMat = glm::rotate(toolMat, glm::radians(180.0f), glm::vec3{0.0f, 1.0f, 0.0f});
+            }
+            const bool hasTex = static_cast<bool>(tm.texture);
+            glBindTextureUnit(0, hasTex ? tm.texture.id() : whiteTex_.id());
+            glProgramUniformMatrix4fv(propProgram_.id(), locPropModel_, 1, GL_FALSE, glm::value_ptr(toolMat));
+            if (tm.handleMesh.indexCount > 0U) {
+                if (locPropTintColor_ >= 0) {
+                    glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
+                }
+                glBindVertexArray(tm.handleMesh.vao.id());
+                glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(tm.handleMesh.indexCount), GL_UNSIGNED_INT, nullptr);
+            }
+            if (tm.bladeMesh.indexCount > 0U) {
+                if (locPropTintColor_ >= 0) {
+                    if (hasTex && isFlintOnlyTool(heldItem.tool)) {
+                        glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
+                    } else {
+                        const glm::vec3 alloyTint = glm::min(glm::vec3(1.45f), mi.bladeColor * 1.28f);
+                        glProgramUniform3f(propProgram_.id(), locPropTintColor_, alloyTint.r, alloyTint.g, alloyTint.b);
+                    }
+                }
+                glBindVertexArray(tm.bladeMesh.vao.id());
+                glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(tm.bladeMesh.indexCount), GL_UNSIGNED_INT, nullptr);
+            }
+            if (locPropTintColor_ >= 0) {
+                glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
+            }
+        }
+    }
+
+    glDisable(GL_SCISSOR_TEST);
+    glViewport(0, 0, framebufferWidth, framebufferHeight);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_DEPTH_TEST);
+}
+
 void Renderer::renderMenuScreen(int framebufferWidth, int framebufferHeight, const MenuUiState& menu) {
     const int safeW = std::max(1, framebufferWidth);
     const int safeH = std::max(1, framebufferHeight);
@@ -2496,14 +4989,20 @@ void Renderer::renderMenuScreen(int framebufferWidth, int framebufferHeight, con
 
     uiVerts_.clear();
 
-    auto drawButton = [&](const UiRect& r, std::string_view label) {
-        const bool hovered = r.contains(menu.mouseX, menu.mouseY);
-        pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, hovered ? kBtnHov : kBtnDef);
-        pushUiBorderRect(uiVerts_, r.x, r.y, r.w, r.h, 1.0f, hovered ? kBtnBorderHov : kUiBorder);
-        constexpr f32 kScale = 2.0f;
-        const f32 tw = measureUiTextWidth(label, kScale);
-        const f32 th = 7.0f * kScale;
-        pushUiText(uiVerts_, r.x + (r.w - tw) * 0.5f, r.y + (r.h - th) * 0.5f, kScale, label, kUiText);
+    auto drawButton = [&](const UiRect& r, std::string_view label, bool active = false, bool enabled = true, f32 scale = 2.0f) {
+        const bool hovered = enabled && r.contains(menu.mouseX, menu.mouseY);
+        const glm::vec4 fill = !enabled
+            ? glm::vec4{0.05f, 0.05f, 0.06f, 0.65f}
+            : (active ? glm::vec4{0.24f, 0.24f, 0.28f, 0.94f} : (hovered ? kBtnHov : kBtnDef));
+        const glm::vec4 bdr = !enabled
+            ? glm::vec4{1.0f, 1.0f, 1.0f, 0.12f}
+            : (active ? glm::vec4{1.0f, 1.0f, 1.0f, 0.92f} : (hovered ? kBtnBorderHov : kUiBorder));
+        const glm::vec4 txt = enabled ? kUiText : glm::vec4{0.50f, 0.50f, 0.52f, 0.72f};
+        pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, fill);
+        pushUiBorderRect(uiVerts_, r.x, r.y, r.w, r.h, active ? 1.8f : 1.0f, bdr);
+        const f32 tw = measureUiTextWidth(label, scale);
+        const f32 th = 7.0f * scale;
+        pushUiText(uiVerts_, r.x + (r.w - tw) * 0.5f, r.y + (r.h - th) * 0.5f, scale, label, txt);
     };
 
     if (menu.mode == MenuScreenMode::MainMenu) {
@@ -2522,30 +5021,163 @@ void Renderer::renderMenuScreen(int framebufferWidth, int framebufferHeight, con
         const f32 subW = measureUiTextWidth(sub, kSubScale);
         pushUiText(uiVerts_, p.x + (p.w - subW) * 0.5f, p.y + 68.0f, kSubScale, sub, kUiTextSub);
 
-        drawButton(layout.playBtn, "PLAY");
-        drawButton(layout.flatLandBtn, "FLATLAND");
+        drawButton(layout.singlePlayerBtn, "SINGLE PLAYER");
+        drawButton(layout.multiPlayerBtn, "MULTI PLAYER");
+        drawButton(layout.schematicBtn, "SCHEMATIC");
         drawButton(layout.exitBtn, "EXIT");
+    } else if (menu.mode == MenuScreenMode::SinglePlayerWorlds) {
+        const SinglePlayerLayout layout = computeSinglePlayerLayout(safeW, safeH);
+        const UiRect& p = layout.panel;
+        pushUiRect(uiVerts_, p.x, p.y, p.w, p.h, kUiBg);
+        pushUiBorderRect(uiVerts_, p.x, p.y, p.w, p.h, 1.0f, kUiBorder);
+
+        constexpr f32 kTitleScale = 2.25f;
+        const std::string_view title = "SINGLE PLAYER";
+        const f32 titleW = measureUiTextWidth(title, kTitleScale);
+        pushUiText(uiVerts_, p.x + (p.w - titleW) * 0.5f, p.y + 20.0f, kTitleScale, title, kUiText);
+
+        char countBuf[48]{};
+        std::snprintf(countBuf, sizeof(countBuf), "%zu SAVED WORLD%s", menu.worldList.size(), menu.worldList.size() == 1U ? "" : "S");
+        const f32 countW = measureUiTextWidth(countBuf, 1.25f);
+        pushUiText(uiVerts_, p.x + p.w - 22.0f - countW, p.y + 28.0f, 1.25f, countBuf, kUiTextSub);
+
+        if (menu.worldList.empty()) {
+            const UiRect emptyBox{p.x + 22.0f, p.y + 68.0f, p.w - 44.0f, 300.0f};
+            pushUiRect(uiVerts_, emptyBox.x, emptyBox.y, emptyBox.w, emptyBox.h, kBtnDef);
+            pushUiBorderRect(uiVerts_, emptyBox.x, emptyBox.y, emptyBox.w, emptyBox.h, 1.0f, kUiBorder);
+            const std::string_view msg1 = "NO SAVED WORLDS YET";
+            const std::string_view msg2 = "CLICK CREATE NEW WORLD BELOW TO START";
+            pushUiText(uiVerts_, emptyBox.x + (emptyBox.w - measureUiTextWidth(msg1, 1.85f)) * 0.5f, emptyBox.y + 118.0f, 1.85f, msg1, kUiText);
+            pushUiText(uiVerts_, emptyBox.x + (emptyBox.w - measureUiTextWidth(msg2, 1.35f)) * 0.5f, emptyBox.y + 154.0f, 1.35f, msg2, kUiTextSub);
+        } else {
+            const std::size_t startIdx = static_cast<std::size_t>(std::max(0, menu.worldListScroll));
+            for (std::size_t i = 0; i < SinglePlayerLayout::kMaxVisible; ++i) {
+                const std::size_t worldIdx = startIdx + i;
+                const UiRect& r = layout.rows[i];
+                if (worldIdx >= menu.worldList.size()) {
+                    pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, glm::vec4{0.05f, 0.05f, 0.06f, 0.40f});
+                    pushUiBorderRect(uiVerts_, r.x, r.y, r.w, r.h, 1.0f, glm::vec4{1.0f, 1.0f, 1.0f, 0.08f});
+                    continue;
+                }
+                const WorldListItemUi& wi = menu.worldList[worldIdx];
+                const bool selected = (static_cast<i32>(worldIdx) == menu.selectedWorldIndex);
+                const bool hovered = r.contains(menu.mouseX, menu.mouseY);
+                pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, selected ? kBtnHov : (hovered ? glm::vec4{0.15f, 0.15f, 0.18f, 0.88f} : kBtnDef));
+                pushUiBorderRect(
+                    uiVerts_,
+                    r.x,
+                    r.y,
+                    r.w,
+                    r.h,
+                    selected ? 2.0f : 1.0f,
+                    selected ? glm::vec4{1.0f, 1.0f, 1.0f, 0.94f} : (hovered ? kBtnBorderHov : kUiBorder));
+
+                pushUiText(uiVerts_, r.x + 14.0f, r.y + 11.0f, 1.80f, wi.name, kUiText);
+                pushUiText(uiVerts_, r.x + 14.0f, r.y + 36.0f, 1.25f, wi.subtitle, kUiTextSub);
+
+                const char* badge = gameModeName(wi.mode);
+                const f32 bw = measureUiTextWidth(badge, 1.25f) + 14.0f;
+                const f32 bh = 22.0f;
+                const f32 bx = r.x + r.w - bw - 12.0f;
+                const f32 by = r.y + 10.0f;
+                pushUiRect(uiVerts_, bx, by, bw, bh, selected ? kUiBg : glm::vec4{0.04f, 0.04f, 0.05f, 0.85f});
+                pushUiBorderRect(uiVerts_, bx, by, bw, bh, 1.0f, selected ? kBtnBorderHov : kUiBorder);
+                pushUiText(uiVerts_, bx + 7.0f, by + 6.0f, 1.25f, badge, kUiText);
+            }
+        }
+
+        const bool hasSel = (menu.selectedWorldIndex >= 0 &&
+                             static_cast<std::size_t>(menu.selectedWorldIndex) < menu.worldList.size());
+        drawButton(layout.playBtn, "PLAY SELECTED", false, hasSel, 1.75f);
+        drawButton(layout.createBtn, "CREATE NEW WORLD", false, true, 1.75f);
+        drawButton(
+            layout.deleteBtn,
+            menu.confirmDeleteWorld ? "CONFIRM DELETE?" : "DELETE WORLD",
+            menu.confirmDeleteWorld,
+            hasSel,
+            1.65f);
+        drawButton(layout.backBtn, "BACK", false, true, 1.65f);
+    } else if (menu.mode == MenuScreenMode::CreateWorld) {
+        const CreateWorldLayout layout = computeCreateWorldLayout(safeW, safeH);
+        const UiRect& p = layout.panel;
+        pushUiRect(uiVerts_, p.x, p.y, p.w, p.h, kUiBg);
+        pushUiBorderRect(uiVerts_, p.x, p.y, p.w, p.h, 1.0f, kUiBorder);
+
+        constexpr f32 kTitleScale = 2.25f;
+        const std::string_view title = "CREATE NEW WORLD";
+        pushUiText(uiVerts_, p.x + (p.w - measureUiTextWidth(title, kTitleScale)) * 0.5f, p.y + 20.0f, kTitleScale, title, kUiText);
+
+        const bool blinkOn = (std::fmod(menu.timeSec, 1.0f) < 0.55f);
+        auto drawTextField = [&](const UiRect& r, std::string_view label, std::string_view value, std::string_view placeholder, bool focused) {
+            pushUiText(uiVerts_, r.x, r.y - 20.0f, 1.35f, label, kUiTextSub);
+            pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, focused ? glm::vec4{0.14f, 0.14f, 0.17f, 0.90f} : kBtnDef);
+            pushUiBorderRect(uiVerts_, r.x, r.y, r.w, r.h, focused ? 1.8f : 1.0f, focused ? glm::vec4{1.0f, 1.0f, 1.0f, 0.90f} : kUiBorder);
+            char buf[96]{};
+            if (value.empty()) {
+                std::snprintf(buf, sizeof(buf), "%.*s%s", static_cast<int>(std::min<std::size_t>(placeholder.size(), 48U)), placeholder.data(), (focused && blinkOn) ? "-" : "");
+                pushUiText(uiVerts_, r.x + 12.0f, r.y + 12.0f, 1.55f, buf, kUiTextSub);
+            } else {
+                std::snprintf(buf, sizeof(buf), "%.*s%s", static_cast<int>(std::min<std::size_t>(value.size(), 40U)), value.data(), (focused && blinkOn) ? "-" : "");
+                pushUiText(uiVerts_, r.x + 12.0f, r.y + 12.0f, 1.55f, buf, kUiText);
+            }
+        };
+
+        drawTextField(layout.nameBox, "WORLD NAME", menu.createWorldName, "NEW WORLD", menu.createWorldFocusedField == 0);
+
+        pushUiText(uiVerts_, layout.survivalBtn.x, layout.survivalBtn.y - 20.0f, 1.35f, "GAME MODE", kUiTextSub);
+        drawButton(layout.survivalBtn, "SURVIVAL", menu.createWorldMode == GameMode::Survival, true, 1.75f);
+        drawButton(layout.creativeBtn, "CREATIVE", menu.createWorldMode == GameMode::Creative, true, 1.75f);
+
+        pushUiText(uiVerts_, layout.normalTypeBtn.x, layout.normalTypeBtn.y - 20.0f, 1.35f, "WORLD TYPE", kUiTextSub);
+        drawButton(layout.normalTypeBtn, "NORMAL", !menu.createWorldFlat, true, 1.75f);
+        drawButton(layout.flatTypeBtn, "FLATLAND", menu.createWorldFlat, true, 1.75f);
+
+        drawTextField(layout.seedBox, "SEED (OPTIONAL)", menu.createWorldSeed, "RANDOM SEED", menu.createWorldFocusedField == 1);
+
+        drawButton(layout.createBtn, "CREATE & PLAY", false, true, 1.75f);
+        drawButton(layout.cancelBtn, "CANCEL", false, true, 1.75f);
+    } else if (menu.mode == MenuScreenMode::MultiPlayer) {
+        const MultiPlayerLayout layout = computeMultiPlayerLayout(safeW, safeH);
+        const UiRect& p = layout.panel;
+        pushUiRect(uiVerts_, p.x, p.y, p.w, p.h, kUiBg);
+        pushUiBorderRect(uiVerts_, p.x, p.y, p.w, p.h, 1.0f, kUiBorder);
+
+        const std::string_view title = "MULTI PLAYER";
+        pushUiText(uiVerts_, p.x + (p.w - measureUiTextWidth(title, 2.35f)) * 0.5f, p.y + 30.0f, 2.35f, title, kUiText);
+
+        const std::string_view soon = "COMING SOON";
+        pushUiText(uiVerts_, p.x + (p.w - measureUiTextWidth(soon, 2.0f)) * 0.5f, p.y + 96.0f, 2.0f, soon, kUiText);
+
+        const std::string_view sub = "MULTIPLAYER NETWORKING IS IN DEVELOPMENT";
+        pushUiText(uiVerts_, p.x + (p.w - measureUiTextWidth(sub, 1.25f)) * 0.5f, p.y + 132.0f, 1.25f, sub, kUiTextSub);
+
+        drawButton(layout.backBtn, "BACK", false, true, 1.85f);
     } else if (menu.mode == MenuScreenMode::LoadingWorld) {
         const f32 cx = static_cast<f32>(safeW) * 0.5f;
         const f32 cy = static_cast<f32>(safeH) * 0.5f;
-        constexpr f32 kPanelW = 480.0f;
-        constexpr f32 kPanelH = 166.0f;
+        constexpr f32 kPanelW = 580.0f;
+        constexpr f32 kPanelH = 316.0f;
         const f32 px = cx - kPanelW * 0.5f;
         const f32 py = cy - kPanelH * 0.5f;
 
         pushUiRect(uiVerts_, px, py, kPanelW, kPanelH, kUiBg);
         pushUiBorderRect(uiVerts_, px, py, kPanelW, kPanelH, 1.0f, kUiBorder);
 
-        constexpr f32 kTitleScale = 2.5f;
-        const std::string_view title = "GENERATING WORLD";
+        constexpr f32 kTitleScale = 2.35f;
+        const std::string_view title = menu.loadingTitle.empty() ? "GENERATING WORLD" : menu.loadingTitle;
         const f32 titleW = measureUiTextWidth(title, kTitleScale);
-        pushUiText(uiVerts_, px + (kPanelW - titleW) * 0.5f, py + 24.0f, kTitleScale, title, kUiText);
+        pushUiText(uiVerts_, px + (kPanelW - titleW) * 0.5f, py + 20.0f, kTitleScale, title, kUiText);
+
+        if (!menu.loadingSubtitle.empty()) {
+            const f32 subW = measureUiTextWidth(menu.loadingSubtitle, 1.25f);
+            pushUiText(uiVerts_, px + (kPanelW - subW) * 0.5f, py + 48.0f, 1.25f, menu.loadingSubtitle, kUiTextSub);
+        }
 
         // Progress bar track & crisp white fill
-        constexpr f32 kBarW = 408.0f;
+        constexpr f32 kBarW = 524.0f;
         constexpr f32 kBarH = 16.0f;
         const f32 bx = cx - kBarW * 0.5f;
-        const f32 by = py + 74.0f;
+        const f32 by = py + 72.0f;
         const f32 prog = std::clamp(menu.loadingProgress, 0.0f, 1.0f);
         pushUiRect(uiVerts_, bx, by, kBarW, kBarH, kBtnDef);
         if (prog > 0.005f) {
@@ -2553,22 +5185,61 @@ void Renderer::renderMenuScreen(int framebufferWidth, int framebufferHeight, con
         }
         pushUiBorderRect(uiVerts_, bx, by, kBarW, kBarH, 1.0f, kUiBorder);
 
-        // Stage status & percentage readout
-        constexpr f32 kSubScale = 1.5f;
-        const std::string_view stageStr = (menu.loadingStage != nullptr) ? menu.loadingStage : "LOADING...";
-        pushUiText(uiVerts_, bx, by + 28.0f, kSubScale, stageStr, kUiTextSub);
+        // Live current stage + percentage
+        constexpr f32 kStageScale = 1.50f;
+        const std::string_view stageStr = menu.loadingStage.empty() ? "LOADING..." : menu.loadingStage;
+        pushUiText(uiVerts_, bx, by + 26.0f, kStageScale, stageStr, kUiText);
 
         char pctBuf[32]{};
         std::snprintf(pctBuf, sizeof(pctBuf), "%d%%", static_cast<int>(std::lround(prog * 100.0f)));
-        const f32 pctW = measureUiTextWidth(pctBuf, kSubScale);
-        pushUiText(uiVerts_, bx + kBarW - pctW, by + 28.0f, kSubScale, pctBuf, kUiText);
+        const f32 pctW = measureUiTextWidth(pctBuf, kStageScale);
+        pushUiText(uiVerts_, bx + kBarW - pctW, by + 26.0f, kStageScale, pctBuf, kUiText);
 
-        if (menu.loadedChunks > 0U) {
-            char chunkBuf[64]{};
-            std::snprintf(chunkBuf, sizeof(chunkBuf), "CHUNKS %u / %u", menu.loadedChunks, menu.targetChunks);
-            const f32 cw = measureUiTextWidth(chunkBuf, kSubScale);
-            pushUiText(uiVerts_, px + (kPanelW - cw) * 0.5f, by + 54.0f, kSubScale, chunkBuf, kUiTextSub);
+        // Live detail sub-line (exact current operation / restored counts / spawn biome)
+        if (!menu.loadingDetail.empty()) {
+            pushUiText(uiVerts_, bx, by + 48.0f, 1.22f, menu.loadingDetail, kUiTextSub);
         }
+
+        // 4-Phase Live Step Checklist Box
+        const f32 listY = by + 72.0f;
+        const f32 listH = 98.0f;
+        pushUiRect(uiVerts_, bx, listY, kBarW, listH, glm::vec4{0.05f, 0.05f, 0.06f, 0.72f});
+        pushUiBorderRect(uiVerts_, bx, listY, kBarW, listH, 1.0f, kUiBorder);
+
+        constexpr std::array<const char*, 4> kPhaseLabels{{
+            "TERRAIN NOISE, BIOMES & RIVER HYDROLOGY",
+            "WORLD DATA, SAVED EDITS & SPAWN LOCATION",
+            "3D CUBIC CHUNKS, SURFACE COLUMNS & WATER",
+            "TREES, VEGETATION & GROUND FORAGING PROPS",
+        }};
+        for (i32 si = 0; si < 4; ++si) {
+            const bool done = (si < menu.loadingStepIndex);
+            const bool active = (si == menu.loadingStepIndex);
+            const char* tag = done ? "[OK]" : (active ? "[..]" : "[  ]");
+            const glm::vec4 col = done
+                ? glm::vec4{0.84f, 0.90f, 0.84f, 0.92f}
+                : (active ? kUiText : glm::vec4{0.48f, 0.48f, 0.52f, 0.72f});
+            char line[96]{};
+            std::snprintf(line, sizeof(line), "%s  %s", tag, kPhaseLabels[static_cast<std::size_t>(si)]);
+            pushUiText(uiVerts_, bx + 12.0f, listY + 12.0f + static_cast<f32>(si) * 21.0f, 1.25f, line, col);
+        }
+
+        // Live Telemetry Counters Footer Bar
+        const f32 footY = listY + listH + 14.0f;
+        char statsBuf[160]{};
+        std::snprintf(
+            statsBuf,
+            sizeof(statsBuf),
+            "CHUNKS %u/%u   COLS %u   WATER %u   TREES %u   PROPS %u   %.1FS",
+            menu.loadedChunks,
+            menu.targetChunks,
+            menu.loadedColumns,
+            menu.loadedWaterColumns,
+            menu.loadedTrees,
+            menu.loadedGroundProps,
+            menu.loadingElapsedSec);
+        const f32 sw = measureUiTextWidth(statsBuf, 1.22f);
+        pushUiText(uiVerts_, px + (kPanelW - sw) * 0.5f, footY, 1.22f, statsBuf, kUiTextSub);
     }
 
     flushUiVerts(safeW, safeH);
@@ -2577,6 +5248,7 @@ void Renderer::renderMenuScreen(int framebufferWidth, int framebufferHeight, con
 void Renderer::renderHud(
     const glm::vec3& cameraPos,
     const glm::vec3& cameraFwd,
+    const glm::mat4& viewProj,
     const SkyFrameState& sky,
     const PerfStats& perfStats,
     const WaterForceSample& hudWaterSample,
@@ -2586,7 +5258,10 @@ void Renderer::renderHud(
     BiomeId hudBiome,
     const std::optional<BlockHit>& targetedBlock,
     const std::optional<SoilData>& targetedSoil,
+    const PlayerRenderState& playerState,
     const MenuUiState& pauseOverlay,
+    std::span<const SkeletonRenderInstance> skeletons,
+    std::span<const FloatingCombatTextRender> floatingCombatTexts,
     int framebufferWidth,
     int framebufferHeight) {
     // Unified monochrome UI theme (translucent black + subtle white border + crisp white text)
@@ -2658,8 +5333,22 @@ void Renderer::renderHud(
     }
 
     char waterLine[96]{};
-    const bool showWaterLine = hudWaterSample.hasWater;
-    if (showWaterLine) {
+    const bool isSubmerged = (sky.underwaterParams.x > 0.01f);
+    const bool showWaterLine = isSubmerged || hudWaterSample.hasWater;
+    if (pauseOverlay.damageFlashAlpha > 0.005f) {
+        pushUiRect(
+            uiVerts_,
+            0.0f,
+            0.0f,
+            static_cast<f32>(framebufferWidth),
+            static_cast<f32>(framebufferHeight),
+            glm::vec4{0.62f, 0.06f, 0.06f, std::clamp(pauseOverlay.damageFlashAlpha, 0.0f, 0.42f)});
+    }
+    if (isSubmerged) {
+        const char* zone = (sky.underwaterParams.x >= 200.0f) ? "ABYSS"
+            : ((sky.underwaterParams.x >= 45.0f) ? "TWILIGHT" : "UNDERWATER");
+        std::snprintf(waterLine, sizeof(waterLine), "DEPTH %.1f M  (%s)", sky.underwaterParams.x, zone);
+    } else if (hudWaterSample.hasWater) {
         const f32 spd = glm::length(hudWaterSample.flowVelocity);
         std::snprintf(
             waterLine,
@@ -2692,6 +5381,33 @@ void Renderer::renderHud(
     const f32 boxY = kMargin;
 
     uiVerts_.clear();
+    uiToolIcons_.clear();
+    if (pauseOverlay.damageFlashAlpha > 0.005f) {
+        pushUiRect(
+            uiVerts_,
+            0.0f,
+            0.0f,
+            static_cast<f32>(framebufferWidth),
+            static_cast<f32>(framebufferHeight),
+            glm::vec4{0.62f, 0.06f, 0.06f, std::clamp(pauseOverlay.damageFlashAlpha, 0.0f, 0.42f)});
+    }
+    if (isSubmerged) {
+        // Subtle fullscreen underwater color-grade veil (deepens smoothly in abyssal trenches!)
+        const f32 depthAlpha = 0.14f + std::clamp(sky.underwaterParams.x / 180.0f, 0.0f, 1.0f) * 0.14f;
+        const glm::vec4 uwVeil{
+            sky.underwaterParams.y * 0.75f,
+            sky.underwaterParams.z * 0.85f,
+            sky.underwaterParams.w * 0.95f,
+            depthAlpha,
+        };
+        pushUiRect(
+            uiVerts_,
+            0.0f,
+            0.0f,
+            static_cast<f32>(framebufferWidth),
+            static_cast<f32>(framebufferHeight),
+            uwVeil);
+    }
     pushUiRect(uiVerts_, boxX, boxY, boxW, boxH, kUiBg);
     pushUiBorderRect(uiVerts_, boxX, boxY, boxW, boxH, 1.0f, kUiBorder);
     pushUiText(uiVerts_, boxX + kPadX, boxY + kPadY, kScaleMain, xyzLine, kUiText);
@@ -2722,7 +5438,7 @@ void Renderer::renderHud(
         pushUiText(uiVerts_, boxX + kPadX, yTemp + subStep, kScaleSub, waterLine, kUiTextSub);
     }
 
-    // Top-left monochrome performance telemetry panel (FPS, CPU, GPU, RAM)
+    // Top-left monochrome performance telemetry panel (FPS, CPU, GPU, RAM, VRAM)
     {
         char fpsLine[64]{};
         std::snprintf(fpsLine, sizeof(fpsLine), "FPS %.0f  (%.1f MS)", perfStats.fps, perfStats.frameMs);
@@ -2732,13 +5448,20 @@ void Renderer::renderHud(
         std::snprintf(gpuLine, sizeof(gpuLine), "GPU %.1f%%  (%.1f MS)", perfStats.gpuUsagePercent, perfStats.gpuTimeMs);
         char memLine[64]{};
         std::snprintf(memLine, sizeof(memLine), "MEM %.0f MB", perfStats.memoryMb);
+        char vramLine[64]{};
+        if (perfStats.vramBudgetMb > 1.0f) {
+            std::snprintf(vramLine, sizeof(vramLine), "VRAM %.0f / %.0f MB", perfStats.vramUsedMb, perfStats.vramBudgetMb);
+        } else {
+            std::snprintf(vramLine, sizeof(vramLine), "VRAM %.0f MB", perfStats.vramUsedMb);
+        }
 
         const f32 wFps = measureUiTextWidth(fpsLine, kScaleSub);
         const f32 wCpu = measureUiTextWidth(cpuLine, kScaleSub);
         const f32 wGpu = measureUiTextWidth(gpuLine, kScaleSub);
         const f32 wMem = measureUiTextWidth(memLine, kScaleSub);
-        const f32 perfW = std::max({wFps, wCpu, wGpu, wMem}) + kPadX * 2.0f;
-        const f32 perfH = subStep * 4.0f + kPadY * 2.0f - 6.0f;
+        const f32 wVram = measureUiTextWidth(vramLine, kScaleSub);
+        const f32 perfW = std::max({wFps, wCpu, wGpu, wMem, wVram}) + kPadX * 2.0f;
+        const f32 perfH = subStep * 5.0f + kPadY * 2.0f - 6.0f;
         const f32 perfX = kMargin;
         const f32 perfY = kMargin;
 
@@ -2748,17 +5471,164 @@ void Renderer::renderHud(
         pushUiText(uiVerts_, perfX + kPadX, perfY + kPadY + subStep, kScaleSub, cpuLine, kUiTextSub);
         pushUiText(uiVerts_, perfX + kPadX, perfY + kPadY + subStep * 2.0f, kScaleSub, gpuLine, kUiTextSub);
         pushUiText(uiVerts_, perfX + kPadX, perfY + kPadY + subStep * 3.0f, kScaleSub, memLine, kUiTextSub);
+        pushUiText(uiVerts_, perfX + kPadX, perfY + kPadY + subStep * 4.0f, kScaleSub, vramLine, kUiTextSub);
     }
 
     // Center crosshair (+) so the player can aim precisely at any block or slab
     const f32 cx = static_cast<f32>(framebufferWidth) * 0.5f;
     const f32 cy = static_cast<f32>(framebufferHeight) * 0.5f;
+
+    // 3D-Projected Skeleton World HP Bars & Floating Damage Numbers (drawn cleanly behind crosshair!)
+    if (pauseOverlay.mode == MenuScreenMode::None) {
+        auto projectWorldToScreen = [&](const glm::vec3& wp, f32& outX, f32& outY) noexcept -> bool {
+            const glm::vec4 clip = viewProj * glm::vec4{wp, 1.0f};
+            if (clip.w <= 0.12f) {
+                return false;
+            }
+            const glm::vec3 ndc = glm::vec3{clip} / clip.w;
+            if (ndc.x < -1.15f || ndc.x > 1.15f || ndc.y < -1.15f || ndc.y > 1.15f || ndc.z < -1.0f || ndc.z > 1.0f) {
+                return false;
+            }
+            outX = (ndc.x * 0.5f + 0.5f) * static_cast<f32>(framebufferWidth);
+            outY = (1.0f - (ndc.y * 0.5f + 0.5f)) * static_cast<f32>(framebufferHeight);
+            return true;
+        };
+
+        // 1) Compact monochrome HP bar floating above each nearby Skeleton Warrior
+        for (const SkeletonRenderInstance& sk : skeletons) {
+            const f32 dist = glm::length(sk.worldPos - cameraPos);
+            if (dist > 22.0f) {
+                continue;
+            }
+            f32 sx = 0.0f;
+            f32 sy = 0.0f;
+            if (!projectWorldToScreen(sk.worldPos + glm::vec3{0.0f, 2.26f, 0.0f}, sx, sy)) {
+                continue;
+            }
+            const f32 distScale = std::clamp(1.15f - (dist - 4.0f) * 0.03f, 0.72f, 1.08f);
+            const f32 barW = 92.0f * distScale;
+            const f32 barH = 8.0f * distScale;
+            const f32 bx = sx - barW * 0.5f;
+            const f32 by = sy;
+            const f32 hpF = std::clamp(sk.hpFrac, 0.0f, 1.0f);
+
+            // HP label (e.g. "215 / 260") centered cleanly above the bar
+            char hpLbl[48]{};
+            std::snprintf(hpLbl, sizeof(hpLbl), "%.0f / %.0f", std::ceil(std::max(0.0f, sk.hp)), std::max(1.0f, sk.maxHp));
+            const f32 lblScale = 1.45f * distScale;
+            const f32 lblW = measureUiTextWidth(hpLbl, lblScale);
+            const f32 lblX = sx - lblW * 0.5f;
+            const f32 lblY = by - 7.0f * lblScale - 5.0f;
+            pushUiText(uiVerts_, lblX + 1.5f, lblY + 1.5f, lblScale, hpLbl, glm::vec4{0.02f, 0.02f, 0.03f, 0.88f});
+            pushUiText(uiVerts_, lblX, lblY, lblScale, hpLbl, kUiText);
+
+            // Monochrome bar frame + crisp fill (shifts from bright ivory to crimson when wounded/flashing)
+            pushUiRect(uiVerts_, bx - 2.0f, by - 2.0f, barW + 4.0f, barH + 4.0f, kUiBg);
+            pushUiBorderRect(uiVerts_, bx - 2.0f, by - 2.0f, barW + 4.0f, barH + 4.0f, 1.0f, kUiBorder);
+            const glm::vec4 hpFillCol = (sk.hitFlash01 > 0.1f)
+                ? glm::vec4{1.0f, 0.92f, 0.65f, 0.98f}
+                : glm::mix(glm::vec4{0.92f, 0.24f, 0.20f, 0.94f}, glm::vec4{0.92f, 0.92f, 0.94f, 0.94f}, hpF);
+            if (hpF > 0.001f) {
+                pushUiRect(uiVerts_, bx, by, barW * hpF, barH, hpFillCol);
+            }
+        }
+
+        // 2) Floating 3D Damage & Combat Result Popups ("-24", "-45!", "-18 BREAK!", "PARRY!")
+        for (const FloatingCombatTextRender& ft : floatingCombatTexts) {
+            if (ft.text.empty() || ft.color.a <= 0.01f) {
+                continue;
+            }
+            f32 sx = 0.0f;
+            f32 sy = 0.0f;
+            if (!projectWorldToScreen(ft.worldPos, sx, sy)) {
+                continue;
+            }
+            const f32 tw = measureUiTextWidth(ft.text, ft.scale);
+            const f32 th = 7.0f * ft.scale;
+            const f32 tx = sx - tw * 0.5f;
+            const f32 ty = sy - th * 0.5f;
+            const glm::vec4 shadowCol{0.02f, 0.02f, 0.03f, 0.90f * ft.color.a};
+            pushUiText(uiVerts_, tx + 2.0f, ty + 2.0f, ft.scale, ft.text, shadowCol);
+            pushUiText(uiVerts_, tx - 1.0f, ty + 1.0f, ft.scale, ft.text, shadowCol);
+            pushUiText(uiVerts_, tx, ty, ft.scale, ft.text, ft.color);
+        }
+    }
     constexpr f32 kCrossArm = 7.0f;
     constexpr f32 kCrossThick = 2.0f;
     pushUiRect(uiVerts_, cx - kCrossArm - 1.0f, cy - kCrossThick * 0.5f - 1.0f, kCrossArm * 2.0f + 2.0f, kCrossThick + 2.0f, kUiBg);
     pushUiRect(uiVerts_, cx - kCrossThick * 0.5f - 1.0f, cy - kCrossArm - 1.0f, kCrossThick + 2.0f, kCrossArm * 2.0f + 2.0f, kUiBg);
     pushUiRect(uiVerts_, cx - kCrossArm, cy - kCrossThick * 0.5f, kCrossArm * 2.0f, kCrossThick, kUiText);
     pushUiRect(uiVerts_, cx - kCrossThick * 0.5f, cy - kCrossArm, kCrossThick, kCrossArm * 2.0f, kUiText);
+
+    // Parry Timing Telegraph & Active Parry Window Visual Cues around Crosshair!
+    if (pauseOverlay.mode == MenuScreenMode::None) {
+        // 1) Incoming Attack Telegraph Diamond: converges inward toward crosshair and flashes bright at Parry Sweet-Spot!
+        if (playerState.incomingTelegraph01 > 0.08f) {
+            const f32 t = std::clamp(playerState.incomingTelegraph01, 0.0f, 1.0f);
+            const bool sweetSpot = (t >= 0.52f);
+            const f32 r = 46.0f - 28.0f * t; // Shrinks from 46px -> 18px right at strike release!
+            const glm::vec4 col = playerState.incomingIsHeavy
+                ? (sweetSpot ? glm::vec4{1.0f, 0.28f, 0.16f, 0.98f} : glm::vec4{1.0f, 0.56f, 0.24f, 0.72f})
+                : (sweetSpot ? glm::vec4{1.0f, 0.92f, 0.36f, 0.98f} : glm::vec4{1.0f, 0.96f, 0.78f, 0.68f});
+            const f32 thick = sweetSpot ? 3.0f : 2.0f;
+            const glm::vec2 pTop{cx, cy - r};
+            const glm::vec2 pRight{cx + r, cy};
+            const glm::vec2 pBot{cx, cy + r};
+            const glm::vec2 pLeft{cx - r, cy};
+            pushUiThickSegment(uiVerts_, pTop, pRight, thick, col);
+            pushUiThickSegment(uiVerts_, pRight, pBot, thick, col);
+            pushUiThickSegment(uiVerts_, pBot, pLeft, thick, col);
+            pushUiThickSegment(uiVerts_, pLeft, pTop, thick, col);
+
+            if (sweetSpot) {
+                // Bright 4-ray starburst glint + crisp timing callout right above crosshair
+                const f32 gl = 12.0f + 16.0f * ((t - 0.52f) / 0.48f);
+                const glm::vec4 starCol{1.0f, 0.98f, 0.86f, 0.96f};
+                pushUiThickSegment(uiVerts_, {cx - r - gl, cy}, {cx - r + 4.0f, cy}, 2.2f, starCol);
+                pushUiThickSegment(uiVerts_, {cx + r - 4.0f, cy}, {cx + r + gl, cy}, 2.2f, starCol);
+                pushUiThickSegment(uiVerts_, {cx, cy - r - gl}, {cx, cy - r + 4.0f}, 2.2f, starCol);
+                pushUiThickSegment(uiVerts_, {cx, cy + r - 4.0f}, {cx, cy + r + gl}, 2.2f, starCol);
+
+                const char* cue = playerState.incomingIsHeavy ? "HEAVY! SHIELD / DODGE" : "PARRY! [RMB]";
+                const f32 cw = measureUiTextWidth(cue, kScaleSub);
+                const f32 bw = cw + 14.0f;
+                const f32 bh = 7.0f * kScaleSub + 8.0f;
+                const f32 bx = cx - bw * 0.5f;
+                const f32 by = cy - r - bh - 12.0f;
+                pushUiRect(uiVerts_, bx, by, bw, bh, kUiBg);
+                pushUiBorderRect(uiVerts_, bx, by, bw, bh, 1.5f, col);
+                pushUiText(uiVerts_, bx + 7.0f, by + 4.0f, kScaleSub, cue, col);
+            }
+        }
+
+        // 2) Active Player Parry Window Brackets (illuminated while RMB is inside parry_window!)
+        if (playerState.playerInParryWindow && playerState.playerParryWindowFrac > 0.01f) {
+            const f32 br = 19.0f;
+            const f32 arm = 8.0f;
+            const glm::vec4 pCol{1.0f, 0.93f, 0.42f, 0.95f};
+            pushUiThickSegment(uiVerts_, {cx - br, cy - arm}, {cx - br, cy + arm}, 2.6f, pCol);
+            pushUiThickSegment(uiVerts_, {cx + br, cy - arm}, {cx + br, cy + arm}, 2.6f, pCol);
+            // Tiny shrinking parry-window gauge directly beneath crosshair
+            const f32 pw = 48.0f;
+            pushUiRect(uiVerts_, cx - pw * 0.5f, cy + 16.0f, pw, 4.0f, kUiBg);
+            pushUiRect(uiVerts_, cx - pw * 0.5f, cy + 16.0f, pw * playerState.playerParryWindowFrac, 4.0f, pCol);
+        }
+
+        // 3) Brief Expanding Flash Ring on Confirmed Parry / Block / Clank / Guard Break!
+        if (playerState.combatFeedbackFlash > 0.05f) {
+            const f32 f = std::clamp(playerState.combatFeedbackFlash, 0.0f, 1.0f);
+            const f32 expR = 16.0f + (1.0f - f) * 34.0f;
+            const glm::vec4 fCol{playerState.combatFeedbackColor, f * 0.92f};
+            const glm::vec2 q0{cx, cy - expR};
+            const glm::vec2 q1{cx + expR, cy};
+            const glm::vec2 q2{cx, cy + expR};
+            const glm::vec2 q3{cx - expR, cy};
+            pushUiThickSegment(uiVerts_, q0, q1, 2.5f, fCol);
+            pushUiThickSegment(uiVerts_, q1, q2, 2.5f, fCol);
+            pushUiThickSegment(uiVerts_, q2, q3, 2.5f, fCol);
+            pushUiThickSegment(uiVerts_, q3, q0, 2.5f, fCol);
+        }
+    }
 
     // Top-center monochrome block inspection pill when pointing at a block or slab
     if (targetedBlock.has_value()) {
@@ -2770,6 +5640,18 @@ void Renderer::renderHud(
             std::snprintf(blockTitle, sizeof(blockTitle), "%s TOP SLAB", blockName(hitId));
         } else if (isSlab(hitId)) {
             std::snprintf(blockTitle, sizeof(blockTitle), "%s SLAB", blockName(hitId));
+        } else if (isWall(hitId)) {
+            std::snprintf(blockTitle, sizeof(blockTitle), "%s WALL", blockName(hitId));
+        } else if (isPillar(hitId)) {
+            std::snprintf(blockTitle, sizeof(blockTitle), "%s PILLAR", blockName(hitId));
+        } else if (isVertSlab(hitId)) {
+            std::snprintf(blockTitle, sizeof(blockTitle), "%s VERT SLAB", blockName(hitId));
+        } else if (isTopStair(hitId)) {
+            std::snprintf(blockTitle, sizeof(blockTitle), "%s TOP STAIR", blockName(hitId));
+        } else if (isStair(hitId)) {
+            std::snprintf(blockTitle, sizeof(blockTitle), "%s STAIR", blockName(hitId));
+        } else if (isRoof(hitId)) {
+            std::snprintf(blockTitle, sizeof(blockTitle), "%s ROOF", blockName(hitId));
         } else {
             std::snprintf(blockTitle, sizeof(blockTitle), "%s", blockName(hitId));
         }
@@ -2782,18 +5664,19 @@ void Renderer::renderHud(
             targetedBlock->blockPos.y,
             targetedBlock->blockPos.z);
 
-        char soilLine[96]{};
+        char soilLine[128]{};
         const bool showSoilLine = targetedSoil.has_value();
         if (showSoilLine) {
             std::snprintf(
                 soilLine,
                 sizeof(soilLine),
-                "N %.0f%%  P %.0f%%  K %.0f%%  PH %.1f  (%s)",
+                "N %.0f%%  P %.0f%%  K %.0f%%  PH %.1f  MOIST %.0f%% (%s)",
                 targetedSoil->nitrogen,
                 targetedSoil->phosphorus,
                 targetedSoil->potassium,
                 targetedSoil->ph,
-                targetedSoil->fertilityLabel);
+                targetedSoil->moisture,
+                targetedSoil->moistureLabel);
         }
 
         const f32 wTitle = measureUiTextWidth(blockTitle, kScaleMain);
@@ -2827,33 +5710,162 @@ void Renderer::renderHud(
         }
     }
 
-    // Bottom-center 9-slot Monochrome Hotbar with textured 3D Isometric Mini-Cube block icons
+    // Bottom-center 9-slot Monochrome Hotbar (hidden in Top-Down Architect Mode or Survival Inventory, which integrates it!)
     const HotbarLayout hbLayout = computeHotbarLayout(framebufferWidth, framebufferHeight);
-    {
+    if (!pauseOverlay.topDownArchitectActive && pauseOverlay.mode != MenuScreenMode::SurvivalInventory) {
         constexpr glm::vec4 kSlotBg{0.09f, 0.09f, 0.11f, 0.80f};
         constexpr glm::vec4 kSlotHovBg{0.16f, 0.16f, 0.19f, 0.88f};
         constexpr glm::vec4 kSlotSelBg{0.22f, 0.22f, 0.25f, 0.92f};
         constexpr glm::vec4 kSlotSelBorder{1.0f, 1.0f, 1.0f, 0.94f};
         constexpr std::size_t kSlotCount = 9U;
 
-        // Selected block label pill directly above the hotbar (hidden while Creative Catalog is open)
-        if (pauseOverlay.mode == MenuScreenMode::None) {
-            const BlockId activeBlock = hotbar.slots[std::min(hotbar.selectedSlot, kSlotCount - 1U)];
-            if (isSolidBlock(activeBlock)) {
-                char selLabel[96]{};
-                if (isSlab(activeBlock)) {
-                    std::snprintf(selLabel, sizeof(selLabel), "%s SLAB", blockName(activeBlock));
-                } else {
-                    std::snprintf(selLabel, sizeof(selLabel), "%s", blockName(activeBlock));
+        // Survival Mode Monochrome Vitals Bars (HP left, HUNGER right) directly above the Hotbar
+        const bool showSurvivalBars = (pauseOverlay.gameMode == GameMode::Survival &&
+                                       pauseOverlay.mode != MenuScreenMode::CreativeInventory);
+        f32 vitalsTopY = hbLayout.bar.y;
+        if (showSurvivalBars) {
+            constexpr f32 kBarH = 18.0f;
+            constexpr f32 kBarGap = 10.0f;
+            const f32 barW = (hbLayout.bar.w - kBarGap) * 0.5f;
+            const f32 barY = hbLayout.bar.y - kBarH - 6.0f;
+            vitalsTopY = barY;
+
+            auto drawVitalBar = [&](f32 bx, const char* prefix, f32 val0100, bool pulseWarn) {
+                const f32 frac = std::clamp(val0100 / 100.0f, 0.0f, 1.0f);
+                const bool blink = pulseWarn && (std::fmod(pauseOverlay.timeSec * 3.0f, 1.0f) < 0.5f);
+                pushUiRect(uiVerts_, bx, barY, barW, kBarH, kUiBg);
+                if (frac > 0.005f) {
+                    const glm::vec4 fillCol = blink
+                        ? glm::vec4{0.92f, 0.30f, 0.30f, 0.90f}
+                        : glm::vec4{0.84f, 0.84f, 0.88f, 0.82f};
+                    pushUiRect(uiVerts_, bx + 2.0f, barY + 2.0f, (barW - 4.0f) * frac, kBarH - 4.0f, fillCol);
                 }
+                pushUiBorderRect(uiVerts_, bx, barY, barW, kBarH, 1.0f, blink ? glm::vec4{1.0f, 0.5f, 0.5f, 0.85f} : kUiBorder);
+                char vBuf[32]{};
+                std::snprintf(vBuf, sizeof(vBuf), "%s %d", prefix, static_cast<int>(std::lround(val0100)));
+                pushUiText(uiVerts_, bx + 6.0f, barY + 5.0f, 1.15f, vBuf, glm::vec4{0.05f, 0.05f, 0.06f, 0.95f});
+                pushUiText(uiVerts_, bx + 5.0f, barY + 4.0f, 1.15f, vBuf, kUiText);
+            };
+            drawVitalBar(hbLayout.bar.x, "HP", pauseOverlay.playerHealth, pauseOverlay.playerHealth < 26.0f);
+            drawVitalBar(hbLayout.bar.x + barW + kBarGap, "HUNGER", pauseOverlay.playerHunger, pauseOverlay.playerHunger < 20.0f);
+        }
+
+        // Selected item label pill + Stance indicator pill directly above the hotbar / survival bars
+        if (pauseOverlay.mode == MenuScreenMode::None) {
+            const f32 lblH = 7.0f * kScaleSub + 10.0f;
+            const f32 lblY = vitalsTopY - lblH - 6.0f;
+
+            const char* stanceText = nullptr;
+            if (playerState.stance == PlayerStance::Prone) {
+                stanceText = "PRONE [Z]";
+            } else if (playerState.stance == PlayerStance::Crouching) {
+                stanceText = "CROUCH [X]";
+            } else if (playerState.stance == PlayerStance::Sneaking) {
+                stanceText = "SNEAK [SHIFT]";
+            } else if (playerState.isRunning) {
+                stanceText = "SPRINT [CTRL]";
+            }
+            if (stanceText != nullptr) {
+                const f32 sw = measureUiTextWidth(stanceText, kScaleSub);
+                const f32 sbW = sw + 14.0f;
+                const f32 sbX = hbLayout.bar.x;
+                pushUiRect(uiVerts_, sbX, lblY, sbW, lblH, kUiBg);
+                pushUiBorderRect(uiVerts_, sbX, lblY, sbW, lblH, 1.0f, kUiBorder);
+                pushUiText(uiVerts_, sbX + 7.0f, lblY + 5.0f, kScaleSub, stanceText, kUiText);
+            }
+
+            const HotbarItem& activeItem = hotbar.slots[std::min(hotbar.selectedSlot, kSlotCount - 1U)];
+            if (!activeItem.isEmpty()) {
+                const std::string selLabel = activeItem.displayName();
                 const f32 wLbl = measureUiTextWidth(selLabel, kScaleSub);
                 const f32 lblW = wLbl + 16.0f;
-                const f32 lblH = 7.0f * kScaleSub + 10.0f;
                 const f32 lblX = cx - lblW * 0.5f;
-                const f32 lblY = hbLayout.bar.y - lblH - 6.0f;
                 pushUiRect(uiVerts_, lblX, lblY, lblW, lblH, kUiBg);
                 pushUiBorderRect(uiVerts_, lblX, lblY, lblW, lblH, 1.0f, kUiBorder);
                 pushUiText(uiVerts_, lblX + 8.0f, lblY + 5.0f, kScaleSub, selLabel, kUiText);
+            }
+
+            // Minimal Monochrome Combat HUD (Stamina, Shield Durability, Crosshair Charge Bar & Combat State Pill)
+            if (playerState.combatHudVisible) {
+                // 1) Right-aligned Combat State badge (PARRY WINDOW / GUARD / PARRY! / CLANK / STAGGER)
+                const char* cStateLbl = nullptr;
+                glm::vec4 cBorderCol = kUiBorder;
+                glm::vec4 cTextCol = kUiText;
+                if (playerState.playerInParryWindow) {
+                    cStateLbl = "PARRY WINDOW";
+                    cBorderCol = glm::vec4{1.0f, 0.92f, 0.36f, 0.95f};
+                    cTextCol = glm::vec4{1.0f, 0.94f, 0.48f, 0.98f};
+                } else if (playerState.combatState == CombatState::Block) {
+                    cStateLbl = "GUARD [RMB]";
+                } else if (playerState.combatState == CombatState::ParrySuccess) {
+                    cStateLbl = "PARRY! COUNTER";
+                    cBorderCol = glm::vec4{1.0f, 0.92f, 0.36f, 0.95f};
+                    cTextCol = glm::vec4{1.0f, 0.96f, 0.62f, 0.98f};
+                } else if (playerState.combatState == CombatState::Clank) {
+                    cStateLbl = "WALL CLANK!";
+                    cBorderCol = glm::vec4{1.0f, 0.62f, 0.18f, 0.92f};
+                } else if (playerState.combatState == CombatState::Stagger) {
+                    cStateLbl = "STAGGERED";
+                    cBorderCol = glm::vec4{1.0f, 0.30f, 0.20f, 0.92f};
+                }
+                if (cStateLbl != nullptr) {
+                    const f32 cw = measureUiTextWidth(cStateLbl, kScaleSub);
+                    const f32 cbW = cw + 14.0f;
+                    const f32 cbX = hbLayout.bar.x + hbLayout.bar.w - cbW;
+                    pushUiRect(uiVerts_, cbX, lblY, cbW, lblH, kUiBg);
+                    pushUiBorderRect(uiVerts_, cbX, lblY, cbW, lblH, 1.2f, cBorderCol);
+                    pushUiText(uiVerts_, cbX + 7.0f, lblY + 5.0f, kScaleSub, cStateLbl, cTextCol);
+                }
+
+                // 2) Compact Stamina + Optional Shield Durability panel right of Hotbar
+                const f32 panelW = 148.0f;
+                const bool hasShield = (playerState.combatShieldName != nullptr && playerState.combatShieldMaxDurability > 0.0f);
+                const f32 panelH = hasShield ? 48.0f : 26.0f;
+                const f32 px = hbLayout.bar.x + hbLayout.bar.w + 10.0f;
+                const f32 py = hbLayout.bar.y + hbLayout.bar.h - panelH;
+                if (px + panelW < static_cast<f32>(framebufferWidth) - 8.0f) {
+                    pushUiRect(uiVerts_, px, py, panelW, panelH, kUiBg);
+                    pushUiBorderRect(uiVerts_, px, py, panelW, panelH, 1.0f, kUiBorder);
+                    const f32 stFrac = std::clamp(playerState.combatStamina / std::max(1.0f, playerState.combatMaxStamina), 0.0f, 1.0f);
+                    pushUiRect(uiVerts_, px + 6.0f, py + 15.0f, (panelW - 12.0f) * stFrac, 5.0f, glm::vec4{0.86f, 0.86f, 0.90f, 0.88f});
+                    char stTxt[32]{};
+                    std::snprintf(stTxt, sizeof(stTxt), "STAMINA %d", static_cast<int>(std::lround(playerState.combatStamina)));
+                    pushUiText(uiVerts_, px + 6.0f, py + 4.0f, 1.0f, stTxt, kUiTextSub);
+
+                    if (hasShield) {
+                        const f32 shFrac = playerState.combatShieldBroken
+                            ? 0.0f
+                            : std::clamp(playerState.combatShieldDurability / playerState.combatShieldMaxDurability, 0.0f, 1.0f);
+                        pushUiRect(uiVerts_, px + 6.0f, py + 37.0f, (panelW - 12.0f) * shFrac, 5.0f, glm::vec4{0.72f, 0.78f, 0.88f, 0.88f});
+                        char shTxt[40]{};
+                        if (playerState.combatShieldBroken) {
+                            std::snprintf(shTxt, sizeof(shTxt), "SHIELD BROKEN");
+                        } else {
+                            std::snprintf(shTxt, sizeof(shTxt), "SHIELD %d/%d",
+                                static_cast<int>(std::lround(playerState.combatShieldDurability)),
+                                static_cast<int>(std::lround(playerState.combatShieldMaxDurability)));
+                        }
+                        pushUiText(uiVerts_, px + 6.0f, py + 26.0f, 1.0f, shTxt, kUiTextSub);
+                    }
+                }
+
+                // 3) Crosshair Heavy Slash Charge Gauge when holding LMB
+                if (playerState.combatState == CombatState::Windup && playerState.combatChargeRatio > 0.02f) {
+                    const f32 gw = 92.0f;
+                    const f32 gh = 8.0f;
+                    const f32 gx = cx - gw * 0.5f;
+                    const f32 gy = cy + 20.0f;
+                    const bool isHeavy = (playerState.combatAttackKind == MeleeAttackKind::HeavyCharged);
+                    pushUiRect(uiVerts_, gx, gy, gw, gh, kUiBg);
+                    pushUiRect(
+                        uiVerts_,
+                        gx + 1.0f,
+                        gy + 1.0f,
+                        (gw - 2.0f) * std::clamp(playerState.combatChargeRatio, 0.0f, 1.0f),
+                        gh - 2.0f,
+                        isHeavy ? glm::vec4{1.0f, 1.0f, 1.0f, 0.96f} : glm::vec4{0.74f, 0.74f, 0.78f, 0.84f});
+                    pushUiBorderRect(uiVerts_, gx, gy, gw, gh, 1.0f, kUiBorder);
+                }
             }
         }
 
@@ -2889,17 +5901,53 @@ void Renderer::renderHud(
                 selected ? 2.0f : 1.0f,
                 selected ? kSlotSelBorder : (hovered ? glm::vec4{1.0f, 1.0f, 1.0f, 0.65f} : kUiBorder));
 
-            const BlockId slotBlock = hotbar.slots[i];
-            if (isSolidBlock(slotBlock)) {
+            const HotbarItem& slotItem = hotbar.slots[i];
+            if (slotItem.isTool() || slotItem.isResource()) {
+                uiToolIcons_.push_back(UiToolIconDraw{
+                    glm::vec2{sr.x + sr.w * 0.52f, sr.y + sr.h * 0.52f},
+                    slotItem.isResource() ? 16.5f : 17.5f,
+                    slotItem.tool,
+                    slotItem.metal,
+                    false,
+                });
+            } else if (slotItem.isBlock() && isScaffold(slotItem.block) && scaffoldIconModel_.handleMesh.indexCount > 0U) {
+                uiToolIcons_.push_back(UiToolIconDraw{
+                    glm::vec2{sr.x + sr.w * 0.5f, sr.y + sr.h * 0.52f},
+                    16.5f,
+                    ToolKind::None,
+                    MetalType::Flint,
+                    true,
+                });
+            } else if (slotItem.isBlock()) {
                 pushUiIsometricBlockIcon(
                     uiVerts_,
                     glm::vec2{sr.x + sr.w * 0.5f, sr.y + sr.h * 0.52f},
                     16.0f,
-                    slotBlock);
+                    slotItem.block);
             }
 
             char digit[2]{static_cast<char>('1' + static_cast<int>(i)), '\0'};
             pushUiText(uiVerts_, sr.x + 4.0f, sr.y + 4.0f, 1.0f, digit, selected ? kUiText : kUiTextSub);
+
+            // Subtle monochrome corner badge indicating this tool is strapped to the player's back!
+            const bool isBackMounted =
+                (i == playerState.backHolsterHotbarSlot[0] || i == playerState.backHolsterHotbarSlot[1]);
+            if (isBackMounted && slotItem.isTool()) {
+                const bool currentlyDrawn = selected && !playerState.toolHolstered;
+                const glm::vec4 dotCol = currentlyDrawn
+                    ? glm::vec4{1.0f, 1.0f, 1.0f, 0.92f}
+                    : glm::vec4{0.76f, 0.76f, 0.78f, 0.65f};
+                pushUiRect(uiVerts_, sr.x + sr.w - 9.0f, sr.y + 5.0f, 4.0f, 4.0f, dotCol);
+            }
+
+            if (pauseOverlay.gameMode == GameMode::Survival &&
+                (slotItem.isBlock() || slotItem.isResource()) &&
+                slotItem.count > 0U) {
+                char qtyBuf[12]{};
+                std::snprintf(qtyBuf, sizeof(qtyBuf), "%u", static_cast<unsigned>(slotItem.count));
+                const f32 qw = measureUiTextWidth(qtyBuf, 1.2f);
+                pushUiText(uiVerts_, sr.x + sr.w - qw - 4.0f, sr.y + sr.h - 13.0f, 1.2f, qtyBuf, kUiText);
+            }
         }
     }
 
@@ -2927,7 +5975,7 @@ void Renderer::renderHud(
         const bool blinkOn = (std::fmod(pauseOverlay.timeSec, 1.0f) < 0.55f);
         char searchDisplay[96]{};
         if (pauseOverlay.searchQuery.empty()) {
-            std::snprintf(searchDisplay, sizeof(searchDisplay), "SEARCH BLOCKS...%s", blinkOn ? "-" : "");
+            std::snprintf(searchDisplay, sizeof(searchDisplay), "SEARCH TOOLS & BLOCKS...%s", blinkOn ? "-" : "");
             pushUiText(uiVerts_, cat.searchBox.x + 10.0f, cat.searchBox.y + 10.0f, kScaleSub, searchDisplay, kUiTextSub);
         } else {
             const std::size_t qLen = std::min<std::size_t>(pauseOverlay.searchQuery.size(), 48U);
@@ -2946,37 +5994,58 @@ void Renderer::renderHud(
             pushUiText(uiVerts_, cat.clearSearchBtn.x + 8.0f, cat.clearSearchBtn.y + 6.0f, 1.5f, "X", kUiText);
         }
 
-        // Filtered block grid (6x5 = 30 slots)
-        BlockId hoveredBlock = BlockId::Air;
+        // Filtered Tools & Blocks grid (9x5 = 45 visible slots + mouse-wheel scroll)
+        HotbarItem hoveredItem{};
         const std::size_t maxVisible = static_cast<std::size_t>(CreativeCatalogLayout::kCols * CreativeCatalogLayout::kRows);
-        const std::size_t totalVisible = std::min(pauseOverlay.filteredBlocks.size(), maxVisible);
+        const std::size_t startIdx = static_cast<std::size_t>(std::max(0, pauseOverlay.catalogScrollRow)) *
+                                     static_cast<std::size_t>(CreativeCatalogLayout::kCols);
         for (std::size_t idx = 0; idx < maxVisible; ++idx) {
             const i32 col = static_cast<i32>(idx % static_cast<std::size_t>(CreativeCatalogLayout::kCols));
             const i32 row = static_cast<i32>(idx / static_cast<std::size_t>(CreativeCatalogLayout::kCols));
             const UiRect cr = cat.cellRect(col, row);
-            const bool hasBlock = (idx < totalVisible);
-            const bool hov = hasBlock && cr.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
+            const std::size_t itemIdx = startIdx + idx;
+            const bool hasItem = (itemIdx < pauseOverlay.filteredItems.size());
+            const bool hov = hasItem && cr.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
             pushUiRect(uiVerts_, cr.x, cr.y, cr.w, cr.h, hov ? kBtnHov : kBtnDef);
             pushUiBorderRect(uiVerts_, cr.x, cr.y, cr.w, cr.h, 1.0f, hov ? kBtnBorderHov : kUiBorder);
 
-            if (hasBlock) {
-                const BlockId bid = pauseOverlay.filteredBlocks[idx];
-                pushUiIsometricBlockIcon(
-                    uiVerts_,
-                    glm::vec2{cr.x + cr.w * 0.5f, cr.y + cr.h * 0.52f},
-                    17.0f,
-                    bid);
+            if (hasItem) {
+                const HotbarItem& item = pauseOverlay.filteredItems[itemIdx];
+                if (item.isTool() || item.isResource()) {
+                    uiToolIcons_.push_back(UiToolIconDraw{
+                        glm::vec2{cr.x + cr.w * 0.5f, cr.y + cr.h * 0.52f},
+                        item.isResource() ? 17.0f : 18.0f,
+                        item.tool,
+                        item.metal,
+                        false,
+                    });
+                } else if (item.isBlock() && isScaffold(item.block) && scaffoldIconModel_.handleMesh.indexCount > 0U) {
+                    uiToolIcons_.push_back(UiToolIconDraw{
+                        glm::vec2{cr.x + cr.w * 0.5f, cr.y + cr.h * 0.52f},
+                        17.0f,
+                        ToolKind::None,
+                        MetalType::Flint,
+                        true,
+                    });
+                } else if (item.isBlock()) {
+                    pushUiIsometricBlockIcon(
+                        uiVerts_,
+                        glm::vec2{cr.x + cr.w * 0.5f, cr.y + cr.h * 0.52f},
+                        17.0f,
+                        item.block);
+                }
                 if (hov) {
-                    hoveredBlock = bid;
+                    hoveredItem = item;
                 }
             }
         }
 
-        // Footer hint or hovered block name
+        // Footer hint or hovered item name
         const f32 footerY = cat.panel.y + cat.panel.h - 24.0f;
-        if (isSolidBlock(hoveredBlock)) {
-            char hovBuf[96]{};
-            std::snprintf(hovBuf, sizeof(hovBuf), "%s  -  CLICK TO PICK / SHIFT-CLICK TO HOTBAR", blockName(hoveredBlock));
+        if (!hoveredItem.isEmpty()) {
+            const std::string hName = hoveredItem.displayName();
+            char hovBuf[128]{};
+            std::snprintf(hovBuf, sizeof(hovBuf), "%s  -  CLICK TO PICK / SHIFT-CLICK TO HOTBAR", hName.c_str());
             pushUiText(uiVerts_, cat.panel.x + 18.0f, footerY, 1.35f, hovBuf, kUiText);
         } else {
             pushUiText(
@@ -2984,18 +6053,611 @@ void Renderer::renderHud(
                 cat.panel.x + 18.0f,
                 footerY,
                 1.35f,
-                "CLICK BLOCK THEN HOTBAR SLOT  /  RMB SLOT CLEAR  /  ESC CLOSE",
+                "SCROLL WHEEL TO BROWSE  /  CLICK ITEM THEN HOTBAR  /  RMB CLEAR  /  ESC CLOSE",
                 kUiTextSub);
         }
+    }
 
-        // Floating 3D mini-cube icon attached to cursor when holding a picked block
-        if (isSolidBlock(pauseOverlay.cursorBlock) && pauseOverlay.mouseX >= 0.0f) {
-            pushUiIsometricBlockIcon(
+    // Survival Inventory ([E] in Survival): Minecraft-style 3D Character Portrait + 9x3 Backpack + 9 Hotbar + Craftable Side Tab!
+    std::optional<UiRect> survivalCharPreviewRect;
+    if (pauseOverlay.mode == MenuScreenMode::SurvivalInventory) {
+        constexpr glm::vec4 kDimBackdrop{0.01f, 0.01f, 0.02f, 0.56f};
+        constexpr glm::vec4 kBtnDef{0.09f, 0.09f, 0.11f, 0.80f};
+        constexpr glm::vec4 kBtnHov{0.22f, 0.22f, 0.25f, 0.92f};
+        constexpr glm::vec4 kBtnBorderHov{1.0f, 1.0f, 1.0f, 0.72f};
+        constexpr glm::vec4 kSlotSelBg{0.18f, 0.18f, 0.21f, 0.88f};
+        constexpr glm::vec4 kSlotSelBorder{1.0f, 1.0f, 1.0f, 0.90f};
+
+        pushUiRect(
+            uiVerts_,
+            0.0f,
+            0.0f,
+            static_cast<f32>(framebufferWidth),
+            static_cast<f32>(framebufferHeight),
+            kDimBackdrop);
+
+        const SurvivalInventoryLayout sil = computeSurvivalInventoryLayout(framebufferWidth, framebufferHeight);
+
+        // 1) Main Inventory Panel (Left)
+        pushUiRect(uiVerts_, sil.invPanel.x, sil.invPanel.y, sil.invPanel.w, sil.invPanel.h, kUiBg);
+        pushUiBorderRect(uiVerts_, sil.invPanel.x, sil.invPanel.y, sil.invPanel.w, sil.invPanel.h, 1.0f, kUiBorder);
+        pushUiText(uiVerts_, sil.invPanel.x + 18.0f, sil.invPanel.y + 16.0f, 2.0f, "INVENTORY", kUiText);
+
+        const bool closeHov = sil.closeBtn.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
+        pushUiRect(uiVerts_, sil.closeBtn.x, sil.closeBtn.y, sil.closeBtn.w, sil.closeBtn.h, closeHov ? kBtnHov : kBtnDef);
+        pushUiBorderRect(uiVerts_, sil.closeBtn.x, sil.closeBtn.y, sil.closeBtn.w, sil.closeBtn.h, 1.0f, closeHov ? kBtnBorderHov : kUiBorder);
+        pushUiText(uiVerts_, sil.closeBtn.x + 7.0f, sil.closeBtn.y + 5.0f, 1.45f, "X", kUiText);
+
+        // Character Portrait Box (live 3D Blockbench player rendered cleanly inside!)
+        pushUiRect(uiVerts_, sil.charPreviewBox.x, sil.charPreviewBox.y, sil.charPreviewBox.w, sil.charPreviewBox.h, glm::vec4{0.04f, 0.04f, 0.05f, 0.90f});
+        pushUiBorderRect(uiVerts_, sil.charPreviewBox.x, sil.charPreviewBox.y, sil.charPreviewBox.w, sil.charPreviewBox.h, 1.0f, kUiBorder);
+        survivalCharPreviewRect = sil.charPreviewBox;
+
+        // Character Vitals & Controls Summary Box (top-right inside Inventory panel)
+        pushUiRect(uiVerts_, sil.statsBox.x, sil.statsBox.y, sil.statsBox.w, sil.statsBox.h, glm::vec4{0.05f, 0.05f, 0.06f, 0.72f});
+        pushUiBorderRect(uiVerts_, sil.statsBox.x, sil.statsBox.y, sil.statsBox.w, sil.statsBox.h, 1.0f, kUiBorder);
+        const f32 sx = sil.statsBox.x + 14.0f;
+        const f32 sw = sil.statsBox.w - 28.0f;
+        pushUiText(uiVerts_, sx, sil.statsBox.y + 12.0f, 1.55f, "SURVIVAL STATUS", kUiText);
+
+        auto drawStatBar = [&](f32 yPos, const char* label, f32 val, const glm::vec4& fillCol) {
+            char buf[32]{};
+            std::snprintf(buf, sizeof(buf), "%s  %.0f/100", label, std::clamp(val, 0.0f, 100.0f));
+            pushUiText(uiVerts_, sx, yPos, 1.25f, buf, kUiTextSub);
+            const f32 by = yPos + 13.0f;
+            pushUiRect(uiVerts_, sx, by, sw, 8.0f, glm::vec4{0.10f, 0.10f, 0.12f, 0.92f});
+            pushUiRect(uiVerts_, sx, by, sw * std::clamp(val / 100.0f, 0.0f, 1.0f), 8.0f, fillCol);
+            pushUiBorderRect(uiVerts_, sx, by, sw, 8.0f, 1.0f, kUiBorder);
+        };
+        drawStatBar(sil.statsBox.y + 34.0f, "HEALTH", pauseOverlay.playerHealth, glm::vec4{0.92f, 0.92f, 0.94f, 0.94f});
+        drawStatBar(sil.statsBox.y + 66.0f, "HUNGER", pauseOverlay.playerHunger, glm::vec4{0.72f, 0.72f, 0.76f, 0.90f});
+
+        char tempStat[64]{};
+        std::snprintf(tempStat, sizeof(tempStat), "FEELS LIKE %.1f C (%s)", hudThermo.feelsLikeC, hudThermo.comfortLabel);
+        pushUiText(uiVerts_, sx, sil.statsBox.y + 100.0f, 1.20f, tempStat, kUiTextSub);
+        pushUiText(uiVerts_, sx, sil.statsBox.y + 122.0f, 1.15f, "LMB: MOVE/STACK   RMB: SPLIT/1", kUiTextSub);
+        pushUiText(uiVerts_, sx, sil.statsBox.y + 138.0f, 1.15f, "SHIFT+LMB: QUICK MOVE   [E]: CLOSE", kUiTextSub);
+
+        HotbarItem hoveredSurvItem{};
+        auto drawSurvivalSlot = [&](const UiRect& r, const HotbarItem& slotItem, bool selected, int hotbarDigit) {
+            const bool hov = r.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
+            pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, selected ? kSlotSelBg : (hov ? kBtnHov : kBtnDef));
+            pushUiBorderRect(
                 uiVerts_,
-                glm::vec2{pauseOverlay.mouseX, pauseOverlay.mouseY},
-                18.0f,
-                pauseOverlay.cursorBlock);
+                r.x,
+                r.y,
+                r.w,
+                r.h,
+                selected ? 2.0f : 1.0f,
+                selected ? kSlotSelBorder : (hov ? kBtnBorderHov : kUiBorder));
+
+            if (slotItem.isTool() || slotItem.isResource()) {
+                uiToolIcons_.push_back(UiToolIconDraw{
+                    glm::vec2{r.x + r.w * 0.52f, r.y + r.h * 0.52f},
+                    slotItem.isResource() ? 16.0f : 17.0f,
+                    slotItem.tool,
+                    slotItem.metal,
+                    false,
+                });
+            } else if (slotItem.isBlock() && isScaffold(slotItem.block) && scaffoldIconModel_.handleMesh.indexCount > 0U) {
+                uiToolIcons_.push_back(UiToolIconDraw{
+                    glm::vec2{r.x + r.w * 0.5f, r.y + r.h * 0.52f},
+                    16.0f,
+                    ToolKind::None,
+                    MetalType::Flint,
+                    true,
+                });
+            } else if (slotItem.isBlock()) {
+                pushUiIsometricBlockIcon(
+                    uiVerts_,
+                    glm::vec2{r.x + r.w * 0.5f, r.y + r.h * 0.52f},
+                    15.5f,
+                    slotItem.block);
+            }
+
+            if (hotbarDigit >= 1 && hotbarDigit <= 9) {
+                char digit[2]{static_cast<char>('0' + hotbarDigit), '\0'};
+                pushUiText(uiVerts_, r.x + 4.0f, r.y + 4.0f, 1.0f, digit, selected ? kUiText : kUiTextSub);
+            }
+            if ((slotItem.isBlock() || slotItem.isResource()) && slotItem.count > 0U) {
+                char qtyBuf[12]{};
+                std::snprintf(qtyBuf, sizeof(qtyBuf), "%u", static_cast<unsigned>(slotItem.count));
+                const f32 qw = measureUiTextWidth(qtyBuf, 1.2f);
+                pushUiText(uiVerts_, r.x + r.w - qw - 4.0f, r.y + r.h - 13.0f, 1.2f, qtyBuf, kUiText);
+            }
+            if (hov && !slotItem.isEmpty()) {
+                hoveredSurvItem = slotItem;
+            }
+        };
+
+        // 9x3 Backpack Grid (27 slots)
+        for (i32 row = 0; row < SurvivalInventoryLayout::kBackpackRows; ++row) {
+            for (i32 col = 0; col < SurvivalInventoryLayout::kCols; ++col) {
+                const std::size_t idx = static_cast<std::size_t>(row * SurvivalInventoryLayout::kCols + col);
+                drawSurvivalSlot(sil.backpackRect(col, row), pauseOverlay.survivalBackpack[idx], false, 0);
+            }
         }
+        // Subtle separator line between Backpack & Hotbar
+        pushUiRect(uiVerts_, sil.gridX, sil.hotbarY - 5.0f, sil.invPanel.w - 36.0f, 1.0f, glm::vec4{1.0f, 1.0f, 1.0f, 0.16f});
+        // 9x1 Integrated Hotbar Row
+        for (i32 col = 0; col < SurvivalInventoryLayout::kCols; ++col) {
+            const std::size_t idx = static_cast<std::size_t>(col);
+            drawSurvivalSlot(sil.hotbarRect(col), hotbar.slots[idx], idx == hotbar.selectedSlot, col + 1);
+        }
+
+        // Bottom hover name readout inside Inventory panel
+        if (!hoveredSurvItem.isEmpty()) {
+            const std::string hName = hoveredSurvItem.displayName();
+            pushUiText(uiVerts_, sil.gridX, sil.invPanel.y + sil.invPanel.h - 20.0f, 1.30f, hName, kUiText);
+        } else {
+            pushUiText(uiVerts_, sil.gridX, sil.invPanel.y + sil.invPanel.h - 20.0f, 1.20f, "BACKPACK (27) + HOTBAR (9)", kUiTextSub);
+        }
+
+        // 2) Craftable Side Tab Panel (Right)
+        pushUiRect(uiVerts_, sil.craftPanel.x, sil.craftPanel.y, sil.craftPanel.w, sil.craftPanel.h, kUiBg);
+        pushUiBorderRect(uiVerts_, sil.craftPanel.x, sil.craftPanel.y, sil.craftPanel.w, sil.craftPanel.h, 1.0f, kUiBorder);
+        pushUiText(uiVerts_, sil.craftPanel.x + 18.0f, sil.craftPanel.y + 16.0f, 2.0f, "CRAFTING", kUiText);
+
+        auto drawCatTab = [&](const UiRect& r, const char* label, CraftCategory cat) {
+            const bool active = (pauseOverlay.craftCategory == cat);
+            const bool hov = r.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
+            pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, active ? kBtnHov : (hov ? glm::vec4{0.15f, 0.15f, 0.18f, 0.88f} : kBtnDef));
+            pushUiBorderRect(uiVerts_, r.x, r.y, r.w, r.h, active ? 2.0f : 1.0f, active ? kSlotSelBorder : (hov ? kBtnBorderHov : kUiBorder));
+            const f32 tw = measureUiTextWidth(label, 1.30f);
+            pushUiText(uiVerts_, r.x + (r.w - tw) * 0.5f, r.y + 8.0f, 1.30f, label, active ? kUiText : kUiTextSub);
+        };
+        drawCatTab(sil.tabAllBtn, "ALL", CraftCategory::All);
+        drawCatTab(sil.tabToolsBtn, "TOOLS", CraftCategory::Tools);
+        drawCatTab(sil.tabMatsBtn, "MATS", CraftCategory::Materials);
+
+        // Filter recipes by selected category
+        std::vector<std::size_t> visibleRecipeIndices;
+        visibleRecipeIndices.reserve(kSurvivalRecipes.size());
+        for (std::size_t ri = 0U; ri < kSurvivalRecipes.size(); ++ri) {
+            if (pauseOverlay.craftCategory == CraftCategory::All ||
+                kSurvivalRecipes[ri].category == pauseOverlay.craftCategory) {
+                visibleRecipeIndices.push_back(ri);
+            }
+        }
+
+        const std::size_t scrollStart = static_cast<std::size_t>(std::max(0, pauseOverlay.craftScroll));
+        for (std::size_t slot = 0U; slot < SurvivalInventoryLayout::kMaxVisibleRecipes; ++slot) {
+            const UiRect& rr = sil.recipeRows[slot];
+            const std::size_t listIdx = scrollStart + slot;
+            if (listIdx >= visibleRecipeIndices.size()) {
+                pushUiRect(uiVerts_, rr.x, rr.y, rr.w, rr.h, glm::vec4{0.05f, 0.05f, 0.06f, 0.38f});
+                pushUiBorderRect(uiVerts_, rr.x, rr.y, rr.w, rr.h, 1.0f, glm::vec4{1.0f, 1.0f, 1.0f, 0.08f});
+                continue;
+            }
+            const std::size_t rIdx = visibleRecipeIndices[listIdx];
+            const CraftRecipe& rec = kSurvivalRecipes[rIdx];
+            const bool craftable = canCraftRecipe(hotbar.slots, pauseOverlay.survivalBackpack, rec);
+            const bool hov = rr.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
+            const bool isHoldingThis = (pauseOverlay.craftingRecipeIndex == static_cast<i32>(rIdx) &&
+                                        pauseOverlay.craftingProgress01 > 0.0f);
+
+            const glm::vec4 rowBg = isHoldingThis
+                ? glm::vec4{0.16f, 0.16f, 0.19f, 0.92f}
+                : (craftable ? (hov ? kBtnHov : kBtnDef) : glm::vec4{0.05f, 0.05f, 0.06f, 0.66f});
+            const glm::vec4 rowBorder = isHoldingThis
+                ? kSlotSelBorder
+                : (craftable ? (hov ? kBtnBorderHov : glm::vec4{1.0f, 1.0f, 1.0f, 0.38f}) : glm::vec4{1.0f, 1.0f, 1.0f, 0.12f});
+            pushUiRect(uiVerts_, rr.x, rr.y, rr.w, rr.h, rowBg);
+
+            // Hold-to-Craft Loading Bar sweeping smoothly across the recipe row!
+            if (isHoldingThis) {
+                const f32 p = std::clamp(pauseOverlay.craftingProgress01, 0.0f, 1.0f);
+                pushUiRect(uiVerts_, rr.x + 1.0f, rr.y + 1.0f, (rr.w - 2.0f) * p, rr.h - 2.0f, glm::vec4{1.0f, 1.0f, 1.0f, 0.16f});
+                pushUiRect(uiVerts_, rr.x + 1.0f, rr.y + rr.h - 6.0f, (rr.w - 2.0f) * p, 5.0f, glm::vec4{1.0f, 1.0f, 1.0f, 0.92f});
+            }
+            pushUiBorderRect(uiVerts_, rr.x, rr.y, rr.w, rr.h, isHoldingThis ? 2.0f : 1.0f, rowBorder);
+
+            // Output Icon Box on left of row
+            const UiRect iconBox{rr.x + 8.0f, rr.y + 8.0f, 46.0f, 46.0f};
+            pushUiRect(uiVerts_, iconBox.x, iconBox.y, iconBox.w, iconBox.h, glm::vec4{0.04f, 0.04f, 0.05f, 0.85f});
+            pushUiBorderRect(uiVerts_, iconBox.x, iconBox.y, iconBox.w, iconBox.h, 1.0f, craftable ? kUiBorder : glm::vec4{1.0f, 1.0f, 1.0f, 0.10f});
+            if (rec.output.isTool() || rec.output.isResource()) {
+                uiToolIcons_.push_back(UiToolIconDraw{
+                    glm::vec2{iconBox.x + iconBox.w * 0.52f, iconBox.y + iconBox.h * 0.52f},
+                    rec.output.isResource() ? 15.0f : 16.5f,
+                    rec.output.tool,
+                    rec.output.metal,
+                    false,
+                });
+            } else if (rec.output.isBlock() && isScaffold(rec.output.block) && scaffoldIconModel_.handleMesh.indexCount > 0U) {
+                uiToolIcons_.push_back(UiToolIconDraw{
+                    glm::vec2{iconBox.x + iconBox.w * 0.5f, iconBox.y + iconBox.h * 0.52f},
+                    15.5f,
+                    ToolKind::None,
+                    MetalType::Flint,
+                    true,
+                });
+            } else if (rec.output.isBlock()) {
+                pushUiIsometricBlockIcon(
+                    uiVerts_,
+                    glm::vec2{iconBox.x + iconBox.w * 0.5f, iconBox.y + iconBox.h * 0.52f},
+                    15.0f,
+                    rec.output.block);
+            }
+
+            // Title + Duration badge
+            const glm::vec4 titleCol = craftable ? kUiText : glm::vec4{0.54f, 0.54f, 0.58f, 0.82f};
+            pushUiText(uiVerts_, rr.x + 62.0f, rr.y + 10.0f, 1.50f, rec.name, titleCol);
+
+            char durBuf[24]{};
+            if (isHoldingThis) {
+                const int pct = static_cast<int>(std::lround(std::clamp(pauseOverlay.craftingProgress01, 0.0f, 1.0f) * 100.0f));
+                std::snprintf(durBuf, sizeof(durBuf), "%d%%", pct);
+            } else {
+                std::snprintf(durBuf, sizeof(durBuf), "%.1FS", rec.craftDurationSec);
+            }
+            const f32 durW = measureUiTextWidth(durBuf, 1.25f);
+            pushUiText(uiVerts_, rr.x + rr.w - durW - 10.0f, rr.y + 11.0f, 1.25f, durBuf, isHoldingThis ? kUiText : kUiTextSub);
+
+            // Ingredients live count line
+            std::string ingLine;
+            for (u8 ii = 0U; ii < rec.ingredientCount; ++ii) {
+                if (ii > 0U) ingLine += "   ";
+                const u32 owned = countCraftIngredient(hotbar.slots, pauseOverlay.survivalBackpack, rec.ingredients[ii]);
+                char part[48]{};
+                std::snprintf(
+                    part,
+                    sizeof(part),
+                    "%s %u/%u",
+                    rec.ingredients[ii].label,
+                    static_cast<unsigned>(owned),
+                    static_cast<unsigned>(rec.ingredients[ii].count));
+                ingLine += part;
+            }
+            const glm::vec4 ingCol = craftable
+                ? glm::vec4{0.84f, 0.88f, 0.84f, 0.94f}
+                : glm::vec4{0.62f, 0.56f, 0.56f, 0.82f};
+            pushUiText(uiVerts_, rr.x + 62.0f, rr.y + 34.0f, 1.18f, ingLine, ingCol);
+        }
+
+        const char* craftHint = (pauseOverlay.craftingRecipeIndex >= 0 && pauseOverlay.craftingProgress01 > 0.0f)
+            ? "CRAFTING... KEEP HOLDING LMB"
+            : "HOLD LMB ON RECIPE TO CRAFT";
+        pushUiText(uiVerts_, sil.craftPanel.x + 18.0f, sil.craftPanel.y + sil.craftPanel.h - 20.0f, 1.20f, craftHint, kUiTextSub);
+    }
+
+    // Flush HUD + Hotbar + Creative/Survival Inventory 2D UI, then render actual 3D .bbmodel tool icons
+    // AND the live 3D Character Portrait cleanly inside their slots BEFORE modal overlays & cursor item!
+    if (!uiToolIcons_.empty() || survivalCharPreviewRect.has_value()) {
+        flushUiVerts(framebufferWidth, framebufferHeight);
+        uiVerts_.clear();
+        if (survivalCharPreviewRect.has_value()) {
+            renderUiPlayerPreview(
+                framebufferWidth,
+                framebufferHeight,
+                *survivalCharPreviewRect,
+                pauseOverlay.mouseX,
+                pauseOverlay.mouseY,
+                pauseOverlay.timeSec,
+                playerState.heldItem,
+                playerState.backHolster);
+        }
+        if (!uiToolIcons_.empty()) {
+            renderUiToolIcons(framebufferWidth, framebufferHeight, uiToolIcons_);
+        }
+    }
+
+    // Floating block icon attached to cursor when dragging a picked block in Creative or Survival Inventory
+    if ((pauseOverlay.mode == MenuScreenMode::CreativeInventory ||
+         pauseOverlay.mode == MenuScreenMode::SurvivalInventory) &&
+        pauseOverlay.cursorItem.isBlock() &&
+        !(isScaffold(pauseOverlay.cursorItem.block) && scaffoldIconModel_.handleMesh.indexCount > 0U) &&
+        pauseOverlay.mouseX >= 0.0f) {
+        pushUiIsometricBlockIcon(
+            uiVerts_,
+            glm::vec2{pauseOverlay.mouseX, pauseOverlay.mouseY},
+            18.0f,
+            pauseOverlay.cursorItem.block);
+        if (pauseOverlay.mode == MenuScreenMode::SurvivalInventory && pauseOverlay.cursorItem.count > 1U) {
+            char qtyBuf[12]{};
+            std::snprintf(qtyBuf, sizeof(qtyBuf), "%u", static_cast<unsigned>(pauseOverlay.cursorItem.count));
+            pushUiText(uiVerts_, pauseOverlay.mouseX + 10.0f, pauseOverlay.mouseY + 8.0f, 1.30f, qtyBuf, kUiText);
+        }
+    }
+
+    // Build Blueprint Selection Overlay (opened via Shift + RMB on ground)
+    if (pauseOverlay.mode == MenuScreenMode::BuildMenu) {
+        constexpr glm::vec4 kDimBackdrop{0.01f, 0.01f, 0.02f, 0.48f};
+        constexpr glm::vec4 kBtnDef{0.09f, 0.09f, 0.11f, 0.80f};
+        constexpr glm::vec4 kBtnHov{0.22f, 0.22f, 0.25f, 0.92f};
+        constexpr glm::vec4 kBtnBorderHov{1.0f, 1.0f, 1.0f, 0.65f};
+
+        pushUiRect(
+            uiVerts_,
+            0.0f,
+            0.0f,
+            static_cast<f32>(framebufferWidth),
+            static_cast<f32>(framebufferHeight),
+            kDimBackdrop);
+
+        const BuildMenuLayout bm = computeBuildMenuLayout(framebufferWidth, framebufferHeight);
+        pushUiRect(uiVerts_, bm.panel.x, bm.panel.y, bm.panel.w, bm.panel.h, kUiBg);
+        pushUiBorderRect(uiVerts_, bm.panel.x, bm.panel.y, bm.panel.w, bm.panel.h, 1.0f, kUiBorder);
+
+        pushUiText(uiVerts_, bm.panel.x + 18.0f, bm.panel.y + 18.0f, 2.0f, "BUILD BLUEPRINT", kUiText);
+        const bool closeHov = bm.closeBtn.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
+        pushUiRect(uiVerts_, bm.closeBtn.x, bm.closeBtn.y, bm.closeBtn.w, bm.closeBtn.h, closeHov ? kBtnHov : kBtnDef);
+        pushUiBorderRect(uiVerts_, bm.closeBtn.x, bm.closeBtn.y, bm.closeBtn.w, bm.closeBtn.h, 1.0f, closeHov ? kBtnBorderHov : kUiBorder);
+        pushUiText(uiVerts_, bm.closeBtn.x + 8.0f, bm.closeBtn.y + 6.0f, 1.5f, "X", kUiText);
+
+        for (std::size_t i = 0; i < kBlueprints.size(); ++i) {
+            const BlueprintDef& def = kBlueprints[i];
+            const UiRect& r = bm.items[i];
+            const bool hov = r.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
+            pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, hov ? kBtnHov : kBtnDef);
+            pushUiBorderRect(uiVerts_, r.x, r.y, r.w, r.h, 1.0f, hov ? kBtnBorderHov : kUiBorder);
+            pushUiText(uiVerts_, r.x + 14.0f, r.y + 12.0f, 1.85f, def.name, kUiText);
+            pushUiText(uiVerts_, r.x + 14.0f, r.y + 36.0f, 1.35f, def.recipeLabel, kUiTextSub);
+        }
+
+        const f32 footerY = bm.panel.y + bm.panel.h - 24.0f;
+        pushUiText(
+            uiVerts_,
+            bm.panel.x + 18.0f,
+            footerY,
+            1.35f,
+            "CLICK TO PLACE GHOST  /  RMB WITH MATERIALS TO BUILD  /  ESC",
+            kUiTextSub);
+    }
+
+    // Schematic Editor Mode status bar & toast notifications
+    if (pauseOverlay.schematicMode && !pauseOverlay.hideHud) {
+        constexpr f32 kHintScale = 1.45f;
+        const std::string_view hint = "SCHEMATIC EDITOR  |  [E] BLOCKS  |  [F6] SAVE  |  [F7] LOAD  |  [F8] CLEAR";
+        const f32 hw = measureUiTextWidth(hint, kHintScale) + 22.0f;
+        const f32 hintH = 26.0f;
+        const f32 hx = (static_cast<f32>(framebufferWidth) - hw) * 0.5f;
+        const f32 hy = static_cast<f32>(framebufferHeight) - 104.0f;
+        pushUiRect(uiVerts_, hx, hy, hw, hintH, kUiBg);
+        pushUiBorderRect(uiVerts_, hx, hy, hw, hintH, 1.0f, kUiBorder);
+        pushUiText(uiVerts_, hx + 11.0f, hy + 8.0f, kHintScale, hint, kUiText);
+    }
+    if (!pauseOverlay.toastMessage.empty() && !pauseOverlay.hideHud) {
+        constexpr f32 kToastScale = 1.65f;
+        const f32 tw = measureUiTextWidth(pauseOverlay.toastMessage, kToastScale) + 26.0f;
+        const f32 th = 30.0f;
+        const f32 tx = (static_cast<f32>(framebufferWidth) - tw) * 0.5f;
+        const f32 ty = static_cast<f32>(framebufferHeight) - (pauseOverlay.schematicMode ? 140.0f : 108.0f);
+        pushUiRect(uiVerts_, tx, ty, tw, th, kUiBg);
+        pushUiBorderRect(uiVerts_, tx, ty, tw, th, 1.0f, glm::vec4{1.0f, 1.0f, 1.0f, 0.55f});
+        pushUiText(uiVerts_, tx + 13.0f, ty + 9.0f, kToastScale, pauseOverlay.toastMessage, kUiText);
+    }
+
+    // Save Schematic Modal (opened via [F6] in Schematic Editor)
+    if (pauseOverlay.mode == MenuScreenMode::SaveSchematic) {
+        constexpr glm::vec4 kDimBackdrop{0.01f, 0.01f, 0.02f, 0.52f};
+        constexpr glm::vec4 kBtnDef{0.09f, 0.09f, 0.11f, 0.80f};
+        constexpr glm::vec4 kBtnHov{0.22f, 0.22f, 0.25f, 0.92f};
+        constexpr glm::vec4 kBtnBorderHov{1.0f, 1.0f, 1.0f, 0.65f};
+
+        pushUiRect(uiVerts_, 0.0f, 0.0f, static_cast<f32>(framebufferWidth), static_cast<f32>(framebufferHeight), kDimBackdrop);
+        const SaveSchematicLayout sl = computeSaveSchematicLayout(framebufferWidth, framebufferHeight);
+        pushUiRect(uiVerts_, sl.panel.x, sl.panel.y, sl.panel.w, sl.panel.h, kUiBg);
+        pushUiBorderRect(uiVerts_, sl.panel.x, sl.panel.y, sl.panel.w, sl.panel.h, 1.0f, kUiBorder);
+        pushUiText(uiVerts_, sl.panel.x + 18.0f, sl.panel.y + 18.0f, 2.0f, "SAVE SCHEMATIC", kUiText);
+
+        const bool closeHov = sl.closeBtn.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
+        pushUiRect(uiVerts_, sl.closeBtn.x, sl.closeBtn.y, sl.closeBtn.w, sl.closeBtn.h, closeHov ? kBtnHov : kBtnDef);
+        pushUiBorderRect(uiVerts_, sl.closeBtn.x, sl.closeBtn.y, sl.closeBtn.w, sl.closeBtn.h, 1.0f, closeHov ? kBtnBorderHov : kUiBorder);
+        pushUiText(uiVerts_, sl.closeBtn.x + 8.0f, sl.closeBtn.y + 6.0f, 1.5f, "X", kUiText);
+
+        pushUiRect(uiVerts_, sl.inputBox.x, sl.inputBox.y, sl.inputBox.w, sl.inputBox.h, kBtnDef);
+        pushUiBorderRect(uiVerts_, sl.inputBox.x, sl.inputBox.y, sl.inputBox.w, sl.inputBox.h, 1.0f, kBtnBorderHov);
+        const bool blinkOn = (std::fmod(pauseOverlay.timeSec, 1.0f) < 0.55f);
+        char nameBuf[96]{};
+        if (pauseOverlay.schematicNameInput.empty()) {
+            std::snprintf(nameBuf, sizeof(nameBuf), "TYPE NAME (E.G. HOUSE)...%s", blinkOn ? "-" : "");
+            pushUiText(uiVerts_, sl.inputBox.x + 10.0f, sl.inputBox.y + 13.0f, kScaleSub, nameBuf, kUiTextSub);
+        } else {
+            const std::size_t nLen = std::min<std::size_t>(pauseOverlay.schematicNameInput.size(), 40U);
+            std::snprintf(nameBuf, sizeof(nameBuf), "%.*s.VSCHEM%s", static_cast<int>(nLen), pauseOverlay.schematicNameInput.data(), blinkOn ? "-" : "");
+            pushUiText(uiVerts_, sl.inputBox.x + 10.0f, sl.inputBox.y + 13.0f, kScaleSub, nameBuf, kUiText);
+        }
+
+        auto drawModalBtn = [&](const UiRect& r, std::string_view label) {
+            const bool hov = r.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
+            pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, hov ? kBtnHov : kBtnDef);
+            pushUiBorderRect(uiVerts_, r.x, r.y, r.w, r.h, 1.0f, hov ? kBtnBorderHov : kUiBorder);
+            const f32 tw = measureUiTextWidth(label, 1.85f);
+            pushUiText(uiVerts_, r.x + (r.w - tw) * 0.5f, r.y + (r.h - 13.0f) * 0.5f, 1.85f, label, kUiText);
+        };
+        drawModalBtn(sl.saveBtn, "SAVE");
+        drawModalBtn(sl.cancelBtn, "CANCEL");
+    }
+
+    // Load Schematic Picker (opened via [F7] in Schematic Editor OR normal gameplay!)
+    if (pauseOverlay.mode == MenuScreenMode::LoadSchematic) {
+        constexpr glm::vec4 kDimBackdrop{0.01f, 0.01f, 0.02f, 0.52f};
+        constexpr glm::vec4 kBtnDef{0.09f, 0.09f, 0.11f, 0.80f};
+        constexpr glm::vec4 kBtnHov{0.22f, 0.22f, 0.25f, 0.92f};
+        constexpr glm::vec4 kBtnBorderHov{1.0f, 1.0f, 1.0f, 0.65f};
+
+        pushUiRect(uiVerts_, 0.0f, 0.0f, static_cast<f32>(framebufferWidth), static_cast<f32>(framebufferHeight), kDimBackdrop);
+        const LoadSchematicLayout ll = computeLoadSchematicLayout(framebufferWidth, framebufferHeight);
+        pushUiRect(uiVerts_, ll.panel.x, ll.panel.y, ll.panel.w, ll.panel.h, kUiBg);
+        pushUiBorderRect(uiVerts_, ll.panel.x, ll.panel.y, ll.panel.w, ll.panel.h, 1.0f, kUiBorder);
+        pushUiText(uiVerts_, ll.panel.x + 18.0f, ll.panel.y + 18.0f, 2.0f, "LOAD SCHEMATIC", kUiText);
+
+        const bool closeHov = ll.closeBtn.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
+        pushUiRect(uiVerts_, ll.closeBtn.x, ll.closeBtn.y, ll.closeBtn.w, ll.closeBtn.h, closeHov ? kBtnHov : kBtnDef);
+        pushUiBorderRect(uiVerts_, ll.closeBtn.x, ll.closeBtn.y, ll.closeBtn.w, ll.closeBtn.h, 1.0f, closeHov ? kBtnBorderHov : kUiBorder);
+        pushUiText(uiVerts_, ll.closeBtn.x + 8.0f, ll.closeBtn.y + 6.0f, 1.5f, "X", kUiText);
+
+        if (pauseOverlay.schematicFiles.empty()) {
+            pushUiText(uiVerts_, ll.panel.x + 18.0f, ll.panel.y + 72.0f, kScaleSub, "NO .VSCHEM FILES IN SCHEMATICS/", kUiTextSub);
+            pushUiText(uiVerts_, ll.panel.x + 18.0f, ll.panel.y + 98.0f, 1.35f, "BUILD IN SCHEMATIC MODE AND PRESS F6 TO SAVE", kUiTextSub);
+        } else {
+            const std::size_t count = std::min(pauseOverlay.schematicFiles.size(), LoadSchematicLayout::kMaxVisible);
+            for (std::size_t i = 0; i < count; ++i) {
+                const UiRect& r = ll.rows[i];
+                const bool hov = r.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
+                pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, hov ? kBtnHov : kBtnDef);
+                pushUiBorderRect(uiVerts_, r.x, r.y, r.w, r.h, 1.0f, hov ? kBtnBorderHov : kUiBorder);
+                pushUiText(uiVerts_, r.x + 14.0f, r.y + 13.0f, 1.75f, pauseOverlay.schematicFiles[i], kUiText);
+            }
+        }
+        pushUiText(uiVerts_, ll.panel.x + 18.0f, ll.panel.y + ll.panel.h - 24.0f, 1.35f, "CLICK SCHEMATIC TO PASTE IN WORLD  /  ESC CLOSE", kUiTextSub);
+    }
+
+    // Top-Down Architect Toolbar Overlay ([M] mode): Tool selector + Reroll + Delete + Undo/Redo + Bottom Guide
+    if (pauseOverlay.mode == MenuScreenMode::None && pauseOverlay.topDownArchitectActive) {
+        constexpr glm::vec4 kBtnDef{0.09f, 0.09f, 0.11f, 0.84f};
+        constexpr glm::vec4 kBtnHov{0.22f, 0.22f, 0.25f, 0.94f};
+        constexpr glm::vec4 kBtnSel{0.28f, 0.28f, 0.32f, 0.96f};
+        constexpr glm::vec4 kBtnBorderSel{1.0f, 1.0f, 1.0f, 0.92f};
+        constexpr glm::vec4 kBtnBorderHov{1.0f, 1.0f, 1.0f, 0.65f};
+
+        const ArchitectToolbarLayout tb = computeArchitectToolbarLayout(framebufferWidth, framebufferHeight);
+        pushUiRect(uiVerts_, tb.bar.x, tb.bar.y, tb.bar.w, tb.bar.h, kUiBg);
+        pushUiBorderRect(uiVerts_, tb.bar.x, tb.bar.y, tb.bar.w, tb.bar.h, 1.0f, kUiBorder);
+
+        auto drawToolBtn = [&](const UiRect& r, std::string_view label, bool selected, bool enabled) {
+            const bool hov = enabled && r.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
+            const glm::vec4 bg = selected ? kBtnSel : (hov ? kBtnHov : kBtnDef);
+            const glm::vec4 bd = selected ? kBtnBorderSel : (hov ? kBtnBorderHov : kUiBorder);
+            pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, bg);
+            pushUiBorderRect(uiVerts_, r.x, r.y, r.w, r.h, selected ? 2.0f : 1.0f, bd);
+            constexpr f32 kSc = 1.45f;
+            const f32 tw = measureUiTextWidth(label, kSc);
+            const f32 th = 7.0f * kSc;
+            pushUiText(
+                uiVerts_,
+                r.x + (r.w - tw) * 0.5f,
+                r.y + (r.h - th) * 0.5f,
+                kSc,
+                label,
+                enabled ? kUiText : glm::vec4{0.52f, 0.52f, 0.54f, 0.65f});
+        };
+
+        drawToolBtn(tb.castleBtn,   "1 CASTLE",   pauseOverlay.activeArchitectTool == StructureKind::MedievalCastle, true);
+        drawToolBtn(tb.farmlandBtn, "2 FARMLAND", pauseOverlay.activeArchitectTool == StructureKind::Farmland, true);
+        drawToolBtn(tb.villageBtn,  "3 VILLAGE",  pauseOverlay.activeArchitectTool == StructureKind::MedievalVillage, true);
+        drawToolBtn(tb.rerollBtn,   "REROLL R",   false, pauseOverlay.hasSelectedStroke);
+        drawToolBtn(tb.deleteBtn,   "DEL ZONE",   false, pauseOverlay.hasSelectedStroke);
+        drawToolBtn(tb.undoBtn,     "UNDO",       false, pauseOverlay.activeStrokeCount > 0U);
+        drawToolBtn(tb.redoBtn,     "REDO",       false, true);
+        drawToolBtn(tb.exitBtn,     "EXIT M",     false, true);
+
+        // Clean bottom control strip
+        const char* guide =
+            "ARCHITECT MODE: LMB MARK NODE / DRAG HANDLE  |  CLICK #1 CLOSE LOOP  |  RMB/ENTER BUILD  |  WASD PAN  |  WHEEL ZOOM";
+        const f32 gw = measureUiTextWidth(guide, 1.35f);
+        const f32 gPadX = 16.0f;
+        const f32 gh = 28.0f;
+        const f32 gx = cx - (gw + gPadX * 2.0f) * 0.5f;
+        const f32 gy = static_cast<f32>(framebufferHeight) - gh - 14.0f;
+        pushUiRect(uiVerts_, gx, gy, gw + gPadX * 2.0f, gh, kUiBg);
+        pushUiBorderRect(uiVerts_, gx, gy, gw + gPadX * 2.0f, gh, 1.0f, kUiBorder);
+        pushUiText(uiVerts_, gx + gPadX, gy + 9.0f, 1.35f, guide, kUiTextSub);
+    }
+
+    // Hold-[R] 7-Way Radial Placement Mode Wheel (Full / Slab / Wall / Pillar / Vert Slab / Stair / Roof)
+    if (pauseOverlay.mode == MenuScreenMode::None &&
+        pauseOverlay.radialWheelOpen &&
+        isSolidBlock(pauseOverlay.radialWheelBlock)) {
+        constexpr f32 kPi = 3.14159265359f;
+        constexpr f32 kStep = (2.0f * kPi) / static_cast<f32>(kPlacementModeCount);
+        constexpr f32 kHalfSector = kStep * 0.5f;
+        constexpr f32 kGap = 0.028f;
+        constexpr f32 kInnerR = 58.0f;
+        constexpr f32 kOuterR = 176.0f;
+        constexpr f32 kHoverBoost = 8.0f;
+        constexpr glm::vec4 kWheelDim{0.01f, 0.01f, 0.02f, 0.30f};
+        constexpr glm::vec4 kWedgeDef{0.04f, 0.04f, 0.06f, 0.84f};
+        constexpr glm::vec4 kWedgeCur{0.10f, 0.10f, 0.13f, 0.88f};
+        constexpr glm::vec4 kWedgeHov{0.22f, 0.22f, 0.25f, 0.94f};
+        constexpr glm::vec4 kBorderHov{1.0f, 1.0f, 1.0f, 0.94f};
+        constexpr glm::vec4 kBorderCur{1.0f, 1.0f, 1.0f, 0.56f};
+
+        pushUiRect(
+            uiVerts_,
+            0.0f,
+            0.0f,
+            static_cast<f32>(framebufferWidth),
+            static_cast<f32>(framebufferHeight),
+            kWheelDim);
+
+        const glm::vec2 wheelCenter{cx, cy};
+        const i32 activeMode = blockPlacementModeIndex(pauseOverlay.radialWheelBlock);
+        const BlockId baseMat = baseBlock(pauseOverlay.radialWheelBlock);
+
+        struct RadialOption {
+            const char* label;
+            BlockId previewBlock;
+        };
+        const std::array<RadialOption, 7> options{{
+            {"FULL",      baseMat},
+            {"SLAB",      makeSlab(baseMat)},
+            {"WALL",      makeWall(baseMat, false)},
+            {"PILLAR",    makePillar(baseMat)},
+            {"VERT SLAB", makeVertSlab(baseMat, BlockShape::VertSlabNorth)},
+            {"STAIR",     makeStair(baseMat, BlockShape::StairNorth)},
+            {"ROOF",      makeRoof(baseMat, BlockShape::RoofNorth)},
+        }};
+
+        for (i32 i = 0; i < kPlacementModeCount; ++i) {
+            const RadialOption& opt = options[static_cast<std::size_t>(i)];
+            const f32 centerAng = -kPi * 0.5f + static_cast<f32>(i) * kStep;
+            const bool hovered = (pauseOverlay.radialWheelHovered == i);
+            const bool current = (activeMode == i);
+            const f32 a0 = centerAng - kHalfSector + kGap;
+            const f32 a1 = centerAng + kHalfSector - kGap;
+            const f32 rOut = kOuterR + (hovered ? kHoverBoost : 0.0f);
+            const glm::vec4 fill = hovered ? kWedgeHov : (current ? kWedgeCur : kWedgeDef);
+            const glm::vec4 bdr = hovered ? kBorderHov : (current ? kBorderCur : kUiBorder);
+            pushUiAnnularWedge(uiVerts_, wheelCenter, kInnerR, rOut, a0, a1, 12, fill, bdr, hovered ? 2.0f : 1.15f);
+
+            const f32 iconR = (kInnerR + rOut) * 0.52f;
+            const glm::vec2 slotPos = wheelCenter + glm::vec2{std::cos(centerAng), std::sin(centerAng)} * iconR;
+            pushUiIsometricBlockIcon(uiVerts_, slotPos + glm::vec2{0.0f, -8.0f}, hovered ? 17.5f : 15.5f, opt.previewBlock);
+
+            constexpr f32 kLblScale = 1.25f;
+            const f32 lw = measureUiTextWidth(opt.label, kLblScale);
+            pushUiText(
+                uiVerts_,
+                slotPos.x - lw * 0.5f,
+                slotPos.y + 15.0f,
+                kLblScale,
+                opt.label,
+                hovered ? kUiText : kUiTextSub);
+        }
+
+        // Center hub circle with active/hovered mode title and directional pointer
+        const i32 shownIdx = (pauseOverlay.radialWheelHovered >= 0 && pauseOverlay.radialWheelHovered < kPlacementModeCount)
+            ? pauseOverlay.radialWheelHovered
+            : activeMode;
+        pushUiCircle(uiVerts_, wheelCenter, kInnerR - 7.0f, 28, kUiBg, kUiBorder, 1.5f);
+
+        const glm::vec2 off = pauseOverlay.radialCursorOffset;
+        const f32 offLen = std::sqrt(off.x * off.x + off.y * off.y);
+        if (offLen > 6.0f) {
+            const f32 clampLen = std::min(offLen, kInnerR - 12.0f);
+            const glm::vec2 dir = off / offLen;
+            const glm::vec2 tip = wheelCenter + dir * clampLen;
+            pushUiThickSegment(uiVerts_, wheelCenter, tip, 2.0f, glm::vec4{1.0f, 1.0f, 1.0f, 0.72f});
+            pushUiCircle(uiVerts_, tip, 3.8f, 10, kUiText, kUiText, 0.0f);
+        }
+
+        const char* hubTitle = options[static_cast<std::size_t>(shownIdx)].label;
+        constexpr f32 kHubScale = 1.35f;
+        const f32 hw = measureUiTextWidth(hubTitle, kHubScale);
+        pushUiText(uiVerts_, wheelCenter.x - hw * 0.5f, wheelCenter.y - 5.0f, kHubScale, hubTitle, kUiText);
+
+        // Concise monochrome instruction pill below wheel
+        const std::string_view hint = "MOVE MOUSE TO SELECT SHAPE  |  RELEASE [R] TO APPLY";
+        constexpr f32 kHintScale = 1.35f;
+        const f32 tw = measureUiTextWidth(hint, kHintScale) + 22.0f;
+        const f32 th = 26.0f;
+        const f32 tx = cx - tw * 0.5f;
+        const f32 ty = cy + kOuterR + 24.0f;
+        pushUiRect(uiVerts_, tx, ty, tw, th, kUiBg);
+        pushUiBorderRect(uiVerts_, tx, ty, tw, th, 1.0f, kUiBorder);
+        pushUiText(uiVerts_, tx + 11.0f, ty + 8.0f, kHintScale, hint, kUiTextSub);
     }
 
     // Pause Overlay (when ESC is pressed during gameplay)
@@ -3034,11 +6696,137 @@ void Renderer::renderHud(
         };
 
         drawPauseBtn(layout.resumeBtn, "RESUME");
-        drawPauseBtn(layout.mainMenuBtn, "MAIN MENU");
+        drawPauseBtn(layout.mainMenuBtn, pauseOverlay.hasSavedWorld ? "SAVE & MAIN MENU" : "MAIN MENU");
         drawPauseBtn(layout.exitBtn, "EXIT");
     }
 
+    // Survival Death & Respawn Overlay
+    if (pauseOverlay.mode == MenuScreenMode::DeadRespawn) {
+        constexpr glm::vec4 kDeathDim{0.08f, 0.01f, 0.01f, 0.62f};
+        constexpr glm::vec4 kBtnDef{0.09f, 0.09f, 0.11f, 0.84f};
+        constexpr glm::vec4 kBtnHov{0.22f, 0.22f, 0.25f, 0.94f};
+        constexpr glm::vec4 kBtnBorderHov{1.0f, 1.0f, 1.0f, 0.72f};
+
+        pushUiRect(uiVerts_, 0.0f, 0.0f, static_cast<f32>(framebufferWidth), static_cast<f32>(framebufferHeight), kDeathDim);
+        const RespawnOverlayLayout rl = computeRespawnOverlayLayout(framebufferWidth, framebufferHeight);
+        pushUiRect(uiVerts_, rl.panel.x, rl.panel.y, rl.panel.w, rl.panel.h, kUiBg);
+        pushUiBorderRect(uiVerts_, rl.panel.x, rl.panel.y, rl.panel.w, rl.panel.h, 1.0f, kUiBorder);
+
+        const std::string_view diedTitle = "YOU DIED";
+        pushUiText(uiVerts_, rl.panel.x + (rl.panel.w - measureUiTextWidth(diedTitle, 2.6f)) * 0.5f, rl.panel.y + 28.0f, 2.6f, diedTitle, kUiText);
+
+        const std::string_view reasonStr = (pauseOverlay.deathReason != nullptr) ? pauseOverlay.deathReason : "SURVIVAL ENDED";
+        pushUiText(uiVerts_, rl.panel.x + (rl.panel.w - measureUiTextWidth(reasonStr, 1.35f)) * 0.5f, rl.panel.y + 70.0f, 1.35f, reasonStr, kUiTextSub);
+
+        auto drawDeathBtn = [&](const UiRect& r, std::string_view label) {
+            const bool hov = r.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
+            pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, hov ? kBtnHov : kBtnDef);
+            pushUiBorderRect(uiVerts_, r.x, r.y, r.w, r.h, 1.0f, hov ? kBtnBorderHov : kUiBorder);
+            const f32 tw = measureUiTextWidth(label, 1.85f);
+            pushUiText(uiVerts_, r.x + (r.w - tw) * 0.5f, r.y + (r.h - 13.0f) * 0.5f, 1.85f, label, kUiText);
+        };
+        drawDeathBtn(rl.respawnBtn, "RESPAWN");
+        drawDeathBtn(rl.mainMenuBtn, pauseOverlay.hasSavedWorld ? "SAVE & MAIN MENU" : "MAIN MENU");
+    }
+
+    // In-Game Monochrome Command Console ([/] or [Enter]) + recent command log
+    if (pauseOverlay.mode == MenuScreenMode::None &&
+        (pauseOverlay.consoleOpen || (!pauseOverlay.consoleLog.empty() && pauseOverlay.consoleLogVisibleSec > 0.05f))) {
+        constexpr f32 kConW = 540.0f;
+        constexpr f32 kInputH = 30.0f;
+        const f32 conX = 16.0f;
+        const f32 inputY = static_cast<f32>(framebufferHeight) - 118.0f;
+
+        // Recent console log lines above the input bar
+        if (!pauseOverlay.consoleLog.empty()) {
+            const f32 lineH = 18.0f;
+            const std::size_t maxLines = pauseOverlay.consoleOpen ? 6U : 3U;
+            const std::size_t count = std::min(pauseOverlay.consoleLog.size(), maxLines);
+            const f32 logH = static_cast<f32>(count) * lineH + 10.0f;
+            const f32 logY = inputY - logH - 6.0f;
+            const f32 fade = pauseOverlay.consoleOpen
+                ? 1.0f
+                : std::clamp(pauseOverlay.consoleLogVisibleSec / 1.5f, 0.0f, 1.0f);
+            pushUiRect(uiVerts_, conX, logY, kConW, logH, glm::vec4{kUiBg.r, kUiBg.g, kUiBg.b, kUiBg.a * fade});
+            pushUiBorderRect(uiVerts_, conX, logY, kConW, logH, 1.0f, glm::vec4{kUiBorder.r, kUiBorder.g, kUiBorder.b, kUiBorder.a * fade});
+            const std::size_t startI = pauseOverlay.consoleLog.size() - count;
+            for (std::size_t i = 0U; i < count; ++i) {
+                pushUiText(
+                    uiVerts_,
+                    conX + 8.0f,
+                    logY + 6.0f + static_cast<f32>(i) * lineH,
+                    1.15f,
+                    pauseOverlay.consoleLog[startI + i],
+                    glm::vec4{kUiText.r, kUiText.g, kUiText.b, kUiText.a * fade});
+            }
+        }
+
+        // Active command input box
+        if (pauseOverlay.consoleOpen) {
+            pushUiRect(uiVerts_, conX, inputY, kConW, kInputH, kUiBg);
+            pushUiBorderRect(uiVerts_, conX, inputY, kConW, kInputH, 1.2f, glm::vec4{1.0f, 1.0f, 1.0f, 0.56f});
+            const bool blinkOn = (std::fmod(pauseOverlay.timeSec, 0.9f) < 0.5f);
+            char cmdLine[128]{};
+            std::snprintf(
+                cmdLine,
+                sizeof(cmdLine),
+                "> %.*s%s",
+                static_cast<int>(std::min<std::size_t>(pauseOverlay.consoleInput.size(), 96U)),
+                pauseOverlay.consoleInput.data(),
+                blinkOn ? "_" : "");
+            pushUiText(uiVerts_, conX + 8.0f, inputY + 8.0f, 1.35f, cmdLine, kUiText);
+            pushUiText(
+                uiVerts_,
+                conX + 4.0f,
+                inputY + kInputH + 5.0f,
+                1.05f,
+                "ENTER: RUN   TAB: AUTOCOMPLETE   ESC: CLOSE   EX: summon skeleton_warrior",
+                kUiTextSub);
+        }
+    }
+
     flushUiVerts(framebufferWidth, framebufferHeight);
+
+    // Floating 3D tool / resource / scaffold icon attached to cursor on top of everything when dragging
+    if ((pauseOverlay.mode == MenuScreenMode::CreativeInventory ||
+         pauseOverlay.mode == MenuScreenMode::SurvivalInventory) &&
+        pauseOverlay.mouseX >= 0.0f) {
+        if (pauseOverlay.cursorItem.isTool() || pauseOverlay.cursorItem.isResource()) {
+            const std::array<UiToolIconDraw, 1> cursorTool{{
+                UiToolIconDraw{
+                    glm::vec2{pauseOverlay.mouseX, pauseOverlay.mouseY},
+                    pauseOverlay.cursorItem.isResource() ? 17.5f : 19.0f,
+                    pauseOverlay.cursorItem.tool,
+                    pauseOverlay.cursorItem.metal,
+                    false,
+                },
+            }};
+            renderUiToolIcons(framebufferWidth, framebufferHeight, cursorTool);
+        } else if (pauseOverlay.cursorItem.isBlock() &&
+                   isScaffold(pauseOverlay.cursorItem.block) &&
+                   scaffoldIconModel_.handleMesh.indexCount > 0U) {
+            const std::array<UiToolIconDraw, 1> cursorScaff{{
+                UiToolIconDraw{
+                    glm::vec2{pauseOverlay.mouseX, pauseOverlay.mouseY},
+                    18.0f,
+                    ToolKind::None,
+                    MetalType::Flint,
+                    true,
+                },
+            }};
+            renderUiToolIcons(framebufferWidth, framebufferHeight, cursorScaff);
+        }
+        if (pauseOverlay.mode == MenuScreenMode::SurvivalInventory &&
+            (pauseOverlay.cursorItem.isResource() ||
+             (pauseOverlay.cursorItem.isBlock() && isScaffold(pauseOverlay.cursorItem.block))) &&
+            pauseOverlay.cursorItem.count > 1U) {
+            uiVerts_.clear();
+            char qtyBuf[12]{};
+            std::snprintf(qtyBuf, sizeof(qtyBuf), "%u", static_cast<unsigned>(pauseOverlay.cursorItem.count));
+            pushUiText(uiVerts_, pauseOverlay.mouseX + 10.0f, pauseOverlay.mouseY + 8.0f, 1.30f, qtyBuf, kUiText);
+            flushUiVerts(framebufferWidth, framebufferHeight);
+        }
+    }
 }
 
 } // namespace voxel

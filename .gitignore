@@ -2,6 +2,9 @@ build/
 .vs/
 .vscode/
 .cache/
+worlds/
+smoke_out.txt
+smoke_err.txt
 *.user
 *.suo
 *.log

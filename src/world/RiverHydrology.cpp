@@ -11,10 +11,10 @@ namespace voxel {
 
 namespace {
 
-constexpr i32 kPadMeters = 128; // +128m border overlap so regions connect seamlessly
+constexpr i32 kPadMeters = 256; // +256m border overlap (512m shared watershed) so rivers & lakes connect seamlessly!
 constexpr i32 kPadCells = kPadMeters / kRiverGridStep;
 constexpr i32 kCoreCells = kRiverRegionSize / kRiverGridStep;
-constexpr i32 kGridDim = kCoreCells + kPadCells * 2; // 96 x 96 coarse cells
+constexpr i32 kGridDim = kCoreCells + kPadCells * 2; // 128 x 128 coarse cells
 constexpr i32 kGridTotal = kGridDim * kGridDim;
 
 constexpr std::array<std::pair<i32, i32>, 8> kD8Offsets{{

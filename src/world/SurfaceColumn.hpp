@@ -41,9 +41,10 @@ struct SurfaceColumn {
     std::array<f32, static_cast<std::size_t>(kChunkArea)> waterFoam{};
     std::array<glm::vec2, static_cast<std::size_t>(kChunkArea)> waterFlowXZ{};
 
-    // 1-cell padded [-1..kChunkSize] water heights/flags so WaterMesher has zero chunk-boundary seams
+    // 1-cell padded [-1..kChunkSize] water heights/depths/flags so WaterMesher has zero chunk-boundary seams
     std::array<u8, static_cast<std::size_t>(kWaterPadDim * kWaterPadDim)> paddedHasWater{};
     std::array<f32, static_cast<std::size_t>(kWaterPadDim * kWaterPadDim)> paddedWaterY{};
+    std::array<f32, static_cast<std::size_t>(kWaterPadDim * kWaterPadDim)> paddedWaterDepth{};
 
     [[nodiscard]] static constexpr std::size_t indexOf(i32 lx, i32 lz) noexcept {
         return static_cast<std::size_t>(lx + lz * kChunkSize);
@@ -114,6 +115,116 @@ struct SurfaceColumn {
             weirdness[idx],
             forestDensity[idx],
             surfaceFloatY[idx]);
+    }
+
+    /// Continuous Climate-Space Soil Tinting (smoothly matches earth/humus/peat/ochre across all biomes).
+    [[nodiscard]] static inline glm::vec3 computeContinuousSoilTint(
+        f32 temp,
+        f32 moist,
+        f32 weirdnessVal,
+        f32 forestDens,
+        f32 elevY) noexcept {
+        const f32 t = std::clamp(temp, 0.0f, 1.0f);
+        const f32 m = std::clamp(moist, 0.0f, 1.0f);
+        const f32 f = std::clamp(forestDens, 0.0f, 1.0f);
+
+        const glm::vec3 alpineEarth{0.86f, 0.88f, 0.91f};  // Cold + Dry (Permafrost / Tundra slate)
+        const glm::vec3 borealHumus{0.82f, 0.80f, 0.77f};  // Cold + Wet (Acidic Taiga / Redwood)
+        const glm::vec3 aridOchre{1.13f, 1.03f, 0.85f};    // Warm + Dry (Savanna / Desert edge)
+        const glm::vec3 fertileLoam{1.00f, 0.98f, 0.94f};  // Warm + Wet (Meadow / Temperate)
+
+        const glm::vec3 dry = alpineEarth + (aridOchre - alpineEarth) * t;
+        const glm::vec3 wet = borealHumus + (fertileLoam - borealHumus) * t;
+        glm::vec3 col = dry + (wet - dry) * m;
+
+        // Swamp dark olive-peat soil
+        const f32 marshW = (1.0f - smooth01(4.0f, 16.0f, elevY)) * smooth01(0.60f, 0.78f, m) * smooth01(0.24f, 0.44f, t);
+        col = col + (glm::vec3{0.73f, 0.75f, 0.67f} - col) * (marshW * 0.70f);
+
+        // Badlands iron-oxide warm terracotta soil
+        const f32 badlandsW = smooth01(0.58f, 0.78f, t) * (1.0f - smooth01(0.22f, 0.40f, m)) * smooth01(-0.08f, -0.35f, weirdnessVal);
+        col = col + (glm::vec3{1.15f, 0.86f, 0.74f} - col) * (badlandsW * 0.65f);
+
+        // Autumn Forest warm russet woodland soil
+        const f32 autumnW = smooth01(-0.12f, -0.45f, weirdnessVal) *
+                            smooth01(0.28f, 0.48f, t) * (1.0f - smooth01(0.56f, 0.72f, t)) *
+                            smooth01(0.38f, 0.62f, m);
+        col = col + (glm::vec3{1.06f, 0.93f, 0.82f} - col) * (autumnW * 0.48f);
+
+        // Dense canopy cool dark humus
+        col = col + (glm::vec3{0.84f, 0.82f, 0.78f} - col) * (f * 0.25f);
+        return col;
+    }
+
+    [[nodiscard]] glm::vec3 soilTintAt(i32 lx, i32 lz) const noexcept {
+        const std::size_t idx = indexOf(
+            std::clamp(lx, 0, kChunkSize - 1),
+            std::clamp(lz, 0, kChunkSize - 1));
+        return computeContinuousSoilTint(
+            temperature[idx],
+            moisture[idx],
+            weirdness[idx],
+            forestDensity[idx],
+            surfaceFloatY[idx]);
+    }
+
+    /// Continuous Climate-Space Water Tint (glacial teal, swamp peat, forest stream, silty desert, deep ocean).
+    [[nodiscard]] static inline glm::vec3 computeContinuousWaterTint(
+        f32 temp,
+        f32 moist,
+        f32 weirdnessVal,
+        f32 elevY,
+        f32 depth,
+        BiomeId biomeId) noexcept {
+        const f32 t = std::clamp(temp, 0.0f, 1.0f);
+        const f32 m = std::clamp(moist, 0.0f, 1.0f);
+
+        const glm::vec3 glacialTeal{0.11f, 0.25f, 0.28f};  // Cold + Dry (Alpine / SnowPeaks tarn)
+        const glm::vec3 forestStream{0.10f, 0.19f, 0.17f}; // Cold + Wet (Taiga / Redwood tannin-emerald)
+        const glm::vec3 oasisJade{0.20f, 0.23f, 0.16f};    // Warm + Dry (Desert / Savanna)
+        const glm::vec3 riverOlive{0.13f, 0.22f, 0.19f};   // Warm + Wet (Meadow / Temperate)
+
+        const glm::vec3 dry = glacialTeal + (oasisJade - glacialTeal) * t;
+        const glm::vec3 wet = forestStream + (riverOlive - forestStream) * t;
+        glm::vec3 col = dry + (wet - dry) * m;
+
+        // Swamp murky olive-peat wetland water
+        const f32 marshW = (1.0f - smooth01(4.0f, 16.0f, elevY)) * smooth01(0.58f, 0.78f, m) * smooth01(0.24f, 0.44f, t);
+        col = col + (glm::vec3{0.17f, 0.19f, 0.10f} - col) * (marshW * 0.78f);
+
+        // Badlands silty ochre canyon river
+        const f32 badlandsW = smooth01(0.58f, 0.78f, t) * (1.0f - smooth01(0.22f, 0.40f, m)) * smooth01(-0.08f, -0.35f, weirdnessVal);
+        col = col + (glm::vec3{0.23f, 0.18f, 0.13f} - col) * (badlandsW * 0.70f);
+
+        // High-altitude glacial lake brilliance
+        const f32 alpineW = smooth01(55.0f, 115.0f, elevY);
+        col = col + (glm::vec3{0.10f, 0.26f, 0.30f} - col) * (alpineW * 0.65f);
+
+        // Coastal shelf turquoise-slate (Ocean/Beach) -> Midnight Abyssal Indigo (1,000m DeepOcean)!
+        if (biomeId == BiomeId::DeepOcean) {
+            const f32 abyssW = 0.72f + 0.27f * smooth01(36.0f, 260.0f, depth);
+            col = col + (glm::vec3{0.018f, 0.055f, 0.135f} - col) * abyssW;
+        } else if (biomeId == BiomeId::Ocean || biomeId == BiomeId::RockyCoast || biomeId == BiomeId::Beach) {
+            const f32 shelfW = 0.50f + 0.45f * smooth01(1.5f, 22.0f, depth);
+            const glm::vec3 shallowSea{0.08f, 0.20f, 0.24f};
+            const glm::vec3 deeperSea{0.05f, 0.13f, 0.21f};
+            const glm::vec3 seaTarget = shallowSea + (deeperSea - shallowSea) * smooth01(2.0f, 26.0f, depth);
+            col = col + (seaTarget - col) * shelfW;
+        }
+        return col;
+    }
+
+    [[nodiscard]] glm::vec3 waterTintAt(i32 lx, i32 lz) const noexcept {
+        const std::size_t idx = indexOf(
+            std::clamp(lx, 0, kChunkSize - 1),
+            std::clamp(lz, 0, kChunkSize - 1));
+        return computeContinuousWaterTint(
+            temperature[idx],
+            moisture[idx],
+            weirdness[idx],
+            waterSurfaceY[idx],
+            waterDepth[idx],
+            biome[idx]);
     }
 };
 

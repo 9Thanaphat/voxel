@@ -16,22 +16,24 @@ struct SoilBaseline {
     f32 p;
     f32 k;
     f32 ph;
+    f32 moisture;
 };
 
 [[nodiscard]] constexpr SoilBaseline baselineForBlock(BlockId rawId) noexcept {
     switch (baseBlock(rawId)) {
-        case BlockId::ForestLitter: return {78.0f, 56.0f, 62.0f, 5.8f};
-        case BlockId::Mud:          return {74.0f, 68.0f, 72.0f, 6.6f};
-        case BlockId::Grass:        return {64.0f, 54.0f, 58.0f, 6.5f};
-        case BlockId::Dirt:         return {60.0f, 52.0f, 56.0f, 6.5f};
-        case BlockId::Clay:         return {42.0f, 52.0f, 78.0f, 7.3f};
-        case BlockId::Podzol:       return {48.0f, 34.0f, 40.0f, 4.6f};
-        case BlockId::HeatherGrass: return {40.0f, 28.0f, 35.0f, 4.5f};
-        case BlockId::Subsoil:      return {24.0f, 58.0f, 66.0f, 6.9f};
-        case BlockId::DryDirt:      return {22.0f, 34.0f, 48.0f, 7.8f};
-        case BlockId::Sand:         return {10.0f, 16.0f, 22.0f, 8.0f};
-        case BlockId::RedSand:      return {12.0f, 20.0f, 26.0f, 7.7f};
-        default:                    return {50.0f, 50.0f, 50.0f, 6.5f};
+        case BlockId::ForestLitter: return {78.0f, 56.0f, 62.0f, 5.8f, 62.0f};
+        case BlockId::Mud:          return {74.0f, 68.0f, 72.0f, 6.6f, 84.0f};
+        case BlockId::Farmland:     return {66.0f, 56.0f, 60.0f, 6.5f, 58.0f};
+        case BlockId::Grass:        return {64.0f, 54.0f, 58.0f, 6.5f, 50.0f};
+        case BlockId::Dirt:         return {60.0f, 52.0f, 56.0f, 6.5f, 46.0f};
+        case BlockId::Clay:         return {42.0f, 52.0f, 78.0f, 7.3f, 70.0f};
+        case BlockId::Podzol:       return {48.0f, 34.0f, 40.0f, 4.6f, 58.0f};
+        case BlockId::HeatherGrass: return {40.0f, 28.0f, 35.0f, 4.5f, 60.0f};
+        case BlockId::Subsoil:      return {24.0f, 58.0f, 66.0f, 6.9f, 42.0f};
+        case BlockId::DryDirt:      return {22.0f, 34.0f, 48.0f, 7.8f, 18.0f};
+        case BlockId::Sand:         return {10.0f, 16.0f, 22.0f, 8.0f, 14.0f};
+        case BlockId::RedSand:      return {12.0f, 20.0f, 26.0f, 7.7f, 12.0f};
+        default:                    return {50.0f, 50.0f, 50.0f, 6.5f, 45.0f};
     }
 }
 
@@ -51,17 +53,19 @@ struct SoilBaseline {
 
 } // namespace
 
-CompactSoilData SoilSystem::encode(f32 n, f32 p, f32 k, f32 ph) noexcept {
+CompactSoilData SoilSystem::encode(f32 n, f32 p, f32 k, f32 ph, f32 moisture) noexcept {
     const f32 cN = std::clamp(n, 0.0f, 100.0f);
     const f32 cP = std::clamp(p, 0.0f, 100.0f);
     const f32 cK = std::clamp(k, 0.0f, 100.0f);
     const f32 cPh = std::clamp(ph, kMinPh, kMaxPh);
+    const f32 cM = std::clamp(moisture, 0.0f, 100.0f);
     const f32 phUnits = std::clamp(std::round((cPh - kMinPh) / kPhStep), 0.0f, 240.0f);
     return CompactSoilData{
         static_cast<u8>(std::lround(cN)),
         static_cast<u8>(std::lround(cP)),
         static_cast<u8>(std::lround(cK)),
         static_cast<u8>(phUnits),
+        static_cast<u8>(std::lround(cM)),
     };
 }
 
@@ -70,14 +74,17 @@ SoilData SoilSystem::decode(const CompactSoilData& compact, bool modified) noexc
     const f32 p = static_cast<f32>(std::min<u8>(compact.p, 100U));
     const f32 k = static_cast<f32>(std::min<u8>(compact.k, 100U));
     const f32 ph = std::clamp(kMinPh + static_cast<f32>(compact.phEncoded) * kPhStep, kMinPh, kMaxPh);
+    const f32 moist = static_cast<f32>(std::min<u8>(compact.moisture, 100U));
     return SoilData{
         n,
         p,
         k,
         ph,
+        moist,
         modified,
         fertilityLabelFor(n, p, k),
         phLabelFor(ph),
+        moistureLabelFor(moist),
     };
 }
 
@@ -95,6 +102,13 @@ const char* SoilSystem::phLabelFor(f32 ph) noexcept {
     return "NEUTRAL";
 }
 
+const char* SoilSystem::moistureLabelFor(f32 moisture) noexcept {
+    if (moisture >= 78.0f) return "WET";
+    if (moisture >= 52.0f) return "DAMP";
+    if (moisture >= 26.0f) return "MOIST";
+    return "DRY";
+}
+
 SoilData SoilSystem::sampleNaturalSoil(
     i32 wx,
     i32 wy,
@@ -108,39 +122,42 @@ SoilData SoilSystem::sampleNaturalSoil(
     f32 p = base.p;
     f32 k = base.k;
     f32 ph = base.ph;
+    f32 moist = base.moisture;
 
     // Regional biome ecological shift
     switch (biome) {
         case BiomeId::FlowerValley:
-            n += 8.0f; p += 7.0f; k += 5.0f;
+            n += 8.0f; p += 7.0f; k += 5.0f; moist += 8.0f;
             break;
         case BiomeId::Swamp:
-            n += 10.0f; p += 5.0f; ph -= 0.4f;
+            n += 10.0f; p += 5.0f; ph -= 0.4f; moist += 26.0f;
             break;
         case BiomeId::RedwoodForest:
         case BiomeId::Taiga:
-            ph -= 0.35f;
+            ph -= 0.35f; moist += 10.0f;
             break;
         case BiomeId::Desert:
         case BiomeId::Badlands:
-            n -= 8.0f; p -= 4.0f; ph += 0.45f;
+        case BiomeId::Beach:
+            n -= 8.0f; p -= 4.0f; ph += 0.45f; moist -= 28.0f;
             break;
         case BiomeId::Savanna:
-            n -= 5.0f; ph += 0.25f;
+            n -= 5.0f; ph += 0.25f; moist -= 18.0f;
             break;
         case BiomeId::HighlandMoor:
         case BiomeId::AlpineTundra:
-            n -= 6.0f; ph -= 0.45f;
+            n -= 6.0f; ph -= 0.45f; moist += 12.0f;
             break;
         default:
             break;
     }
 
-    // Alluvial riverbank / lakeshore fertility bonus
+    // Alluvial riverbank / lakeshore / canal moisture & fertility bonus
     if (nearWater) {
         n += 9.0f;
         p += 8.0f;
         k += 6.0f;
+        moist += 32.0f;
     }
 
     // Coarse 8-block patch + fine per-block micro variation for natural soil heterogeneity
@@ -150,8 +167,9 @@ SoilData SoilSystem::sampleNaturalSoil(
     p += signedUnitNoise(px, 0, pz, 2U) * 7.0f + signedUnitNoise(wx, wy, wz, 6U) * 3.0f;
     k += signedUnitNoise(px, 0, pz, 3U) * 7.0f + signedUnitNoise(wx, wy, wz, 7U) * 3.0f;
     ph += signedUnitNoise(px, 0, pz, 4U) * 0.30f + signedUnitNoise(wx, wy, wz, 8U) * 0.12f;
+    moist += signedUnitNoise(px, 0, pz, 9U) * 8.0f + signedUnitNoise(wx, wy, wz, 10U) * 3.0f;
 
-    const CompactSoilData encoded = encode(n, p, k, ph);
+    const CompactSoilData encoded = encode(n, p, k, ph, moist);
     return decode(encoded, false);
 }
 
@@ -169,8 +187,8 @@ SoilData SoilSystem::getSoil(
     return sampleNaturalSoil(wx, wy, wz, blockId, biome, nearWater);
 }
 
-void SoilSystem::setSoil(const glm::ivec3& pos, f32 n, f32 p, f32 k, f32 ph) {
-    overrides_[pos] = encode(n, p, k, ph);
+void SoilSystem::setSoil(const glm::ivec3& pos, f32 n, f32 p, f32 k, f32 ph, f32 moisture) {
+    overrides_[pos] = encode(n, p, k, ph, moisture);
 }
 
 SoilData SoilSystem::applyAmendment(
@@ -181,13 +199,15 @@ SoilData SoilSystem::applyAmendment(
     f32 deltaN,
     f32 deltaP,
     f32 deltaK,
-    f32 deltaPh) {
+    f32 deltaPh,
+    f32 deltaMoisture) {
     const SoilData cur = getSoil(pos.x, pos.y, pos.z, blockId, biome, nearWater);
     const CompactSoilData next = encode(
         cur.nitrogen + deltaN,
         cur.phosphorus + deltaP,
         cur.potassium + deltaK,
-        cur.ph + deltaPh);
+        cur.ph + deltaPh,
+        cur.moisture + deltaMoisture);
     overrides_[pos] = next;
     return decode(next, true);
 }

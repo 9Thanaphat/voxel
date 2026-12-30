@@ -9,6 +9,7 @@
 
 #include <array>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace voxel {
@@ -37,10 +38,13 @@ struct ChunkNeighbors {
 };
 
 /// Builds a neighbor-culled, per-vertex AO + biome-tinted mesh for one 16x16x16 cubic chunk (pure CPU).
+/// Optional `skipWorldBlock` visually hides one world-space voxel (exposing its neighbors' faces)
+/// so a live 3D carved Voronoi fracture mesh can render in its place without breaking terrain Early-Z!
 [[nodiscard]] ChunkMeshData buildChunkMesh(
     const Chunk& chunk,
     ChunkCoord chunkCoord = {},
     const ChunkNeighbors& neighbors = {},
-    const SurfaceColumn* column = nullptr);
+    const SurfaceColumn* column = nullptr,
+    std::optional<glm::ivec3> skipWorldBlock = std::nullopt);
 
 } // namespace voxel

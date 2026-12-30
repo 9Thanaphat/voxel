@@ -4,10 +4,12 @@
 #include "world/Chunk.hpp"
 #include "world/ChunkMesher.hpp"
 #include "world/GrassSystem.hpp"
+#include "world/GroundPropSystem.hpp"
 #include "world/SurfaceColumn.hpp"
 #include "world/TerrainGenerator.hpp"
 #include "world/TreeSystem.hpp"
 #include "world/WaterMesher.hpp"
+#include "world/WorldStorage.hpp"
 
 #include <glm/vec3.hpp>
 
@@ -39,6 +41,7 @@ struct CompletedChunkMesh {
 /// Pre-baked world-space GPU instance data for one 3D tree (computed 100% on worker threads -> zero per-frame cos/sin!).
 struct BuiltTreeData {
     u64 key = 0;
+    TreeSpecies species = TreeSpecies::Oak;
     ColumnCoord column{};
     glm::vec3 basePos{0.0f};
     glm::vec3 boundsMin{0.0f};
@@ -49,6 +52,7 @@ struct BuiltTreeData {
     f32 treeHeight = 6.0f;
     f32 treeRadius = 3.0f;
     f32 baseTrunkRadius = 0.24f;
+    f32 trunkHeight = 3.5f;
     f32 yawRad = 0.0f;
     std::vector<BranchInstanceData> branches;
     std::vector<BranchInstanceData> shadowBranches; // depth < 2 only for fast shadow pass
@@ -67,6 +71,7 @@ struct CompletedColumnDecoration {
     ColumnCoord coord{};
     ColumnGrassResult grass{};
     std::vector<BuiltTreeData> trees;
+    ColumnGroundPropResult groundProps{};
 };
 
 /// Result of a shape-aware 3D voxel raycast (supports full blocks, 0.5m slabs, and custom plants/shapes).
@@ -137,6 +142,19 @@ public:
         BlockId newId,
         std::vector<CompletedChunkMesh>& outImmediateMeshes);
 
+    /// Visually hides (or restores) one world-space voxel in its chunk mesh WITHOUT mutating
+    /// underlying voxel data so a live 3D carved Voronoi fracture mesh can render in its place.
+    void setCarvedVisualBlock(
+        std::optional<glm::ivec3> worldPos,
+        std::vector<CompletedChunkMesh>& outImmediateMeshes);
+
+    /// Seeds persistent sparse block edits (loaded from WorldStorage) so they apply automatically
+    /// whenever their chunks generate or stream in, even far above/below the terrain surface!
+    void loadBlockEdits(const std::vector<SavedBlockEdit>& edits);
+
+    /// Exports all sparse player block edits accumulated during this session + loaded saves.
+    [[nodiscard]] std::vector<SavedBlockEdit> exportBlockEdits() const;
+
     /// Shape-aware 3D DDA raycast returning the exact hit block & shape AABB (full block or 0.5m slab).
     [[nodiscard]] std::optional<BlockHit> raycastBlock(
         const glm::vec3& origin,
@@ -187,6 +205,7 @@ private:
         std::shared_ptr<const Chunk> chunk;
         ChunkNeighbors neighbors{};
         std::shared_ptr<const SurfaceColumn> column;
+        std::optional<glm::ivec3> skipWorldBlock;
     };
 
     struct GeneratedChunkResult {
@@ -221,6 +240,10 @@ private:
     std::unordered_set<ChunkCoord, ChunkCoordHash> genInFlight_;
     std::unordered_set<ChunkCoord, ChunkCoordHash> meshInFlight_;
     std::unordered_set<ChunkCoord, ChunkCoordHash> dirtyMeshes_;
+    std::optional<glm::ivec3> carvedVisualBlock_;
+    // Main-thread-only sparse persistent block deltas per chunk (applied seamlessly on generation & saved to edits.dat)
+    std::unordered_map<ChunkCoord, std::unordered_map<u16, BlockId>, ChunkCoordHash> blockEdits_;
+    std::unordered_map<ColumnCoord, std::pair<i32, i32>, ColumnCoordHash> editedColCyRange_;
 
     // Worker queues & synchronization (strict priority: mesh > col > gen > deco)
     std::mutex queueMutex_;

@@ -1111,7 +1111,8 @@ std::vector<TreePlacement> generateColumnTrees(
                 if (column.hasWater[idx] != 0U || column.isRiverBed[idx] != 0U) {
                     continue;
                 }
-                if (biome == BiomeId::Ocean || biome == BiomeId::Lake || biome == BiomeId::SnowPeaks) {
+                if (biome == BiomeId::Ocean || biome == BiomeId::DeepOcean ||
+                    biome == BiomeId::Beach || biome == BiomeId::Lake || biome == BiomeId::SnowPeaks) {
                     continue;
                 }
                 if (surfaceY <= waterLevel || surfaceY >= snowLevel - 4) {

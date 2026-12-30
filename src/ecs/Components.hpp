@@ -3,6 +3,7 @@
 #include "core/Types.hpp"
 #include "gfx/GlHandle.hpp"
 #include "world/GrassSystem.hpp"
+#include "world/GroundPropSystem.hpp"
 #include "world/LodWorld.hpp"
 #include "world/TreeSystem.hpp"
 
@@ -79,9 +80,10 @@ struct LodGpuMesh {
     [[nodiscard]] bool empty() const noexcept { return indexCount == 0; }
 };
 
-/// Pre-baked procedural 3D model tree entity anchored to a SurfaceColumn (zero per-frame trig/palette work!).
+/// Pre-baked procedural 3D model tree entity anchored to a SurfaceColumn (supports chopping, cut notch & felling!).
 struct TreeEntity {
     u64 key = 0;
+    TreeSpecies species = TreeSpecies::Oak;
     ColumnCoord column{};
     glm::vec3 basePos{0.0f};
     glm::vec3 boundsMin{0.0f};
@@ -92,7 +94,21 @@ struct TreeEntity {
     f32 treeHeight = 6.0f;
     f32 treeRadius = 3.0f;
     f32 baseTrunkRadius = 0.24f;
+    f32 trunkHeight = 3.5f;
     f32 yawRad = 0.0f;
+    // Live tree-felling state (progressive chop notch + trunk shudder + gravity topple!)
+    f32 chopProgress = 0.0f;                // [0..1] accumulated axe damage (1.0 -> fells tree)
+    u8 chopCount = 0U;                      // number of axe blows landed so far
+    f32 chopCutY = 0.95f;                   // local Y height of the axe notch above basePos.y
+    glm::vec2 chopFromDirXZ{0.0f, 1.0f};    // horizontal unit dir from trunk toward chopping player
+    f32 shakeTimer = 0.0f;                  // damped trunk shudder after each axe blow
+    bool falling = false;                   // true while toppling over under gravity
+    f32 fallAngleRad = 0.0f;                // [0..~1.54 rad] tip angle around cut pivot
+    f32 fallAngVel = 0.0f;                  // angular velocity (rad/s)
+    glm::vec2 fallDirXZ{1.0f, 0.0f};        // horizontal direction the tree topples toward
+    f32 fallenRestTimer = 0.0f;             // brief rest on ground before bursting into logs
+    bool stumpOnly = false;                 // leaves cut wooden stump behind after toppling
+    u32 visualVersion = 0U;                 // bumped whenever chop/fall visual state changes
     std::vector<BranchInstanceData> branches;
     std::vector<BranchInstanceData> shadowBranches;
     std::vector<FoliageInstanceData> foliage;
@@ -114,7 +130,7 @@ struct WaterGpuMesh {
     [[nodiscard]] bool empty() const noexcept { return indexCount == 0; }
 };
 
-/// Buoyant wooden log dropped with [F] to test river currents, rapids, and waterfalls!
+/// Buoyant floating body affected by river currents, rapids, and waterfalls.
 struct FloatingBody {
     glm::vec3 position{0.0f};
     glm::vec3 velocity{0.0f};
@@ -132,6 +148,14 @@ struct ColumnGrassData {
     glm::vec3 boundsMax{0.0f};
     std::vector<GrassInstanceData> instances;
     std::vector<GrassInstanceData> lilyPads;
+};
+
+/// Cached loose Cobblestone & fallen under-tree Stick props for one 16x16 SurfaceColumn.
+struct ColumnGroundProps {
+    ColumnCoord coord{};
+    glm::vec3 boundsMin{0.0f};
+    glm::vec3 boundsMax{0.0f};
+    std::vector<GroundPropData> props;
 };
 
 } // namespace voxel

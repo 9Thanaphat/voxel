@@ -134,7 +134,7 @@ namespace {
     n->cont.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
     n->cont.SetFractalType(FastNoiseLite::FractalType_FBm);
     n->cont.SetFractalOctaves(4);
-    n->cont.SetFrequency(0.00062f);
+    n->cont.SetFrequency(0.000047f); // 3x planetary-scale oceans (~15-24km) & massive continents (~12-20km)!
 
     n->erosion.SetSeed(seed + 157);
     n->erosion.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
@@ -255,33 +255,42 @@ struct MacroGeoSample {
     out.rawMoist = rawMoist;
     out.weirdness = weird;
 
-    // 1. Continentalness spline with deep Ocean (<-0.34), inland Lakes, & ~58% Broad Flat Plains!
+    // 1. Continentalness spline: 1,000m Deep Ocean abyssal trenches (<-0.35), Continental Shelf (-0.35..-0.02),
+    //    Gentle Coastal Beaches (-0.02..+0.08), and Massive Continents (>=+0.08) with ~58% Broad Flat Plains!
     const f32 plainsMask = smoothstepF(0.38f, 0.54f, e);
     f32 baseH = 0.0f;
-    if (c < -0.34f) {
-        // Deep ocean basin with smooth continental slope (-32m .. -2.6m, exact C0 match at c = -0.34!)
-        const f32 t = smoothstepF(-0.92f, -0.34f, c);
-        const f32 trench = smoothstepF(-0.78f, -0.95f, c) * -8.0f;
-        baseH = -32.0f + t * 29.4f + trench;
-    } else if (c < 0.28f) {
-        // Coastal lowlands, shallow inland lakes, and sweeping walkable plains (Y ~ 2..11m)
-        const f32 t = smoothstepF(-0.34f, 0.28f, c);
-        const f32 plainElev = -2.6f + t * 12.2f;
-        const f32 hillElev = -2.6f + t * 23.5f;
+    if (c < -0.35f) {
+        // Deep Ocean continental slope -> abyssal plain -> 1,000m Hadal Trench (-1000m .. -36m, exact C0 match!)
+        const f32 t = smoothstepF(-0.92f, -0.35f, c);
+        const f32 trench = smoothstepF(-0.68f, -0.94f, c) * 240.0f;
+        baseH = -36.0f - std::pow(1.0f - t, 1.45f) * 724.0f - trench;
+    } else if (c < -0.02f) {
+        // Continental shelf gently rising from deep ocean (-36m .. -1.2m, exact C0 match!)
+        const f32 t = smoothstepF(-0.35f, -0.02f, c);
+        baseH = -36.0f + t * 34.8f;
+    } else if (c < 0.08f) {
+        // Gentle Coastal Beach & Shoreline margin (-1.2m .. +3.2m)
+        const f32 t = smoothstepF(-0.02f, 0.08f, c);
+        baseH = -1.2f + t * 4.4f;
+    } else if (c < 0.40f) {
+        // Continental lowlands, inland lakes, and sweeping walkable plains (Y ~ 3.2..12m)
+        const f32 t = smoothstepF(0.08f, 0.40f, c);
+        const f32 plainElev = 3.2f + t * 8.8f;
+        const f32 hillElev = 3.2f + t * 20.8f;
         baseH = hillElev + (plainElev - hillElev) * plainsMask;
     } else {
         // Continental interior plateaus & foothills
-        const f32 t = smoothstepF(0.28f, 0.90f, c);
-        const f32 highPlain = 9.6f + t * 12.5f;
-        const f32 highlandBase = 21.0f + t * 44.0f;
+        const f32 t = smoothstepF(0.40f, 0.92f, c);
+        const f32 highPlain = 12.0f + t * 12.0f;
+        const f32 highlandBase = 24.0f + t * 42.0f;
         baseH = highlandBase + (highPlain - highlandBase) * plainsMask;
     }
 
     // 2. Analytical Gradient-Weighted Eroded Mountain Massifs + Folded PV Valley Carve!
     //    Fast-path skip 5-octave erosion FBM on deep ocean & flat plains (identical output, ~2.5x faster!)
-    const f32 inlandMask = smoothstepF(-0.22f, 0.18f, c);
-    const f32 coastBand = smoothstepF(-0.36f, -0.26f, c) * (1.0f - smoothstepF(-0.18f, -0.05f, c));
-    const f32 fjordW = coastBand * smoothstepF(0.14f, 0.44f, weird);
+    const f32 inlandMask = smoothstepF(0.06f, 0.30f, c);
+    const f32 coastBand = smoothstepF(-0.06f, 0.02f, c) * (1.0f - smoothstepF(0.08f, 0.18f, c));
+    const f32 fjordW = coastBand * smoothstepF(0.18f, 0.48f, weird);
     out.fjordWeight = fjordW;
 
     f32 erodedRidge = 0.0f;
@@ -379,7 +388,11 @@ struct MacroGeoSample {
             return BiomeId::Lake;
         }
         if (elevY <= seaF + 0.5f) {
-            return (cont < -0.34f) ? BiomeId::Ocean : BiomeId::Lake;
+            if (cont < -0.35f) {
+                return BiomeId::DeepOcean;
+            }
+            // Entire ocean + shallow beach surf zone (cont < 0.12) is Ocean -> NEVER spawns Lake/lily-pads on ocean beaches!
+            return (cont < 0.12f) ? BiomeId::Ocean : BiomeId::Lake;
         }
     }
     if (elevY >= 152.0f || (elevY >= 122.0f && temp < 0.24f)) {
@@ -388,16 +401,20 @@ struct MacroGeoSample {
     if (elevY >= 110.0f && temp < 0.48f) {
         return BiomeId::AlpineTundra;
     }
+    // Dramatic Rocky Coast / Nordic Fjord sea cliffs overlooking true open Ocean
+    if (!isWater && ((fjordWeight > 0.26f) || (cont < 0.04f && elevY > seaF + 4.5f && slope > 0.52f))) {
+        return BiomeId::RockyCoast;
+    }
+    // Gentle Coastal Beaches along ocean bays & lowlands (climate-matched sand / gravel / red sand!)
+    if (!isWater && cont < 0.09f && elevY <= seaF + 3.8f && slope < 0.46f && fjordWeight < 0.24f) {
+        return BiomeId::Beach;
+    }
     // Hot & arid regions: Badlands terraced mesas on highlands, wind-carved Desert Dunes in basins
     if (temp > 0.60f && moist < 0.29f) {
         return (elevY > 24.0f || slope > 0.52f) ? BiomeId::Badlands : BiomeId::Desert;
     }
     if (temp > 0.56f && moist < 0.37f && elevY > 34.0f) {
         return BiomeId::Badlands;
-    }
-    // Dramatic Rocky Coast / Nordic Fjord sea cliffs overlooking true open Ocean
-    if (!isWater && ((fjordWeight > 0.28f) || (cont < -0.25f && elevY > seaF + 4.5f && slope > 0.55f))) {
-        return BiomeId::RockyCoast;
     }
     if (elevY <= seaF + 9.0f && moist > 0.67f && temp > 0.28f && slope < 0.45f) {
         return BiomeId::Swamp;
@@ -527,13 +544,13 @@ ScenicSpawn TerrainGenerator::findScenicSpawn() const {
     ScenicSpawn best{};
     f32 bestScore = -1e9f;
 
-    // Deterministic spiral grid search out to 1.4 km (step 120m -> ~144 fast candidates, <3ms!)
-    for (i32 gz = -11; gz <= 11; ++gz) {
-        for (i32 gx = -11; gx <= 11; ++gx) {
-            const f32 wx = static_cast<f32>(gx * 120 + 8);
-            const f32 wz = static_cast<f32>(gz * 120 + 8);
+    // Deterministic spiral grid search out to ~16.2 km (step 900m) guaranteed on a Continent (never in DeepOcean!)
+    for (i32 gz = -18; gz <= 18; ++gz) {
+        for (i32 gx = -18; gx <= 18; ++gx) {
+            const f32 wx = static_cast<f32>(gx * 900 + 8);
+            const f32 wz = static_cast<f32>(gz * 900 + 8);
             const MacroGeoSample geo = evalMacroGeo(*noise_, config_.mountainScale, wx, wz);
-            if (geo.height < 2.0f || geo.height > 44.0f) {
+            if (geo.cont < 0.10f || geo.height < 2.0f || geo.height > 44.0f) {
                 continue;
             }
             const WaterForceSample ws = hydrology_->sampleWater(wx, wz, geo.height);
@@ -641,20 +658,30 @@ void TerrainGenerator::sampleLodGrid(
             s.waterDepth = ws.depth;
             s.waterFoam = ws.foam;
             s.canGrowTree = (!ws.hasWater && !steepCliff && !isDryArid &&
-                             biome != BiomeId::SnowPeaks && biome != BiomeId::Ocean && biome != BiomeId::Lake &&
+                             biome != BiomeId::SnowPeaks && biome != BiomeId::Ocean &&
+                             biome != BiomeId::DeepOcean && biome != BiomeId::Beach && biome != BiomeId::Lake &&
                              sy > config_.seaLevelY) ? 1U : 0U;
 
             const glm::vec3 grassCol = SurfaceColumn::computeContinuousGrassTint(
                 clim.temp, clim.moist, geo.weirdness, clim.forestDens, effH);
 
             if (ws.hasWater) {
-                const f32 depthT = std::clamp(ws.depth / 6.5f, 0.0f, 1.0f);
-                const glm::vec3 shallowWater{0.24f, 0.29f, 0.28f};
-                const glm::vec3 deepWater{0.11f, 0.16f, 0.19f};
-                const glm::vec3 waterCol = shallowWater + (deepWater - shallowWater) * depthT;
+                const glm::vec3 waterCol = SurfaceColumn::computeContinuousWaterTint(
+                    clim.temp, clim.moist, geo.weirdness, ws.waterSurfaceY, ws.depth, biome);
                 const glm::vec3 foamCol{0.82f, 0.85f, 0.86f};
                 s.topColor = waterCol + (foamCol - waterCol) * (ws.foam * 0.72f);
                 s.sideColor = ws.isWaterfall ? glm::vec3{0.78f, 0.82f, 0.84f} : waterCol * 0.85f;
+            } else if (biome == BiomeId::Beach) {
+                if (clim.temp < 0.32f) {
+                    s.topColor = glm::vec3{0.50f, 0.50f, 0.49f}; // Cold pebble/gravel beach
+                    s.sideColor = glm::vec3{0.42f, 0.42f, 0.41f};
+                } else if (clim.temp > 0.56f && clim.moist < 0.34f) {
+                    s.topColor = glm::vec3{0.74f, 0.46f, 0.30f}; // Badlands red sand beach
+                    s.sideColor = glm::vec3{0.62f, 0.38f, 0.24f};
+                } else {
+                    s.topColor = glm::vec3{0.82f, 0.76f, 0.58f}; // Warm golden sand beach
+                    s.sideColor = glm::vec3{0.70f, 0.64f, 0.48f};
+                }
             } else if (biome == BiomeId::Badlands) {
                 const i32 foldOff = static_cast<i32>(noise_->strataFold.GetNoise(wx, wz) * 14.0f);
                 const i32 band = (((sy + foldOff) % 14) + 14) % 14;
@@ -840,6 +867,7 @@ SurfaceColumn TerrainGenerator::generateSurfaceColumn(ColumnCoord coord) const {
             const std::size_t pIdx = SurfaceColumn::paddedIndexOf(lx, lz);
             col.paddedHasWater[pIdx] = col.hasWater[idx];
             col.paddedWaterY[pIdx] = ws.waterSurfaceY;
+            col.paddedWaterDepth[pIdx] = ws.hasWater ? ws.depth : 0.0f;
 
             col.minSurfaceY = std::min(col.minSurfaceY, sy);
             col.maxSurfaceY = std::max(col.maxSurfaceY, sy);
@@ -863,6 +891,7 @@ SurfaceColumn TerrainGenerator::generateSurfaceColumn(ColumnCoord coord) const {
             const std::size_t pIdx = SurfaceColumn::paddedIndexOf(lx, lz);
             col.paddedHasWater[pIdx] = ws.hasWater ? 1U : 0U;
             col.paddedWaterY[pIdx] = ws.waterSurfaceY;
+            col.paddedWaterDepth[pIdx] = ws.hasWater ? ws.depth : 0.0f;
         }
     }
 
@@ -929,6 +958,8 @@ std::shared_ptr<const Chunk> TerrainGenerator::generateCubicChunk(
 
             const bool submerged = (column.hasWater[cIdx] != 0U);
             const bool riverBed = (column.isRiverBed[cIdx] != 0U);
+            const f32 temp = column.temperature[cIdx];
+            const f32 moist = column.moisture[cIdx];
             const i32 wxI = baseX + lx;
             const i32 wzI = baseZ + lz;
             const f32 wxF = static_cast<f32>(wxI);
@@ -990,20 +1021,40 @@ std::shared_ptr<const Chunk> TerrainGenerator::generateCubicChunk(
                 const i32 strataY = wy + foldShift;
                 BlockId id = BlockId::Stone;
 
-                if (wy < -24) {
+                if (wy < -24 && !submerged) {
                     id = ((strataY & 7) < 3) ? BlockId::Basalt : BlockId::DeepStone;
                 } else if (submerged) {
-                    if (depth == 0) {
+                    if (biome == BiomeId::DeepOcean) {
+                        if (depth == 0) {
+                            id = (patchHash < 40U) ? BlockId::Gravel : ((patchHash < 72U) ? BlockId::Basalt : BlockId::DeepStone);
+                        } else {
+                            id = ((strataY & 7) < 3) ? BlockId::Basalt : BlockId::DeepStone;
+                        }
+                    } else if (depth == 0) {
                         if (biome == BiomeId::Swamp) id = BlockId::Mud;
                         else if (biome == BiomeId::Desert) id = BlockId::Sand;
                         else if (slope > 0.70f) id = BlockId::Gravel;
-                        else if (biome == BiomeId::Ocean) id = (patchHash < 55U) ? BlockId::Gravel : BlockId::Basalt;
-                        else if (biome == BiomeId::Lake || riverBed) id = (patchHash < 55U) ? BlockId::Clay : BlockId::Gravel;
+                        else if (biome == BiomeId::Ocean) {
+                            if (temp < 0.32f) id = (patchHash < 70U) ? BlockId::Gravel : BlockId::Sand;
+                            else if (temp > 0.56f && moist < 0.34f) id = BlockId::RedSand;
+                            else id = (column.waterDepth[cIdx] < 12.0f) ? BlockId::Sand : ((patchHash < 55U) ? BlockId::Gravel : BlockId::Clay);
+                        } else if (biome == BiomeId::Lake || riverBed) id = (patchHash < 55U) ? BlockId::Clay : BlockId::Gravel;
                         else id = BlockId::Gravel;
                     } else if (depth <= 2) {
-                        id = (biome == BiomeId::Swamp) ? BlockId::Clay : BlockId::Gravel;
+                        if (biome == BiomeId::Swamp) id = BlockId::Clay;
+                        else if (biome == BiomeId::Ocean && column.waterDepth[cIdx] < 12.0f) id = BlockId::Sand;
+                        else id = BlockId::Gravel;
                     } else {
                         id = (biome == BiomeId::Ocean) ? BlockId::Basalt : BlockId::Stone;
+                    }
+                } else if (biome == BiomeId::Beach) {
+                    // Climate-matched coastal beaches: cold gravel, badlands red sand, or warm golden sand!
+                    if (temp < 0.32f) {
+                        id = (depth <= 2) ? ((patchHash < 68U) ? BlockId::Gravel : BlockId::Sand) : BlockId::Stone;
+                    } else if (temp > 0.56f && moist < 0.34f) {
+                        id = (depth <= 3) ? BlockId::RedSand : ((depth <= 6) ? BlockId::RedSandstone : BlockId::Stone);
+                    } else {
+                        id = (depth <= 3) ? BlockId::Sand : ((depth <= 6) ? BlockId::Sandstone : BlockId::Stone);
                     }
                 } else if (biome == BiomeId::Badlands) {
                     // Folded multi-band mesas: Terracotta, OchreTerracotta, RedSandstone, Sandstone!
@@ -1277,12 +1328,14 @@ std::shared_ptr<const Chunk> TerrainGenerator::generateCubicChunk(
                 const std::size_t colIdx = SurfaceColumn::indexOf(clampLx, clampLz);
                 const BiomeId lBiome = column.biome[colIdx];
                 BlockId logId = BlockId::Air;
-                if (lBiome == BiomeId::Taiga || lBiome == BiomeId::RedwoodForest) {
+                if (lBiome == BiomeId::Taiga) {
                     logId = BlockId::PineLog;
+                } else if (lBiome == BiomeId::RedwoodForest) {
+                    logId = BlockId::RedwoodLog;
                 } else if (lBiome == BiomeId::TemperateForest) {
                     logId = (h0 & 1U) ? BlockId::OakLog : BlockId::BirchLog;
                 } else if (lBiome == BiomeId::AutumnForest) {
-                    logId = (h0 & 1U) ? BlockId::BirchLog : BlockId::OakLog;
+                    logId = (h0 & 1U) ? BlockId::MapleLog : BlockId::BirchLog;
                 } else {
                     continue;
                 }

@@ -24,29 +24,51 @@ namespace voxel {
         case BlockId::HeatherGrass:
         case BlockId::Sand:
         case BlockId::RedSand:
+        case BlockId::Farmland:
             return true;
         default:
             return false;
     }
 }
 
-/// Compact 4-byte per-voxel storage for modified soil chemistry (0 bytes used for unmodified terrain!).
+/// Returns true for soil blocks that can be tilled into `BlockId::Farmland`.
+[[nodiscard]] constexpr bool isTillableSoilBlock(BlockId rawId) noexcept {
+    switch (baseBlock(rawId)) {
+        case BlockId::Grass:
+        case BlockId::Dirt:
+        case BlockId::Subsoil:
+        case BlockId::Podzol:
+        case BlockId::ForestLitter:
+        case BlockId::Mud:
+        case BlockId::Clay:
+        case BlockId::DryDirt:
+        case BlockId::HeatherGrass:
+            return true;
+        default:
+            return false;
+    }
+}
+
+/// Compact 5-byte per-voxel storage for modified soil chemistry & moisture (0 bytes used for unmodified terrain!).
 struct CompactSoilData {
     u8 n = 50U;          // Nitrogen [0..100] %
     u8 p = 50U;          // Phosphorus [0..100] %
     u8 k = 50U;          // Potassium [0..100] %
     u8 phEncoded = 120U; // pH = 3.5 + phEncoded * 0.025 (range 3.50 .. 9.50, 0.025 step)
+    u8 moisture = 50U;   // Soil Moisture [0..100] %
 };
-static_assert(sizeof(CompactSoilData) == 4U, "CompactSoilData must remain exactly 4 bytes");
+static_assert(sizeof(CompactSoilData) == 5U, "CompactSoilData must remain exactly 5 bytes");
 
 struct SoilData {
     f32 nitrogen = 50.0f;   // N [0..100] %
     f32 phosphorus = 50.0f; // P [0..100] %
     f32 potassium = 50.0f;  // K [0..100] %
     f32 ph = 6.5f;          // pH [3.5..9.5]
+    f32 moisture = 50.0f;   // Soil Moisture [0..100] %
     bool isModified = false;
     const char* fertilityLabel = "FERTILE";
     const char* phLabel = "NEUTRAL";
+    const char* moistureLabel = "MOIST";
 };
 
 struct SoilPosHash {
@@ -65,11 +87,12 @@ class SoilSystem {
 public:
     SoilSystem() = default;
 
-    [[nodiscard]] static CompactSoilData encode(f32 n, f32 p, f32 k, f32 ph) noexcept;
+    [[nodiscard]] static CompactSoilData encode(f32 n, f32 p, f32 k, f32 ph, f32 moisture = 50.0f) noexcept;
     [[nodiscard]] static SoilData decode(const CompactSoilData& compact, bool modified) noexcept;
 
     [[nodiscard]] static const char* fertilityLabelFor(f32 n, f32 p, f32 k) noexcept;
     [[nodiscard]] static const char* phLabelFor(f32 ph) noexcept;
+    [[nodiscard]] static const char* moistureLabelFor(f32 moisture) noexcept;
 
     /// Tier 1: Deterministic natural soil chemistry for an untouched soil voxel (0 bytes RAM).
     [[nodiscard]] static SoilData sampleNaturalSoil(
@@ -89,10 +112,10 @@ public:
         BiomeId biome,
         bool nearWater) const noexcept;
 
-    /// Explicitly sets soil chemistry for a voxel (stores in Tier 2 sparse override map).
-    void setSoil(const glm::ivec3& pos, f32 n, f32 p, f32 k, f32 ph);
+    /// Explicitly sets soil chemistry & moisture for a voxel (stores in Tier 2 sparse override map).
+    void setSoil(const glm::ivec3& pos, f32 n, f32 p, f32 k, f32 ph, f32 moisture = 50.0f);
 
-    /// Applies relative nutrient/pH deltas (e.g. fertilizer, lime, crop nutrient uptake) and persists in Tier 2.
+    /// Applies relative nutrient/pH/moisture deltas (e.g. fertilizer, irrigation, crop uptake) and persists in Tier 2.
     SoilData applyAmendment(
         const glm::ivec3& pos,
         BlockId blockId,
@@ -101,7 +124,8 @@ public:
         f32 deltaN,
         f32 deltaP,
         f32 deltaK,
-        f32 deltaPh);
+        f32 deltaPh,
+        f32 deltaMoisture = 0.0f);
 
     /// Clears any sparse override at `pos` (call when a soil block is broken or replaced).
     void clearSoilAt(const glm::ivec3& pos) noexcept;

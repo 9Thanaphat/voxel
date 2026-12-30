@@ -104,9 +104,17 @@ add_library(voxel_world STATIC
     src/world/LodWorld.cpp
     src/world/TreeSystem.cpp
     src/world/WaterMesher.cpp
+    src/world/DynamicWaterSystem.cpp
     src/world/WindSystem.cpp
     src/world/ThermoSystem.cpp
     src/world/SoilSystem.cpp
+    src/world/CropSystem.cpp
+    src/world/Schematic.cpp
+    src/world/ProceduralStructure.cpp
+    src/world/VoronoiFracture.cpp
+    src/world/GroundPropSystem.cpp
+    src/world/WorldStorage.cpp
+    src/world/MeleeCombat.cpp
 )
 target_include_directories(voxel_world PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -128,7 +136,9 @@ voxel_apply_compiler_options(voxel_world)
 add_executable(voxel
     src/main.cpp
     src/core/App.cpp
+    src/core/McpBridge.cpp
     src/core/PerfMonitor.cpp
+    src/gfx/BbModel.cpp
     src/gfx/Shader.cpp
     src/gfx/SkySystem.cpp
     src/gfx/TextureLoader.cpp
@@ -143,7 +153,7 @@ target_link_libraries(voxel PRIVATE
 )
 
 if(WIN32)
-    target_link_libraries(voxel PRIVATE psapi)
+    target_link_libraries(voxel PRIVATE psapi dxgi ws2_32)
 endif()
 
 target_compile_definitions(voxel PRIVATE
@@ -166,10 +176,15 @@ enable_testing()
 
 add_executable(voxel_tests
     tests/test_core.cpp
+    src/gfx/BbModel.cpp
 )
 
 target_link_libraries(voxel_tests PRIVATE
     voxel_world
+)
+
+target_compile_definitions(voxel_tests PRIVATE
+    VOXEL_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
 )
 
 voxel_apply_compiler_options(voxel_tests)

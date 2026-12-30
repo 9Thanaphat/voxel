@@ -15,6 +15,7 @@ uniform mat4 u_ViewProj;
 uniform float u_TimeSec;
 uniform int u_IsFoliage;
 uniform vec3 u_WindDirAndSpeed;
+uniform vec4 u_PlayerBendPos; // xyz = player torso world pos, w = bush parting radius (m)
 
 out vec3 v_WorldPos;
 out vec3 v_Normal;
@@ -55,8 +56,8 @@ void main() {
         vec2 windDir = (length(u_WindDirAndSpeed.xy) > 1e-4) ? normalize(u_WindDirAndSpeed.xy) : vec2(1.0, 0.0);
         vec2 windPerp = vec2(-windDir.y, windDir.x);
         float windScale = clamp(u_WindDirAndSpeed.z / 8.5, 0.08, 2.3);
-        float mainWave = sin(u_TimeSec * (0.95 + 0.32 * windScale) + phase);
-        float crossWave = cos(u_TimeSec * (0.78 + 0.24 * windScale) + phase * 1.31);
+        float mainWave = sin(u_TimeSec * 1.25 + phase);
+        float crossWave = cos(u_TimeSec * 1.00 + phase * 1.31);
         vec2 bSway = (windDir * (0.018 + 0.036 * mainWave) + windPerp * (0.024 * crossWave)) * windScale * tipWeight;
         local.x += bSway.x;
         local.z += bSway.y;
@@ -91,13 +92,25 @@ void main() {
         vec2 windDir = (length(u_WindDirAndSpeed.xy) > 1e-4) ? normalize(u_WindDirAndSpeed.xy) : vec2(1.0, 0.0);
         vec2 windPerp = vec2(-windDir.y, windDir.x);
         float windScale = clamp(u_WindDirAndSpeed.z / 8.5, 0.08, 2.3);
-        float flutter = sin(u_TimeSec * (1.85 + 0.85 * windScale) + phase * 1.9 + a_Pos.x * 2.2) * (0.016 * windScale);
-        float mainWave = sin(u_TimeSec * (1.05 + 0.35 * windScale) + phase);
-        float crossWave = cos(u_TimeSec * (0.85 + 0.25 * windScale) + phase * 1.17);
+        float flutter = sin(u_TimeSec * 2.55 + phase * 1.9 + a_Pos.x * 2.2) * (0.016 * windScale);
+        float mainWave = sin(u_TimeSec * 1.35 + phase);
+        float crossWave = cos(u_TimeSec * 1.08 + phase * 1.17);
         vec2 fSway = (windDir * (0.032 + 0.058 * mainWave) + windPerp * (0.040 * crossWave)) * windScale * heightWeight;
         vec3 sway = vec3(fSway.x + flutter, flutter * 0.4, fSway.y);
 
         worldPos = center + local + sway;
+
+        // Interactive bush / low canopy parting when player brushes through tree foliage!
+        float bendRad = u_PlayerBendPos.w;
+        if (bendRad > 0.01) {
+            vec3 away = worldPos - u_PlayerBendPos.xyz;
+            float dist = length(away);
+            float push = 1.0 - smoothstep(0.22, bendRad, dist);
+            if (push > 0.001) {
+                vec3 pushDir = normalize(vec3(away.x, away.y * 0.35, away.z) + vec3(1e-4));
+                worldPos += pushDir * (push * push * 0.58);
+            }
+        }
 
         // Spherical whole-crown + local puff normal hides X-card seams for lush volumetric foliage
         vec3 crownDir = (worldPos - crown) + vec3(0.0, 0.55, 0.0);

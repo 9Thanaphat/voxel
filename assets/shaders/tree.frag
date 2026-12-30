@@ -22,6 +22,10 @@ uniform float u_TimeSec;
 uniform float u_FogStart;
 uniform float u_FogEnd;
 uniform int u_IsFoliage;
+uniform vec4 u_PlayerBendPos; // xyz = player torso world pos, w = bush parting radius (m)
+uniform int u_PointLightCount;
+uniform vec4 u_PointLightPosRadius[8];
+uniform vec4 u_PointLightColor[8];
 
 out vec4 o_Color;
 
@@ -111,6 +115,24 @@ vec3 filmicTone(vec3 x) {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
 
+vec3 evalPointLights(vec3 worldPos, vec3 n, float wrapFactor) {
+    vec3 total = vec3(0.0);
+    int cnt = min(u_PointLightCount, 8);
+    for (int i = 0; i < cnt; ++i) {
+        vec3 toL = u_PointLightPosRadius[i].xyz - worldPos;
+        float dist = length(toL);
+        float radius = max(u_PointLightPosRadius[i].w, 0.1);
+        if (dist < radius) {
+            vec3 lDir = toL / max(dist, 1e-4);
+            float ndl = max(dot(n, lDir), 0.0) * (1.0 - wrapFactor) + wrapFactor;
+            float falloff = clamp(1.0 - dist / radius, 0.0, 1.0);
+            float att = (falloff * falloff) / (1.0 + 0.14 * dist * dist);
+            total += u_PointLightColor[i].rgb * (ndl * att);
+        }
+    }
+    return total;
+}
+
 void main() {
     vec3 n = normalize(v_Normal);
     vec3 sunDir = normalize(u_SunDir);
@@ -136,6 +158,29 @@ void main() {
         }
         baseColor = bark * v_Shade;
     } else {
+        // Camera-proximity & TPS line-of-sight see-through fade when standing inside leaves/bushes!
+        float foliageOpacity = smoothstep(0.55, 2.35, dist);
+        if (u_PlayerBendPos.w > 0.05) {
+            vec3 targetPos = u_PlayerBendPos.xyz + vec3(0.0, 0.35, 0.0);
+            vec3 camToPlayer = targetPos - u_CameraPos;
+            float camToPlayerDist = length(camToPlayer);
+            if (camToPlayerDist > 1.25 && dist < camToPlayerDist + 0.35) {
+                vec3 segDir = camToPlayer / camToPlayerDist;
+                float proj = dot(viewVec, segDir);
+                if (proj > 0.0 && proj < camToPlayerDist + 0.25) {
+                    float perpDist = length(viewVec - segDir * proj);
+                    float losOpacity = mix(0.16, 1.0, smoothstep(0.35, 1.25, perpDist));
+                    foliageOpacity = min(foliageOpacity, losOpacity);
+                }
+            }
+        }
+        if (foliageOpacity < 0.99) {
+            float ditherThresh = bayer4(ivec2(gl_FragCoord.xy)) + 0.5;
+            if (foliageOpacity <= ditherThresh) {
+                discard;
+            }
+        }
+
         ivec2 leafPx = ivec2(floor(v_Uv * 64.0));
         vec2 ps1Uv = (vec2(leafPx) + 0.5) / 64.0;
         vec4 texel = texture(u_FoliageArray, vec3(ps1Uv, v_Layer));
@@ -163,7 +208,8 @@ void main() {
     float hemi = 0.5 * n.y + 0.5;
     vec3 ambient = mix(u_AmbientGround, u_AmbientSky, hemi);
     vec3 sunLight = u_SunColor * (ndl * directVis * 1.12);
-    vec3 lit = baseColor * (ambient + sunLight);
+    vec3 pointLight = evalPointLights(v_WorldPos, n, (u_IsFoliage == 1) ? 0.45 : 0.25);
+    vec3 lit = baseColor * (ambient + sunLight + pointLight);
 
     vec3 rayDir = (dist > 0.001) ? (viewVec / dist) : vec3(0.0, 0.0, 1.0);
     if (u_IsFoliage == 1 && dist > 0.001) {

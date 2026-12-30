@@ -28,6 +28,8 @@ struct BiomeClimateProfile {
         case BiomeId::AutumnForest:    return {12.5f,  6.0f};
         case BiomeId::RedwoodForest:   return {13.5f,  4.5f};
         case BiomeId::Ocean:           return {15.5f,  3.5f};
+        case BiomeId::DeepOcean:       return {13.5f,  2.5f};
+        case BiomeId::Beach:           return {19.0f,  4.5f};
         case BiomeId::Lake:            return {16.0f,  4.0f};
         case BiomeId::RockyCoast:      return {14.0f,  4.5f};
         case BiomeId::HighlandMoor:    return {10.5f,  6.5f};
