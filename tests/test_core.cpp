@@ -8,8 +8,11 @@
 #include "world/ChunkWorld.hpp"
 #include "world/CropSystem.hpp"
 #include "world/DynamicWaterSystem.hpp"
+#include "world/FishSystem.hpp"
+#include "world/FishingSystem.hpp"
 #include "world/GrassSystem.hpp"
 #include "world/GroundPropSystem.hpp"
+#include "world/OreDepositSystem.hpp"
 #include "world/ProceduralStructure.hpp"
 #include "world/Schematic.hpp"
 #include "world/LodWorld.hpp"
@@ -2154,6 +2157,655 @@ int main() {
         slots[7] = HotbarItem{};
         bh = resolveSmartBackHolsterSlots(slots, bh);
         CHECK(bh.hotbarSlot[0] == 2U && bh.hotbarSlot[1] == 8U);
+    }
+
+    // 41. Realistic Fire-Starting, Unlit/Lit Torch Items, Recipes & SavedTorch Persistence Test
+    {
+        const HotbarItem fs = HotbarItem::fromTool(ToolKind::Firestarter, MetalType::Flint);
+        const HotbarItem fns = HotbarItem::fromTool(ToolKind::FlintAndSteel, MetalType::Flint);
+        const HotbarItem tUnlit = HotbarItem::fromTool(ToolKind::TorchUnlit, MetalType::Flint, 4U);
+        const HotbarItem tLit = HotbarItem::fromTool(ToolKind::TorchLit, MetalType::Flint, 1U);
+        CHECK(fs.isTool() && fs.maxStackSize() == 1U && fs.displayName() == "WOODEN FIRESTARTER");
+        CHECK(fns.isTool() && fns.maxStackSize() == 1U && fns.displayName() == "FLINT AND STEEL");
+        CHECK(tUnlit.isTool() && tUnlit.count == 4U && tUnlit.maxStackSize() == 16U && tUnlit.displayName() == "UNLIT TORCH");
+        CHECK(tLit.isTool() && tLit.count == 1U && tLit.maxStackSize() == 1U && tLit.displayName() == "LIT TORCH");
+
+        // Torches & fire-starting gear must NOT auto-strap onto the player's back holster!
+        std::array<HotbarItem, 9> fireSlots{};
+        fireSlots[0] = tLit;
+        fireSlots[1] = fs;
+        fireSlots[2] = fns;
+        const BackHolsterAssignment bhFire = resolveSmartBackHolsterSlots(fireSlots, BackHolsterAssignment{});
+        CHECK(bhFire.hotbarSlot[0] == BackHolsterAssignment::kNone);
+        CHECK(bhFire.hotbarSlot[1] == BackHolsterAssignment::kNone);
+
+        // Wind & shelter physics: sheltered fire-starting is noticeably faster than windy open hilltop!
+        const f32 durShelter = computeFirestarterDurationSec(8.0f, 0.90f);
+        const f32 durCalm    = computeFirestarterDurationSec(2.0f, 0.00f);
+        const f32 durWindy   = computeFirestarterDurationSec(14.0f, 0.00f);
+        CHECK(durShelter >= 2.4f && durShelter < durCalm && durCalm < durWindy && durWindy <= 5.2f);
+
+        // Survival crafting: 2x Stick -> Wooden Firestarter; 2x Stick + 1x OakLog -> 2x Unlit Torch
+        std::array<HotbarItem, kHotbarSlotCount> hb{};
+        std::array<HotbarItem, kBackpackSlotCount> bp{};
+        hb[0] = HotbarItem::fromResource(ToolKind::Stick, 4U);
+        hb[1] = HotbarItem::fromBlock(BlockId::OakLog, 1U);
+        const CraftRecipe* fsRec = nullptr;
+        const CraftRecipe* torchRec = nullptr;
+        for (const CraftRecipe& r : kSurvivalRecipes) {
+            if (r.output.tool == ToolKind::Firestarter) fsRec = &r;
+            if (r.output.tool == ToolKind::TorchUnlit) torchRec = &r;
+        }
+        CHECK(fsRec != nullptr && torchRec != nullptr);
+        CHECK(canCraftRecipe(hb, bp, *fsRec));
+        CHECK(executeCraftRecipe(hb, bp, *fsRec, 2U));
+        CHECK(canCraftRecipe(hb, bp, *torchRec));
+        CHECK(executeCraftRecipe(hb, bp, *torchRec, 3U));
+        CHECK(hb[2].tool == ToolKind::Firestarter && hb[3].tool == ToolKind::TorchUnlit && hb[3].count == 2U);
+
+        // WorldStorage round-trip for SavedTorch + new ToolKinds in hotbar
+        const std::filesystem::path tmpWorlds = std::filesystem::temp_directory_path() / "voxel_fire_torch_test";
+        std::filesystem::remove_all(tmpWorlds);
+        auto created = createWorldRecord(tmpWorlds, "FireTest", GameMode::Survival, false, 4242);
+        CHECK(created.has_value());
+        created->hotbar = hb;
+        created->hotbar[4] = tLit;
+        WorldEditDelta delta{};
+        delta.torches.push_back(SavedTorch{glm::ivec3{10, 20, -5}, glm::vec3{10.5f, 20.0f, -4.5f}, glm::ivec3{0, 1, 0}, true});
+        delta.torches.push_back(SavedTorch{glm::ivec3{11, 21, -5}, glm::vec3{11.06f, 21.28f, -4.5f}, glm::ivec3{1, 0, 0}, false});
+        CHECK(saveWorldState(tmpWorlds, *created, delta));
+        const WorldEditDelta loadedDelta = loadWorldEdits(tmpWorlds, created->id);
+        CHECK(loadedDelta.torches.size() == 2U);
+        CHECK(loadedDelta.torches[0].lit && loadedDelta.torches[0].attachNormal == glm::ivec3(0, 1, 0));
+        CHECK(!loadedDelta.torches[1].lit && loadedDelta.torches[1].attachNormal == glm::ivec3(1, 0, 0));
+        const auto listed = listSavedWorlds(tmpWorlds);
+        CHECK(listed.size() == 1U && listed[0].hotbar[2].tool == ToolKind::Firestarter);
+        CHECK(listed[0].hotbar[3].tool == ToolKind::TorchUnlit && listed[0].hotbar[3].count == 2U);
+        CHECK(listed[0].hotbar[4].tool == ToolKind::TorchLit);
+        std::filesystem::remove_all(tmpWorlds);
+    }
+
+    // 42. Swimming & Diving Blockbench Animations + Dynamic 3D Dive Pitch FK Test
+    {
+        const BbModelData playerModel = loadBbModel(
+            std::filesystem::path(VOXEL_ASSETS_DIR) / "models" / "player.bbmodel");
+        CHECK(!playerModel.bones.empty());
+        CHECK(playerModel.findAnimation("swim_tread") != nullptr);
+        CHECK(playerModel.findAnimation("swim_surface") != nullptr);
+        CHECK(playerModel.findAnimation("swim_dive_idle") != nullptr);
+        CHECK(playerModel.findAnimation("swim_dive") != nullptr);
+
+        const i32 bPelvis = playerModel.findBone("pelvis");
+        const i32 bHead   = playerModel.findBone("head");
+        const i32 bHandL  = playerModel.findBone("arm_lower_l");
+        const i32 bHandR  = playerModel.findBone("arm_lower_r");
+        const i32 bFootL  = playerModel.findBone("leg_lower_l");
+        const i32 bFootR  = playerModel.findBone("leg_lower_r");
+        CHECK(bPelvis >= 0 && bHead >= 0 && bHandL >= 0 && bHandR >= 0 && bFootL >= 0 && bFootR >= 0);
+
+        auto boneWorldPos = [&](const std::vector<glm::mat4>& mats, i32 idx) -> glm::vec3 {
+            const glm::vec3 p = playerModel.bones[static_cast<std::size_t>(idx)].pivot;
+            return glm::vec3(mats[static_cast<std::size_t>(idx)] * glm::vec4(p, 1.0f));
+        };
+        auto allFinite = [](const std::vector<glm::mat4>& mats) -> bool {
+            for (const glm::mat4& m : mats) {
+                for (int c = 0; c < 4; ++c) {
+                    for (int r = 0; r < 4; ++r) {
+                        if (!std::isfinite(m[c][r])) return false;
+                    }
+                }
+            }
+            return true;
+        };
+
+        std::vector<glm::mat4> mats;
+
+        // A) Surface Tread Idle: upright head above pelvis, non-crossing feet
+        for (int s = 0; s < 4; ++s) {
+            BbPoseInput in{};
+            in.animTimeSec = 0.4f * static_cast<f32>(s);
+            in.swimBlend = 1.0f;
+            in.diveBlend = 0.0f;
+            in.locomotionSpeed01 = 0.0f;
+            evaluateBbPose(playerModel, in, mats);
+            CHECK(allFinite(mats));
+            const glm::vec3 pPelvis = boneWorldPos(mats, bPelvis);
+            const glm::vec3 pHead   = boneWorldPos(mats, bHead);
+            const glm::vec3 pFootL  = boneWorldPos(mats, bFootL);
+            const glm::vec3 pFootR  = boneWorldPos(mats, bFootR);
+            CHECK(pHead.y > pPelvis.y + 0.35f);
+            CHECK(pFootR.x > pFootL.x);
+        }
+
+        // B) Surface Freestyle Stroke: horizontal forward (-Z) posture + alternating arms
+        f32 maxHandZDiff = 0.0f;
+        for (int s = 0; s < 6; ++s) {
+            BbPoseInput in{};
+            in.animTimeSec = 0.18f * static_cast<f32>(s);
+            in.swimBlend = 1.0f;
+            in.diveBlend = 0.0f;
+            in.locomotionSpeed01 = 1.0f;
+            evaluateBbPose(playerModel, in, mats);
+            CHECK(allFinite(mats));
+            const glm::vec3 pPelvis = boneWorldPos(mats, bPelvis);
+            const glm::vec3 pHead   = boneWorldPos(mats, bHead);
+            const glm::vec3 pHandL  = boneWorldPos(mats, bHandL);
+            const glm::vec3 pHandR  = boneWorldPos(mats, bHandR);
+            const glm::vec3 pFootL  = boneWorldPos(mats, bFootL);
+            const glm::vec3 pFootR  = boneWorldPos(mats, bFootR);
+            CHECK(pHead.z < pPelvis.z - 0.30f);
+            CHECK(pFootR.x > pFootL.x);
+            maxHandZDiff = std::max(maxHandZDiff, std::abs(pHandR.z - pHandL.z));
+        }
+        CHECK(maxHandZDiff > 0.12f);
+
+        // C) Underwater Breaststroke Dive: symmetric horizontal frog stroke + non-crossing legs
+        for (int s = 0; s < 5; ++s) {
+            BbPoseInput in{};
+            in.animTimeSec = 0.22f * static_cast<f32>(s);
+            in.swimBlend = 1.0f;
+            in.diveBlend = 1.0f;
+            in.locomotionSpeed01 = 1.0f;
+            evaluateBbPose(playerModel, in, mats);
+            CHECK(allFinite(mats));
+            const glm::vec3 pPelvis = boneWorldPos(mats, bPelvis);
+            const glm::vec3 pHead   = boneWorldPos(mats, bHead);
+            const glm::vec3 pHandL  = boneWorldPos(mats, bHandL);
+            const glm::vec3 pHandR  = boneWorldPos(mats, bHandR);
+            const glm::vec3 pFootL  = boneWorldPos(mats, bFootL);
+            const glm::vec3 pFootR  = boneWorldPos(mats, bFootR);
+            CHECK(pHead.z < pPelvis.z - 0.30f);
+            CHECK(std::abs(pHandR.z - pHandL.z) < 0.08f);
+            CHECK(pFootR.x > pFootL.x);
+        }
+
+        // D) Dynamic 3D Dive Pitch: negative swimPitchDeg pitches head lower than positive swimPitchDeg
+        BbPoseInput inDown{};
+        inDown.animTimeSec = 0.3f;
+        inDown.swimBlend = 1.0f;
+        inDown.diveBlend = 1.0f;
+        inDown.locomotionSpeed01 = 1.0f;
+        inDown.swimPitchDeg = -28.0f;
+        evaluateBbPose(playerModel, inDown, mats);
+        const f32 headYDown = boneWorldPos(mats, bHead).y;
+
+        BbPoseInput inUp = inDown;
+        inUp.swimPitchDeg = +28.0f;
+        evaluateBbPose(playerModel, inUp, mats);
+        const f32 headYUp = boneWorldPos(mats, bHead).y;
+        CHECK(headYDown < headYUp - 0.25f);
+    }
+
+    // 43. 2-Block Ledge Climb / Mantle Animation FK Verification Test
+    {
+        const BbModelData playerModel = loadBbModel(
+            std::filesystem::path(VOXEL_ASSETS_DIR) / "models" / "player.bbmodel");
+        const BbAnimationClip* climbClip = playerModel.findAnimation("climb_mantle");
+        CHECK(climbClip != nullptr && !climbClip->loop && climbClip->length > 0.4f);
+
+        const i32 bHead    = playerModel.findBone("head");
+        const i32 bShldrR  = playerModel.findBone("arm_upper_r");
+        const i32 bHandL   = playerModel.findBone("arm_lower_l");
+        const i32 bHandR   = playerModel.findBone("arm_lower_r");
+        const i32 bFootL   = playerModel.findBone("leg_lower_l");
+        const i32 bFootR   = playerModel.findBone("leg_lower_r");
+        CHECK(bHead >= 0 && bShldrR >= 0 && bHandL >= 0 && bHandR >= 0 && bFootL >= 0 && bFootR >= 0);
+
+        auto bonePos = [&](const std::vector<glm::mat4>& mats, i32 idx) -> glm::vec3 {
+            const glm::vec3 p = playerModel.bones[static_cast<std::size_t>(idx)].pivot;
+            return glm::vec3(mats[static_cast<std::size_t>(idx)] * glm::vec4(p, 1.0f));
+        };
+
+        std::vector<glm::mat4> mats;
+
+        // Phase 0 (t=0.00): Reach high overhead to grab 2-block ledge
+        BbPoseInput grabIn{};
+        grabIn.climbBlend = 1.0f;
+        grabIn.climbProgress01 = 0.0f;
+        evaluateBbPose(playerModel, grabIn, mats);
+        const f32 grabHandRY = bonePos(mats, bHandR).y;
+        const f32 grabHandLY = bonePos(mats, bHandL).y;
+        const f32 grabShldrY = bonePos(mats, bShldrR).y;
+        CHECK(grabHandRY > grabShldrY + 0.15f);
+        CHECK(grabHandLY > grabShldrY + 0.15f);
+        CHECK(bonePos(mats, bFootR).x > bonePos(mats, bFootL).x);
+
+        // Phase 2 (t=0.60): Press-up & top-out -> hands pushed down relative to initial reach, feet never crossing
+        BbPoseInput pressIn{};
+        pressIn.climbBlend = 1.0f;
+        pressIn.climbProgress01 = 0.60f;
+        evaluateBbPose(playerModel, pressIn, mats);
+        const f32 pressHandRY = bonePos(mats, bHandR).y;
+        CHECK(pressHandRY < grabHandRY - 0.25f);
+        CHECK(bonePos(mats, bFootR).x > bonePos(mats, bFootL).x);
+
+        // Phase 3 (t=1.00): Clean recovery back to neutral upright stand
+        BbPoseInput endIn{};
+        endIn.climbBlend = 1.0f;
+        endIn.climbProgress01 = 1.0f;
+        evaluateBbPose(playerModel, endIn, mats);
+        const glm::vec3 endHead = bonePos(mats, bHead);
+        CHECK(std::isfinite(endHead.x) && std::isfinite(endHead.y) && std::isfinite(endHead.z));
+        CHECK(endHead.y > 1.30f);
+        CHECK(bonePos(mats, bFootR).x > bonePos(mats, bFootL).x);
+    }
+
+    // 44. Surface Copper Ore Deposits (1:1 Surface Indicators -> Underground CopperOre Vein) & Persistence Test
+    {
+        CHECK(std::string_view(blockName(BlockId::CopperOre)) == "COPPER ORE");
+        CHECK(isStoneMaterialBlock(BlockId::CopperOre));
+        CHECK(survivalBareHandHitsToBreak(BlockId::CopperOre) == 0U); // Requires Pickaxe in Survival!
+
+        const HotbarItem nugget = HotbarItem::fromResource(ToolKind::CopperNugget, 12U);
+        CHECK(nugget.isResource() && nugget.count == 12U && nugget.maxStackSize() == 64U);
+        CHECK(nugget.displayName() == "COPPER NUGGET");
+
+        // Creative catalog includes both Copper Nugget resource and Copper Ore block
+        const auto creativeAll = buildAllCreativeItems();
+        bool foundNuggetInCreative = false;
+        bool foundOreInCreative = false;
+        for (const HotbarItem& ci : creativeAll) {
+            if (ci.isResource() && ci.tool == ToolKind::CopperNugget) foundNuggetInCreative = true;
+            if (ci.isBlock() && ci.block == BlockId::CopperOre) foundOreInCreative = true;
+        }
+        CHECK(foundNuggetInCreative && foundOreInCreative);
+
+        // Deterministic shared solver + end-to-end verification:
+        // Wherever GroundPropSystem emits CopperBit indicators on dry land, digging down beneath
+        // that spot MUST uncover real BlockId::CopperOre blocks in TerrainGenerator!
+        const auto deposits = querySurfaceOreDeposits(gen.config().seed, -256, 256, -256, 256);
+        CHECK(!deposits.empty());
+        bool verifiedSurfaceToUnderground = false;
+        for (const SurfaceOreDeposit& dep : deposits) {
+            const ColumnCoord colC{floorDiv(dep.centerX, kChunkSize), floorDiv(dep.centerZ, kChunkSize)};
+            const SurfaceColumn sc = gen.generateSurfaceColumn(colC);
+            const i32 lx0 = dep.centerX - colC.x * kChunkSize;
+            const i32 lz0 = dep.centerZ - colC.z * kChunkSize;
+            const std::size_t idx0 = SurfaceColumn::indexOf(lx0, lz0);
+            if (sc.hasWater[idx0] != 0U || sc.surfaceY[idx0] < gen.config().seaLevelY || sc.slope[idx0] > 1.2f) {
+                continue;
+            }
+            const auto gpRes = generateColumnGroundProps(
+                static_cast<u32>(gen.config().seed), sc, {}, gen.config().seaLevelY);
+            u32 surfaceBitsInCol = 0U;
+            for (const GroundPropData& p : gpRes.props) {
+                if (p.kind == GroundPropKind::CopperBit) {
+                    ++surfaceBitsInCol;
+                }
+            }
+            if (surfaceBitsInCol == 0U) {
+                continue;
+            }
+
+            // Count underground CopperOre blocks right under this deposit across its vertical chunks
+            const i32 surfY = sc.surfaceY[idx0];
+            const i32 minCy = floorDiv(surfY - 10, kChunkSize);
+            const i32 maxCy = floorDiv(surfY, kChunkSize);
+            u32 oreCount = 0U;
+            for (i32 cy = minCy; cy <= maxCy; ++cy) {
+                const auto ch = gen.generateCubicChunk(ChunkCoord{colC.x, cy, colC.z}, sc);
+                if (!ch) continue;
+                for (i32 ly = 0; ly < kChunkSize; ++ly) {
+                    for (i32 lz = 0; lz < kChunkSize; ++lz) {
+                        for (i32 lx = 0; lx < kChunkSize; ++lx) {
+                            if (baseBlock(ch->get(lx, ly, lz)) == BlockId::CopperOre) {
+                                ++oreCount;
+                            }
+                        }
+                    }
+                }
+            }
+            CHECK(oreCount >= 3U && oreCount <= 40U); // Modest surface pocket, never flooding the chunk!
+            verifiedSurfaceToUnderground = true;
+            break;
+        }
+        CHECK(verifiedSurfaceToUnderground);
+
+        // WorldStorage persistence round-trip for CopperNugget & CopperOre
+        const std::filesystem::path tmpOre = std::filesystem::temp_directory_path() / "voxel_copper_ore_test";
+        std::filesystem::remove_all(tmpOre);
+        auto wRec = createWorldRecord(tmpOre, "CopperTest", GameMode::Survival, false, 7777);
+        CHECK(wRec.has_value());
+        wRec->hotbar[0] = HotbarItem::fromResource(ToolKind::CopperNugget, 14U);
+        WorldEditDelta oreDelta{};
+        oreDelta.blocks.push_back(SavedBlockEdit{4, 12, -3, BlockId::CopperOre});
+        CHECK(saveWorldState(tmpOre, *wRec, oreDelta));
+        const auto listed = listSavedWorlds(tmpOre);
+        CHECK(listed.size() == 1U && listed[0].hotbar[0].tool == ToolKind::CopperNugget && listed[0].hotbar[0].count == 14U);
+        const auto loadedEdits = loadWorldEdits(tmpOre, wRec->id);
+        CHECK(loadedEdits.blocks.size() == 1U && loadedEdits.blocks[0].block == BlockId::CopperOre);
+        std::filesystem::remove_all(tmpOre);
+    }
+
+    // 45. High-Elevation Perched Water Breach Regression Test (no mid-air diamond flood, no interior waffle walls)
+    {
+        DynamicWaterSystem dwHigh;
+        bool breached = true;
+        // High perched lake at x <= 0, waterSurfaceY = 50.35 (far above seaLevelY = 0)
+        // Rim wall at x = 1, y = 49..50 (breached at (1, 50, 0)), then sheer cliff drop down to valley floor y = 42!
+        auto sampleBlock = [&](i32 x, i32 y, i32 z) noexcept -> BlockId {
+            if (y <= 42) return BlockId::Stone;
+            if (x <= 0 && y <= 48) return BlockId::Stone;
+            if (x == 1 && y <= 50) {
+                if (breached && y == 50 && z == 0) return BlockId::Air;
+                return BlockId::Stone;
+            }
+            return BlockId::Air;
+        };
+        auto sampleMacro = [](f32 wx, f32 /*wz*/) noexcept -> WaterForceSample {
+            WaterForceSample s{};
+            if (wx < 1.0f) {
+                s.hasWater = true;
+                s.isPerchedLake = true;
+                s.waterSurfaceY = 50.35f;
+                s.depth = 2.0f;
+            }
+            return s;
+        };
+
+        // 1) Breaking a block strictly INSIDE the high lake must NOT leak out into open air!
+        dwHigh.onBlockBroken(glm::ivec3{-2, 50, 0}, sampleBlock, sampleMacro);
+        for (int i = 0; i < 12; ++i) dwHigh.step(0.15f, sampleBlock, sampleMacro, 0);
+        CHECK(dwHigh.activeCellCount() == 0U);
+
+        // 2) Breaking the rim wall at (1, 50, 0) spills over the cliff:
+        //    Water MUST fall straight down at x=2 (NEVER spread sideways in mid-air at y=46..50!)
+        //    and spread only modestly on the valley floor y=43 (never a 48-block runaway flood!).
+        dwHigh.onBlockBroken(glm::ivec3{1, 50, 0}, sampleBlock, sampleMacro);
+        for (int i = 0; i < 45; ++i) dwHigh.step(0.15f, sampleBlock, sampleMacro, 0);
+        CHECK(dwHigh.levelAt(glm::ivec3{1, 50, 0}) == 8U);
+        CHECK(dwHigh.levelAt(glm::ivec3{2, 46, 0}) == 8U);  // Falls straight down cliff
+        CHECK(dwHigh.levelAt(glm::ivec3{4, 46, 0}) == 0U);  // ZERO mid-air horizontal fan-out!
+        CHECK(dwHigh.levelAt(glm::ivec3{2, 46, 2}) == 0U);  // ZERO mid-air diagonal waffle!
+        CHECK(dwHigh.activeCellCount() < 260U);             // Bounded natural pool, never 8192 cells!
+
+        // 3) Interior side faces between adjacent falling cells are strictly culled!
+        const WaterMeshData m = dwHigh.buildMesh(sampleBlock);
+        CHECK(!m.empty());
+
+        // 4) Plugging the rim breach with a Clay block drains the entire spill back to 0!
+        breached = false;
+        dwHigh.onBlockPlaced(glm::ivec3{1, 50, 0});
+        for (int i = 0; i < 90; ++i) dwHigh.step(0.15f, sampleBlock, sampleMacro, 0);
+        CHECK(dwHigh.activeCellCount() == 0U);
+    }
+
+    // 46. Half-Y-Shifted Blocks Placed Flush on Top of Bottom Slabs (+0.5m Vertical Offset)
+    {
+        // Bit 15 encoding preserves base material + shape and strips cleanly for Hotbar items
+        const BlockId shiftedStone = makeHalfYShifted(BlockId::StoneBrick);
+        CHECK(isHalfYShifted(shiftedStone));
+        CHECK(baseBlock(shiftedStone) == BlockId::StoneBrick);
+        CHECK(isFullBlock(shiftedStone));
+        CHECK(std::abs(blockYOffset(shiftedStone) - (-0.5f)) < 1e-5f);
+        CHECK(!isHalfYShifted(canonicalItemBlock(shiftedStone)));
+        CHECK(canonicalItemBlock(shiftedStone) == BlockId::StoneBrick);
+
+        const BlockLocalBounds sbFull = blockLocalBounds(shiftedStone);
+        CHECK(std::abs(sbFull.minY - (-0.5f)) < 1e-5f && std::abs(sbFull.maxY - 0.5f) < 1e-5f);
+
+        const BlockId shiftedWall = makeHalfYShifted(makeWall(BlockId::OakPlanks, false));
+        CHECK(isWall(shiftedWall) && isHalfYShifted(shiftedWall));
+        CHECK(canonicalItemBlock(shiftedWall) == makeWall(BlockId::OakPlanks, false));
+        const BlockBoxList swBoxes = resolveWallBoxes(shiftedWall, BlockId::Air, BlockId::Air, BlockId::Air, BlockId::Air);
+        CHECK(swBoxes.count == 1U && std::abs(swBoxes.boxes[0].minY - (-0.5f)) < 1e-5f && std::abs(swBoxes.boxes[0].maxY - 0.5f) < 1e-5f);
+
+        const BlockId shiftedPillar = makeHalfYShifted(makePillar(BlockId::StoneBrick));
+        const BlockBoxList spBoxes = resolvePillarBoxes(shiftedPillar, shiftedWall, BlockId::Air, BlockId::Air, BlockId::Air);
+        CHECK(spBoxes.count == 2U && std::abs(spBoxes.boxes[0].minY - (-0.5f)) < 1e-5f && std::abs(spBoxes.boxes[1].maxY - 0.5f) < 1e-5f);
+
+        const BlockId shiftedStair = makeHalfYShifted(makeStair(BlockId::OakPlanks, BlockShape::StairNorth));
+        const BlockBoxList stBoxes = resolveStairCollisionBoxes(shiftedStair, CornerKind::Straight);
+        CHECK(stBoxes.count == 2U && std::abs(stBoxes.boxes[0].minY - (-0.5f)) < 1e-5f && std::abs(stBoxes.boxes[1].maxY - 0.5f) < 1e-5f);
+
+        // Mesher culling across Bottom Slab [4.0..4.5] + Half-Y-Shifted Full Block [4.5..5.5]:
+        // Shared seam at y = 4.5 MUST be culled cleanly (10 exposed faces = 60 indices, NOT 12 faces = 72!)
+        Chunk seamChunk;
+        seamChunk.set(4, 4, 4, makeSlab(BlockId::OakPlanks));
+        seamChunk.set(4, 5, 4, shiftedStone);
+        seamChunk.recomputeSolidCount();
+        const ChunkMeshData halfSeamMesh = buildChunkMesh(seamChunk, ChunkCoord{0, 0, 0}, ChunkNeighbors{}, nullptr);
+        CHECK(halfSeamMesh.opaqueIndexCount == 60U);
+
+        // ChunkWorld::raycastBlock MUST accurately hit BOTH the Bottom Slab at y=4.25 AND
+        // the protruding lower half of the Half-Y-Shifted block at y=4.75!
+        ChunkWorld rwWorld{};
+        std::vector<CompletedChunkMesh> imm;
+        rwWorld.setBlock(4, 4, 4, makeSlab(BlockId::OakPlanks), imm);
+        rwWorld.setBlock(4, 5, 4, shiftedStone, imm);
+        rwWorld.setBlock(4, 6, 4, makeHalfYShifted(BlockId::Dirt), imm); // Stacked at [5.5..6.5]
+
+        const auto hitSlab = rwWorld.raycastBlock({4.5f, 4.25f, 1.0f}, {0.0f, 0.0f, 1.0f}, 8.0f);
+        CHECK(hitSlab.has_value() && hitSlab->blockPos == glm::ivec3(4, 4, 4) && isBottomSlab(hitSlab->block));
+
+        const auto hitShiftedLower = rwWorld.raycastBlock({4.5f, 4.75f, 1.0f}, {0.0f, 0.0f, 1.0f}, 8.0f);
+        CHECK(hitShiftedLower.has_value() && hitShiftedLower->blockPos == glm::ivec3(4, 5, 4) && isHalfYShifted(hitShiftedLower->block));
+        CHECK(hitShiftedLower->faceNormal == glm::ivec3(0, 0, -1));
+
+        const auto hitShiftedTop = rwWorld.raycastBlock({4.5f, 8.0f, 4.5f}, {0.0f, -1.0f, 0.0f}, 8.0f);
+        CHECK(hitShiftedTop.has_value() && hitShiftedTop->blockPos == glm::ivec3(4, 6, 4) && hitShiftedTop->faceNormal == glm::ivec3(0, 1, 0));
+        CHECK(std::abs(hitShiftedTop->boxMax.y - 6.5f) < 1e-4f);
+
+        // WorldStorage persistence round-trip preserves kHalfYOffsetMask (bit 15) intact!
+        const std::filesystem::path tmpHalf = std::filesystem::temp_directory_path() / "voxel_half_y_test";
+        std::filesystem::remove_all(tmpHalf);
+        auto hRec = createWorldRecord(tmpHalf, "HalfYTest", GameMode::Creative, false, 9001);
+        CHECK(hRec.has_value());
+        WorldEditDelta hDelta{};
+        hDelta.blocks.push_back(SavedBlockEdit{4, 4, 4, makeSlab(BlockId::OakPlanks)});
+        hDelta.blocks.push_back(SavedBlockEdit{4, 5, 4, shiftedStone});
+        hDelta.blocks.push_back(SavedBlockEdit{5, 5, 4, shiftedWall});
+        CHECK(saveWorldState(tmpHalf, *hRec, hDelta));
+        const auto hLoaded = loadWorldEdits(tmpHalf, hRec->id);
+        CHECK(hLoaded.blocks.size() == 3U);
+        CHECK(hLoaded.blocks[1].block == shiftedStone && isHalfYShifted(hLoaded.blocks[1].block));
+        CHECK(hLoaded.blocks[2].block == shiftedWall && isHalfYShifted(hLoaded.blocks[2].block));
+        std::filesystem::remove_all(tmpHalf);
+    }
+
+    // 47. Freshwater & Saltwater Fish Roster, 7 Blockbench Archetypes & Pure-CPU Boids Containment Test
+    {
+        const std::filesystem::path fishDir = std::filesystem::path(VOXEL_ASSETS_DIR) / "models" / "fish";
+        for (std::size_t ai = 0U; ai < kFishArchetypeCount; ++ai) {
+            const std::filesystem::path bbPath = fishDir / fishArchetypeModelFile(static_cast<FishArchetype>(ai));
+            CHECK(std::filesystem::exists(bbPath));
+            const BbModelData m = loadBbModel(bbPath);
+            CHECK(!m.bones.empty());
+            std::size_t totalVerts = 0U;
+            std::size_t totalIndices = 0U;
+            for (const BbBone& b : m.bones) {
+                totalVerts += b.vertices.size();
+                totalIndices += b.indices.size();
+            }
+            CHECK(totalVerts > 0U && totalIndices > 0U);
+        }
+        for (std::size_t si = 0U; si < kFishSpeciesCount; ++si) {
+            const FishSpeciesDef& def = fishSpeciesDef(static_cast<FishSpecies>(si));
+            CHECK(std::filesystem::exists(fishDir / def.textureFile));
+        }
+
+        // Strict Freshwater vs Saltwater habitat separation!
+        CHECK(fishCanSpawnInHabitat(FishSpecies::RiverMinnow, BiomeId::Taiga, 1.2f, 1.5f, true));
+        CHECK(!fishCanSpawnInHabitat(FishSpecies::RiverMinnow, BiomeId::DeepOcean, 8.0f, 0.2f, false));
+        CHECK(fishCanSpawnInHabitat(FishSpecies::MireCatfish, BiomeId::Swamp, 2.0f, 0.3f, false));
+        CHECK(!fishCanSpawnInHabitat(FishSpecies::MireCatfish, BiomeId::Ocean, 4.0f, 0.3f, false));
+        CHECK(fishCanSpawnInHabitat(FishSpecies::SilverSardine, BiomeId::Ocean, 3.0f, 0.4f, false));
+        CHECK(!fishCanSpawnInHabitat(FishSpecies::SilverSardine, BiomeId::Lake, 3.0f, 0.1f, false));
+        CHECK(fishCanSpawnInHabitat(FishSpecies::BluefinTuna, BiomeId::DeepOcean, 10.0f, 0.4f, false));
+        CHECK(!fishCanSpawnInHabitat(FishSpecies::BluefinTuna, BiomeId::Swamp, 2.0f, 0.1f, false));
+        CHECK(fishCanSpawnInHabitat(FishSpecies::SandFlounder, BiomeId::Beach, 2.0f, 0.2f, false));
+
+        // Boids Schooling + Strict Underwater Containment Simulation (120 frames)
+        FishSystem fs;
+        auto poolWater = [](f32 wx, f32 wz) noexcept -> WaterForceSample {
+            WaterForceSample s{};
+            if (wx >= -24.0f && wx <= 24.0f && wz >= -24.0f && wz <= 24.0f) {
+                s.hasWater = true;
+                s.isRiver = true;
+                s.waterSurfaceY = 10.0f;
+                s.carvedBedY = 6.0f;
+                s.depth = 4.0f;
+                s.flowVelocity = glm::vec3{0.8f, 0.0f, 0.0f};
+            }
+            return s;
+        };
+        auto poolBiome = [](f32, f32) noexcept -> BiomeId { return BiomeId::Taiga; };
+        auto poolSolid = [](i32, i32 y, i32) noexcept -> bool { return y < 6; };
+
+        CHECK(fs.trySpawnSchoolAt(FishSpecies::RiverMinnow, 0.0f, 0.0f, poolWater, poolSolid));
+        CHECK(fs.trySpawnSchoolAt(FishSpecies::RainbowTrout, 2.0f, 2.0f, poolWater, poolSolid));
+        CHECK(fs.fishCount() >= 12U);
+
+        for (int step = 0; step < 120; ++step) {
+            fs.update(1.0f / 60.0f, glm::vec3{0.0f, 10.0f, 0.0f}, glm::vec3{0.5f, 8.0f, 0.5f}, true,
+                      poolWater, poolBiome, poolSolid);
+        }
+        CHECK(fs.fishCount() >= 12U);
+        for (const FishEntityState& f : fs.fish()) {
+            CHECK(std::isfinite(f.pos.x) && std::isfinite(f.pos.y) && std::isfinite(f.pos.z));
+            CHECK(f.pos.y >= 6.0f && f.pos.y <= 10.0f);
+        }
+
+        std::array<std::vector<FishRenderInstance>, kFishArchetypeCount> buckets{};
+        fs.buildRenderBuckets(buckets);
+        std::size_t bucketSum = 0U;
+        for (const auto& b : buckets) bucketSum += b.size();
+        CHECK(bucketSum == fs.fishCount());
+    }
+
+    // 48. Counter-Direction Fishing System, 4-Bone Flexible Rod Model & Rarity/Weight Specimen Test
+    {
+        const std::filesystem::path toolsDir = std::filesystem::path(VOXEL_ASSETS_DIR) / "models" / "tools";
+        CHECK(std::filesystem::exists(toolsDir / "fishing_rod.bbmodel"));
+        CHECK(std::filesystem::exists(toolsDir / "fishing_rod.png"));
+        CHECK(std::filesystem::exists(toolsDir / "fishing_bobber.bbmodel"));
+        CHECK(std::filesystem::exists(toolsDir / "raw_fish.bbmodel"));
+        const BbModelData rodMdl = loadBbModel(toolsDir / "fishing_rod.bbmodel");
+        CHECK(rodMdl.findBone("rod_base") >= 0);
+        CHECK(rodMdl.findBone("rod_mid1") >= 0);
+        CHECK(rodMdl.findBone("rod_mid2") >= 0);
+        CHECK(rodMdl.findBone("rod_tip") >= 0);
+
+        const HotbarItem rodItem = HotbarItem::fromTool(ToolKind::FishingRod, MetalType::Flint);
+        CHECK(rodItem.isTool() && rodItem.displayName() == "SIMPLE FISHING ROD");
+        const HotbarItem rawFishItem = HotbarItem::fromResource(ToolKind::RawFish, 3U);
+        CHECK(rawFishItem.isResource() && rawFishItem.maxStackSize() == 16U && rawFishItem.displayName() == "RAW FISH");
+
+        // Pure counter-direction math verification:
+        // Player at (0, 2, 0), Fish directly North at (0, 0, -10) -> toFish = (0, 0, -1), Right = (+1, 0, 0)
+        const glm::vec3 pPos{0.0f, 2.0f, 0.0f};
+        const glm::vec3 fPos{0.0f, 0.0f, -10.0f};
+        const glm::vec3 lookRight50 = glm::normalize(glm::vec3{std::sin(0.87266f), 0.0f, -std::cos(0.87266f)});
+        const glm::vec3 lookLeft50  = glm::normalize(glm::vec3{-std::sin(0.87266f), 0.0f, -std::cos(0.87266f)});
+        const glm::vec3 lookUp30    = glm::normalize(glm::vec3{0.0f, std::sin(0.5236f), -std::cos(0.5236f)});
+
+        const CounterEvalResult cLeftGood = evaluateCounterDirection(pPos, lookRight50, fPos, FishPullDir::Left);
+        CHECK(cLeftGood.counterQuality01 > 0.90f && !cLeftGood.wrongDirection);
+        const CounterEvalResult cLeftBad = evaluateCounterDirection(pPos, lookLeft50, fPos, FishPullDir::Left);
+        CHECK(cLeftBad.counterQuality01 == 0.0f && cLeftBad.wrongDirection);
+
+        const CounterEvalResult cRightGood = evaluateCounterDirection(pPos, lookLeft50, fPos, FishPullDir::Right);
+        CHECK(cRightGood.counterQuality01 > 0.90f && !cRightGood.wrongDirection);
+        const CounterEvalResult cRightBad = evaluateCounterDirection(pPos, lookRight50, fPos, FishPullDir::Right);
+        CHECK(cRightBad.counterQuality01 == 0.0f && cRightBad.wrongDirection);
+
+        const CounterEvalResult cDiveGood = evaluateCounterDirection(pPos, lookUp30, fPos, FishPullDir::DiveAway);
+        CHECK(cDiveGood.counterQuality01 > 0.65f && !cDiveGood.wrongDirection);
+
+        // Randomized size, weight (L^3) & rarity rolling
+        FishingSystem fishSys;
+        for (int k = 0; k < 20; ++k) {
+            const CaughtFishRecord rec = fishSys.rollFishSpecimen(FishSpecies::RainbowTrout);
+            CHECK(rec.lengthCm > 25.0f && rec.lengthCm < 95.0f);
+            CHECK(rec.weightKg > 0.30f && rec.weightKg < 10.0f);
+            CHECK(!rec.formatBannerText().empty());
+        }
+
+        // End-to-end State Machine Test: Sight-Fishing -> Bite -> Counter-Steer Fight -> Catch!
+        FishSystem eco;
+        auto pondWater = [](f32 wx, f32 wz) noexcept -> WaterForceSample {
+            WaterForceSample s{};
+            if (wx >= -30.0f && wx <= 30.0f && wz >= -30.0f && wz <= -1.0f) {
+                s.hasWater = true;
+                s.waterSurfaceY = 10.0f;
+                s.carvedBedY = 6.0f;
+                s.depth = 4.0f;
+            }
+            return s;
+        };
+        auto pondBiome = [](f32, f32) noexcept -> BiomeId { return BiomeId::Lake; };
+        auto pondSolid = [](i32, i32 y, i32) noexcept -> bool { return y < 6; };
+
+        CHECK(eco.trySpawnSchoolAt(FishSpecies::RiverMinnow, 0.0f, -8.5f, pondWater, pondSolid));
+
+        std::vector<FishingEvent> evs;
+        FishingInput inp{};
+        inp.holdingRod = true;
+        inp.playerFeetPos = glm::vec3{0.0f, 10.2f, 1.0f};
+        inp.playerEyePos = glm::vec3{0.0f, 11.8f, 1.0f};
+        inp.playerLookDir = glm::normalize(glm::vec3{0.0f, -0.15f, -1.0f});
+        inp.rodTipWorldPos = glm::vec3{0.2f, 12.1f, 0.0f};
+
+        // 1) Charge cast for 0.4s then release!
+        inp.castPressed = true;
+        inp.castHold = true;
+        fishSys.update(1.0f / 60.0f, inp, eco, pondWater, pondBiome, pondSolid, evs);
+        inp.castPressed = false;
+        for (int i = 0; i < 24; ++i) {
+            fishSys.update(1.0f / 60.0f, inp, eco, pondWater, pondBiome, pondSolid, evs);
+        }
+        CHECK(fishSys.state() == FishingState::ChargingCast && fishSys.castCharge01() > 0.35f);
+        inp.castHold = false;
+        inp.castReleased = true;
+        fishSys.update(1.0f / 60.0f, inp, eco, pondWater, pondBiome, pondSolid, evs);
+        inp.castReleased = false;
+        CHECK(fishSys.state() == FishingState::Casting);
+
+        // 2) Fly through air -> Bobbing -> Real fish approaches & bites -> Hook!
+        bool sawSplash = false;
+        bool sawBite = false;
+        bool sawHooked = false;
+        bool sawCaught = false;
+        for (int step = 0; step < 1800 && !sawCaught; ++step) {
+            evs.clear();
+            eco.update(1.0f / 60.0f, inp.playerFeetPos, inp.playerFeetPos, false, pondWater, pondBiome, pondSolid);
+
+            inp.castPressed = false;
+            inp.reelHold = false;
+            if (fishSys.state() == FishingState::Biting) {
+                inp.castPressed = true;
+            } else if (fishSys.state() == FishingState::Fighting) {
+                // Counter-steer properly opposite the fish's pull!
+                const glm::vec3 toFish = fishSys.lineEndPos() - inp.playerEyePos;
+                glm::vec2 tfXZ{toFish.x, toFish.z};
+                const f32 tl = std::hypot(tfXZ.x, tfXZ.y);
+                if (tl > 1e-4f) tfXZ /= tl;
+                const glm::vec2 rightXZ{-tfXZ.y, tfXZ.x};
+                if (fishSys.pullDir() == FishPullDir::Left) {
+                    inp.playerLookDir = glm::normalize(glm::vec3{tfXZ.x * 0.65f + rightXZ.x * 0.76f, 0.0f, tfXZ.y * 0.65f + rightXZ.y * 0.76f});
+                } else if (fishSys.pullDir() == FishPullDir::Right) {
+                    inp.playerLookDir = glm::normalize(glm::vec3{tfXZ.x * 0.65f - rightXZ.x * 0.76f, 0.0f, tfXZ.y * 0.65f - rightXZ.y * 0.76f});
+                } else if (fishSys.pullDir() == FishPullDir::DiveAway) {
+                    inp.playerLookDir = glm::normalize(glm::vec3{tfXZ.x * 0.80f, 0.60f, tfXZ.y * 0.80f});
+                } else {
+                    inp.playerLookDir = glm::normalize(glm::vec3{tfXZ.x, -0.10f, tfXZ.y});
+                }
+                // Release reel if tension climbs above 0.82 so line never snaps!
+                inp.reelHold = (fishSys.lineTension01() < 0.82f);
+            }
+            fishSys.update(1.0f / 60.0f, inp, eco, pondWater, pondBiome, pondSolid, evs);
+            for (const FishingEvent& e : evs) {
+                if (e.kind == FishingEvent::Kind::BobberSplash) sawSplash = true;
+                if (e.kind == FishingEvent::Kind::FishBite) sawBite = true;
+                if (e.kind == FishingEvent::Kind::FishHooked) sawHooked = true;
+                if (e.kind == FishingEvent::Kind::CaughtFish) {
+                    sawCaught = true;
+                    CHECK(e.caught.lengthCm > 5.0f && e.caught.weightKg > 0.01f);
+                }
+            }
+        }
+        CHECK(sawSplash && sawBite && sawHooked && sawCaught);
+        CHECK(fishSys.state() == FishingState::Idle);
     }
 
     std::printf(

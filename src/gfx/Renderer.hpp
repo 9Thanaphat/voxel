@@ -11,6 +11,8 @@
 #include "world/Blueprint.hpp"
 #include "world/ChunkMesher.hpp"
 #include "world/ChunkWorld.hpp"
+#include "world/FishSystem.hpp"
+#include "world/FishingSystem.hpp"
 #include "world/GrassSystem.hpp"
 #include "world/ProceduralStructure.hpp"
 #include "world/RiverHydrology.hpp"
@@ -212,6 +214,8 @@ struct MenuUiState {
     bool hasSavedWorld = false;
     f32 playerHealth = 100.0f;
     f32 playerHunger = 100.0f;
+    f32 playerOxygen = 100.0f;
+    bool eyesUnderwater = false;
     f32 damageFlashAlpha = 0.0f;
     const char* deathReason = "YOU DIED";
 
@@ -628,6 +632,12 @@ struct CampfireRenderInstance {
     f32 charAmount = 0.0f;  // [0..1] progressive blackening of firewood logs
 };
 
+struct PlacedTorchRenderInstance {
+    glm::vec3 worldPos{0.0f};
+    glm::ivec3 attachNormal{0, 1, 0}; // (0,1,0) = ground, (±1,0,0)/(0,0,±1) = wall-mounted
+    bool lit = true;
+};
+
 struct LogRenderInstance {
     glm::vec3 worldPos{0.0f};
     f32 yawRad = 0.0f;
@@ -692,10 +702,37 @@ enum class EquipAnimPhase : u8 {
     Drawing = 2,
 };
 
+enum class FireActionKind : u8 {
+    None = 0,
+    FirestarterSpin = 1,
+    FlintStrike = 2,
+    TorchDip = 3,
+};
+
 struct BackHolsterSlotRender {
     bool visible = false;
     ToolKind tool = ToolKind::None;
     MetalType metal = MetalType::Flint;
+};
+
+struct FishingRenderState {
+    FishingState state = FishingState::Idle;
+    f32 castCharge01 = 0.0f;
+    glm::vec3 bobberPos{0.0f};
+    glm::vec3 lineEndPos{0.0f};
+    f32 lineTension01 = 0.0f;
+    f32 fishStamina01 = 0.0f;
+    FishPullDir pullDir = FishPullDir::Resting;
+    f32 counterQuality01 = 0.0f;
+    f32 aimYawOffsetDeg = 0.0f;
+    bool wrongDirection = false;
+    bool isReeling = false;
+    f32 fishDistMeters = 0.0f;
+    f32 biteTimeLeft01 = 0.0f;
+    glm::vec2 rodBendLocalXZ{0.0f};
+    const char* fishName = nullptr;
+    FishRarity fishRarity = FishRarity::Common;
+    f32 fishLengthCm = 0.0f;
 };
 
 struct PlayerRenderState {
@@ -711,7 +748,18 @@ struct PlayerRenderState {
     f32 sneakBlend = 0.0f;
     f32 crouchBlend = 0.0f;
     f32 proneBlend = 0.0f;
+    f32 swimBlend = 0.0f;
+    f32 diveBlend = 0.0f;
+    f32 swimPitchDeg = 0.0f;
+    f32 climbBlend = 0.0f;
+    f32 climbProgress01 = 0.0f;
     f32 animTimeSec = 0.0f;
+
+    // Interactive player-in-water ripple rings & swimming V-wake
+    static constexpr std::size_t kMaxWaterRipples = 12U;
+    glm::vec4 waterPlayerRing{0.0f}; // xyz = player world pos, w = collar intensity [0..1]
+    u32 waterRippleCount = 0U;
+    std::array<glm::vec4, kMaxWaterRipples> waterRipples{}; // xy = worldXZ, z = spawnTimeSec, w = strength
     PlayerActionAnim actionAnim = PlayerActionAnim::None;
     f32 swingProgress01 = 0.0f;
     bool hideHead = false;
@@ -722,6 +770,10 @@ struct PlayerRenderState {
     EquipAnimPhase equipPhase = EquipAnimPhase::None;
     f32 equipProgress01 = 0.0f;
     u8 equipHolsterSlot = 0U; // 0 = right shoulder, 1 = left shoulder
+    FireActionKind fireAction = FireActionKind::None;
+    f32 fireActionProgress01 = 0.0f;
+    glm::vec3 fireActionWorldPos{0.0f};
+    const char* fireActionLabel = nullptr;
 
     // Melee Combat HUD & visual pose state
     bool combatHudVisible = false;
@@ -743,6 +795,7 @@ struct PlayerRenderState {
     f32 combatFeedbackFlash = 0.0f;     // 1..0 brief confirmation burst (Parry / Block / Clank)
     glm::vec3 combatFeedbackColor{1.0f, 0.90f, 0.36f};
     CombatAnimPose combatPose{};
+    FishingRenderState fishing{};
 };
 
 struct PropGpuMesh {
@@ -837,7 +890,12 @@ public:
         const std::vector<ShardVertex>& crackOverlayVerts = {},
         std::span<const SkeletonRenderInstance> skeletons = {},
         std::span<const SkeletonBoneDebrisRenderInstance> skeletonDebris = {},
-        std::span<const FloatingCombatTextRender> floatingCombatTexts = {});
+        std::span<const FloatingCombatTextRender> floatingCombatTexts = {},
+        std::span<const PlacedTorchRenderInstance> placedTorches = {},
+        const std::array<std::vector<FishRenderInstance>, kFishArchetypeCount>* fishBuckets = nullptr);
+
+    [[nodiscard]] glm::vec3 lastRodTipWorldPos() const noexcept { return lastRodTipWorldPos_; }
+    [[nodiscard]] bool hasLastRodTipWorldPos() const noexcept { return hasLastRodTipWorldPos_; }
 
 private:
     void flushUiVerts(int framebufferWidth, int framebufferHeight);
@@ -1010,6 +1068,9 @@ private:
     GLint locWaterFogStart_ = -1;
     GLint locWaterFogEnd_ = -1;
     GLint locWaterWind_ = -1;
+    GLint locWaterPlayerRing_ = -1;
+    GLint locWaterRippleCount_ = -1;
+    GLint locWaterRipples_ = -1;
 
     // 2048x2048 OpenGL 4.6 DSA Directional Sun Shadow Map
     static constexpr GLsizei kShadowMapSize = 2048;
@@ -1093,16 +1154,19 @@ private:
     GLint locPropTintColor_ = -1;
     SkyUniformLocs propSkyLocs_{};
 
-    // 3D Blockbench Ground Foraging Props (4 Cobblestone + 4 Flint + 4 Under-Tree Stick variants, Instanced!)
+    // 3D Blockbench Ground Foraging Props (4 Cobblestone + 4 Flint + 4 CopperBit + 4 Under-Tree Stick variants, Instanced!)
     gl::Program groundPropProgram_;
     gl::Texture cobblePropTex_;
     gl::Texture flintPropTex_;
+    gl::Texture copperBitPropTex_;
     gl::Texture stickPropTex_;
     std::array<InstancedTreeMesh, 4> cobbleVariantMeshes_{};
     std::array<InstancedTreeMesh, 4> flintVariantMeshes_{};
+    std::array<InstancedTreeMesh, 4> copperBitVariantMeshes_{};
     std::array<InstancedTreeMesh, 4> stickVariantMeshes_{};
     std::array<std::vector<GroundPropGpuInstance>, 4> cobbleInstances_{};
     std::array<std::vector<GroundPropGpuInstance>, 4> flintInstances_{};
+    std::array<std::vector<GroundPropGpuInstance>, 4> copperBitInstances_{};
     std::array<std::vector<GroundPropGpuInstance>, 4> stickInstances_{};
     GLint locGroundPropViewProj_ = -1;
     GLint locGroundPropLightViewProj_ = -1;
@@ -1119,8 +1183,17 @@ private:
         glm::vec3 boundsMin{0.0f};
         glm::vec3 boundsMax{0.0f};
     };
-    std::array<ToolGpuModel, 11> toolModels_{};
+    std::array<ToolGpuModel, static_cast<std::size_t>(kMaxToolKind) + 1U> toolModels_{};
     ToolGpuModel scaffoldIconModel_{};
+    // 4-segment flexible reel-less wooden fishing rod + floating cork bobber + 3D line cache
+    std::array<PropGpuMesh, 4> fishingRodSegMeshes_{};
+    std::array<glm::vec3, 4> fishingRodSegPivots_{};
+    f32 fishingRodTipLenMeters_ = 0.3375f;
+    PropGpuMesh fishingBobberMesh_{};
+    gl::Texture fishingBobberTex_;
+    glm::vec3 lastRodTipWorldPos_{0.0f};
+    bool hasLastRodTipWorldPos_ = false;
+    std::vector<DebugLineVertex> fishingLineVerts_;
     std::vector<UiToolIconDraw> uiToolIcons_;
     gl::Texture whiteTex_;
 
@@ -1165,6 +1238,19 @@ private:
     GLint locTreeFogEnd_ = -1;
     GLint locTreeWind_ = -1;
     GLint locTreePlayerBend_ = -1;
+
+    // 12-Species Freshwater & Saltwater Schooling Fish (7 Blockbench Archetypes, GPU Sine-Wave Swim Wag!)
+    gl::Program fishProgram_;
+    gl::Texture fishArrayTex_;
+    std::array<InstancedTreeMesh, kFishArchetypeCount> fishArchetypeMeshes_{};
+    GLint locFishViewProj_ = -1;
+    GLint locFishLightViewProj_ = -1;
+    GLint locFishCameraPos_ = -1;
+    GLint locFishSunDir_ = -1;
+    GLint locFishTimeSec_ = -1;
+    GLint locFishFogStart_ = -1;
+    GLint locFishFogEnd_ = -1;
+    SkyUniformLocs fishSkyLocs_{};
 
     GLint locUiViewport_ = -1;
 };

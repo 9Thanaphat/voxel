@@ -22,7 +22,16 @@ enum class ToolKind : u8 {
     Cobblestone = 8,
     Stick = 9,
     Flint = 10,
+    Firestarter = 11,
+    FlintAndSteel = 12,
+    TorchUnlit = 13,
+    TorchLit = 14,
+    CopperNugget = 15,
+    FishingRod = 16,
+    RawFish = 17,
 };
+
+inline constexpr u8 kMaxToolKind = static_cast<u8>(ToolKind::RawFish);
 
 /// Metal / Alloy material enum designed for future smelting & alloy mixing.
 /// All 5 metal tools (Axe, Pickaxe, Shovel, Hoe, Sword) share the exact same
@@ -96,20 +105,57 @@ struct MetalMaterialInfo {
         case ToolKind::MetalShovel:  return "SHOVEL";
         case ToolKind::MetalHoe:     return "HOE";
         case ToolKind::MetalSword:   return "SWORD";
-        case ToolKind::Cobblestone:  return "COBBLESTONE";
-        case ToolKind::Stick:        return "STICK";
-        case ToolKind::Flint:        return "FLINT";
-        case ToolKind::None:         break;
+        case ToolKind::Cobblestone:   return "COBBLESTONE";
+        case ToolKind::Stick:         return "STICK";
+        case ToolKind::Flint:         return "FLINT";
+        case ToolKind::Firestarter:   return "WOODEN FIRESTARTER";
+        case ToolKind::FlintAndSteel: return "FLINT AND STEEL";
+        case ToolKind::TorchUnlit:    return "UNLIT TORCH";
+        case ToolKind::TorchLit:      return "LIT TORCH";
+        case ToolKind::CopperNugget:  return "COPPER NUGGET";
+        case ToolKind::FishingRod:    return "SIMPLE FISHING ROD";
+        case ToolKind::RawFish:       return "RAW FISH";
+        case ToolKind::None:          break;
     }
     return "";
 }
 
 [[nodiscard]] constexpr bool isResourceItem(ToolKind kind) noexcept {
-    return kind == ToolKind::Cobblestone || kind == ToolKind::Stick || kind == ToolKind::Flint;
+    return kind == ToolKind::Cobblestone || kind == ToolKind::Stick ||
+           kind == ToolKind::Flint || kind == ToolKind::CopperNugget ||
+           kind == ToolKind::RawFish;
 }
 
 [[nodiscard]] constexpr bool isFlintOnlyTool(ToolKind kind) noexcept {
     return kind == ToolKind::FlintKnife || kind == ToolKind::FlintAxe;
+}
+
+[[nodiscard]] constexpr bool isFireStarterTool(ToolKind kind) noexcept {
+    return kind == ToolKind::Firestarter || kind == ToolKind::FlintAndSteel;
+}
+
+[[nodiscard]] constexpr bool isTorchTool(ToolKind kind) noexcept {
+    return kind == ToolKind::TorchUnlit || kind == ToolKind::TorchLit;
+}
+
+[[nodiscard]] constexpr bool isSpecialFixedNameTool(ToolKind kind) noexcept {
+    return isFireStarterTool(kind) || isTorchTool(kind) || kind == ToolKind::FishingRod;
+}
+
+[[nodiscard]] constexpr bool isBackHolsterTool(ToolKind kind) noexcept {
+    return kind == ToolKind::FlintKnife || kind == ToolKind::FlintAxe ||
+           kind == ToolKind::MetalAxe || kind == ToolKind::MetalPickaxe ||
+           kind == ToolKind::MetalShovel || kind == ToolKind::MetalHoe ||
+           kind == ToolKind::MetalSword || kind == ToolKind::FishingRod;
+}
+
+/// Wind- & shelter-aware friction firestarter duration (2.4s sheltered -> ~5.0s windy open hilltop).
+[[nodiscard]] constexpr f32 computeFirestarterDurationSec(f32 windSpeedMs, f32 shelter01) noexcept {
+    const f32 s = (shelter01 < 0.0f) ? 0.0f : ((shelter01 > 1.0f) ? 1.0f : shelter01);
+    const f32 w = (windSpeedMs < 0.0f) ? 0.0f : ((windSpeedMs > 18.0f) ? 18.0f : windSpeedMs);
+    const f32 exposedWind = w * (1.0f - 0.75f * s);
+    const f32 raw = 3.2f + exposedWind * 0.14f - s * 0.75f;
+    return (raw < 2.4f) ? 2.4f : ((raw > 5.2f) ? 5.2f : raw);
 }
 
 [[nodiscard]] constexpr bool isMetalTool(ToolKind kind) noexcept {
@@ -178,6 +224,7 @@ struct MetalMaterialInfo {
         case BlockId::StoneBrick:
         case BlockId::CrackedStoneBrick:
         case BlockId::Ice:
+        case BlockId::CopperOre:
             return true;
         default:
             return false;
@@ -238,6 +285,9 @@ struct HotbarItem {
     [[nodiscard]] constexpr bool isEmpty() const noexcept { return !isTool() && !isResource() && !isBlock(); }
 
     [[nodiscard]] constexpr u16 maxStackSize() const noexcept {
+        if (tool == ToolKind::TorchUnlit || tool == ToolKind::RawFish) {
+            return 16U;
+        }
         return isTool() ? 1U : 64U;
     }
 
@@ -246,7 +296,7 @@ struct HotbarItem {
             return false;
         }
         if (isTool() && o.isTool()) {
-            return tool == o.tool && metal == o.metal;
+            return tool == o.tool && (isSpecialFixedNameTool(tool) || metal == o.metal);
         }
         if (isResource() && o.isResource()) {
             return tool == o.tool;
@@ -264,11 +314,13 @@ struct HotbarItem {
         return HotbarItem{id, ToolKind::None, MetalType::Flint, qty};
     }
 
-    [[nodiscard]] static constexpr HotbarItem fromTool(ToolKind k, MetalType m) noexcept {
-        if (k == ToolKind::None || isResourceItem(k)) {
+    [[nodiscard]] static constexpr HotbarItem fromTool(ToolKind k, MetalType m, u16 qty = 1U) noexcept {
+        if (k == ToolKind::None || isResourceItem(k) || qty == 0U) {
             return HotbarItem{};
         }
-        return HotbarItem{BlockId::Air, k, isFlintOnlyTool(k) ? MetalType::Flint : m, 1U};
+        const MetalType effM = (isFlintOnlyTool(k) || isSpecialFixedNameTool(k)) ? MetalType::Flint : m;
+        const u16 maxQ = (k == ToolKind::TorchUnlit) ? 16U : 1U;
+        return HotbarItem{BlockId::Air, k, effM, (qty > maxQ) ? maxQ : qty};
     }
 
     [[nodiscard]] static constexpr HotbarItem fromResource(ToolKind k, u16 qty = 1U) noexcept {
@@ -279,7 +331,7 @@ struct HotbarItem {
     }
 
     [[nodiscard]] std::string displayName() const {
-        if (isResource()) {
+        if (isResource() || isSpecialFixedNameTool(tool)) {
             return toolKindName(tool);
         }
         if (isTool()) {
@@ -309,12 +361,19 @@ struct HotbarItem {
     std::vector<HotbarItem> out;
     out.reserve(static_cast<std::size_t>(kMaxBlockId) + 2U + kMetalToolKinds.size() * kAllMetals.size());
 
-    // 1) Flint Tools & Foraged Natural Materials
+    // 1) Flint Tools, Fire-Starting Gear, Torches & Foraged Natural Materials
     out.push_back(HotbarItem::fromTool(ToolKind::FlintKnife, MetalType::Flint));
     out.push_back(HotbarItem::fromTool(ToolKind::FlintAxe, MetalType::Flint));
+    out.push_back(HotbarItem::fromTool(ToolKind::Firestarter, MetalType::Flint));
+    out.push_back(HotbarItem::fromTool(ToolKind::FlintAndSteel, MetalType::Flint));
+    out.push_back(HotbarItem::fromTool(ToolKind::TorchUnlit, MetalType::Flint));
+    out.push_back(HotbarItem::fromTool(ToolKind::TorchLit, MetalType::Flint));
+    out.push_back(HotbarItem::fromTool(ToolKind::FishingRod, MetalType::Flint));
+    out.push_back(HotbarItem::fromResource(ToolKind::RawFish, 1U));
     out.push_back(HotbarItem::fromResource(ToolKind::Cobblestone, 1U));
     out.push_back(HotbarItem::fromResource(ToolKind::Flint, 1U));
     out.push_back(HotbarItem::fromResource(ToolKind::Stick, 1U));
+    out.push_back(HotbarItem::fromResource(ToolKind::CopperNugget, 1U));
 
     // 2) Metal Tools (shared 5 models recolored by MetalType: Copper -> Steel)
     for (const MetalType m : kAllMetals) {
@@ -344,7 +403,7 @@ struct BackHolsterAssignment {
 
     for (std::size_t b = 0U; b < 2U; ++b) {
         const std::size_t s = out.hotbarSlot[b];
-        if (s >= slots.size() || !slots[s].isTool()) {
+        if (s >= slots.size() || !slots[s].isTool() || !isBackHolsterTool(slots[s].tool)) {
             out.hotbarSlot[b] = BackHolsterAssignment::kNone;
         }
     }
@@ -358,7 +417,7 @@ struct BackHolsterAssignment {
         }
         const std::size_t other = out.hotbarSlot[1U - b];
         for (std::size_t s = 0U; s < slots.size(); ++s) {
-            if (s != other && slots[s].isTool()) {
+            if (s != other && slots[s].isTool() && isBackHolsterTool(slots[s].tool)) {
                 out.hotbarSlot[b] = s;
                 break;
             }

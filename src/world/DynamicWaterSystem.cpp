@@ -13,8 +13,8 @@ namespace {
 
 constexpr f32 kTickIntervalSec = 1.0f / 8.0f; // 8 Hz crisp cellular water tick
 constexpr std::size_t kMaxUpdatesPerTick = 256U;
-constexpr std::size_t kMaxDynamicCells = 8192U;
-constexpr u16 kMaxCanalDist = 48U; // Up to 48-block long sea/river-fed canal that still drains when dammed!
+constexpr std::size_t kMaxDynamicCells = 4096U;
+constexpr u16 kMaxCanalDist = 24U; // Up to 24-block sea-level canal that still drains cleanly when dammed!
 
 constexpr std::array<glm::ivec3, 4> kHorizDirs{{
     { 1, 0,  0},
@@ -92,12 +92,19 @@ void DynamicWaterSystem::onBlockBroken(
     if (!isWaterPassable(sampleBlock(pos.x, pos.y, pos.z))) {
         return;
     }
-    bool shouldWake = false;
-    // Check if this broken block itself lies below macro water OR touches macro/dynamic water!
+    // If the broken block was INSIDE existing Macro Water (e.g. removing a block placed in a river/lake),
+    // only wake already-active adjacent dynamic cells — never leak outward past the natural shoreline!
     const WaterForceSample selfWs = sampleMacroWater(static_cast<f32>(pos.x) + 0.5f, static_cast<f32>(pos.z) + 0.5f);
-    if (selfWs.hasWater && static_cast<f32>(pos.y) <= selfWs.waterSurfaceY) {
-        shouldWake = true;
+    if (selfWs.hasWater && static_cast<f32>(pos.y) <= selfWs.waterSurfaceY - 0.05f) {
+        for (const glm::ivec3& d : kAllDirs) {
+            if (cells_.contains(pos + d)) {
+                enqueue(pos + d);
+            }
+        }
+        return;
     }
+
+    bool shouldWake = false;
     for (const glm::ivec3& d : kAllDirs) {
         const glm::ivec3 np = pos + d;
         if (cells_.contains(np)) {
@@ -106,14 +113,14 @@ void DynamicWaterSystem::onBlockBroken(
         }
         if (d.y >= 0 && isWaterPassable(sampleBlock(np.x, np.y, np.z))) {
             const WaterForceSample nws = sampleMacroWater(static_cast<f32>(np.x) + 0.5f, static_cast<f32>(np.z) + 0.5f);
-            if (nws.hasWater && static_cast<f32>(np.y) <= nws.waterSurfaceY + 0.15f) {
+            if (nws.hasWater && static_cast<f32>(np.y) <= nws.waterSurfaceY - 0.05f) {
                 shouldWake = true;
                 break;
             }
         }
     }
     if (shouldWake) {
-        enqueueWithNeighbors(pos);
+        enqueue(pos);
     }
 }
 
@@ -208,13 +215,14 @@ void DynamicWaterSystem::step(
         f32 refSurfY = static_cast<f32>(pos.y) + 0.92f;
 
         // 1. Check direct Macro Water feed (Ocean / River / Lake adjacent at or above `pos.y`)
+        //    Only sea-level oceans/lowland lakes grant long flat canal pressure (`canalDist = 0`);
+        //    highland perched lakes & mountain rivers spill out naturally with 7-block slope decay!
         bool directMacroFeed = false;
         for (const glm::ivec3& d : kHorizDirs) {
             const glm::ivec3 np = pos + d;
             if (!isWaterPassable(sampleBlock(np.x, np.y, np.z))) {
                 continue;
             }
-            // Only treat a neighbor as a Macro Water feeder if it's NOT itself a dynamic-only cell
             if (cells_.contains(np)) {
                 continue;
             }
@@ -222,7 +230,8 @@ void DynamicWaterSystem::step(
             if (nws.hasWater && static_cast<f32>(pos.y) <= nws.waterSurfaceY - 0.05f) {
                 directMacroFeed = true;
                 nextLevel = 8U;
-                nextCanalDist = 0U;
+                const bool isSeaLevelFeed = (nws.waterSurfaceY <= static_cast<f32>(seaLevelY) + 1.5f);
+                nextCanalDist = isSeaLevelFeed ? 0U : 65535U;
                 refSurfY = nws.waterSurfaceY;
                 break;
             }
@@ -235,7 +244,7 @@ void DynamicWaterSystem::step(
                 if (uws.hasWater && static_cast<f32>(upPos.y) <= uws.waterSurfaceY) {
                     directMacroFeed = true;
                     nextLevel = 8U;
-                    nextCanalDist = 0U;
+                    nextCanalDist = 65535U;
                     nextFalling = true;
                     refSurfY = uws.waterSurfaceY;
                 }
@@ -243,18 +252,19 @@ void DynamicWaterSystem::step(
         }
 
         // 2. Check Dynamic Water directly above (3D Waterfall!)
+        //    Falling waterfall columns NEVER carry flat canal pressure across cliffs/mid-air!
         if (!directMacroFeed) {
             if (const auto upIt = cells_.find(pos + glm::ivec3{0, 1, 0}); upIt != cells_.end() && upIt->second.level > 0U) {
                 nextLevel = 8U;
                 nextFalling = true;
+                nextCanalDist = 65535U;
                 refSurfY = upIt->second.macroSurfY;
-                if (upIt->second.canalDist < kMaxCanalDist) {
-                    nextCanalDist = static_cast<u16>(upIt->second.canalDist + 1U);
-                }
             }
         }
 
-        // 3. Check 4 Horizontal Dynamic Water neighbors (Canal propagation + 7-block slope spread!)
+        // 3. Check 4 Horizontal Dynamic Water neighbors (Sea-level canal propagation + 7-block slope spread!)
+        //    A neighbor only spreads horizontally into `pos` if THAT neighbor is supported below
+        //    (solid floor or non-falling full water) — water in mid-air falls straight down!
         if (!directMacroFeed) {
             for (const glm::ivec3& d : kHorizDirs) {
                 const glm::ivec3 np = pos + d;
@@ -263,13 +273,21 @@ void DynamicWaterSystem::step(
                     continue;
                 }
                 const Cell& nc = nit->second;
-                // Sea/River-level canal mode: only follow neighbors strictly closer to the ocean feeder
-                // (prevents Bellman-Ford count-to-infinity so dammed canals drain immediately!)
+                const glm::ivec3 nDown = np + glm::ivec3{0, -1, 0};
+                const bool nSolidBelow = !isWaterPassable(sampleBlock(nDown.x, nDown.y, nDown.z));
+                const auto nDownIt = cells_.find(nDown);
+                const bool nFullWaterBelow = (nDownIt != cells_.end() && nDownIt->second.level >= 8U && !nDownIt->second.falling);
+                if (!nSolidBelow && !nFullWaterBelow) {
+                    continue; // Neighbor is falling in mid-air: never fan out horizontally!
+                }
+
+                // Sea-level canal mode: only follow non-falling neighbors strictly closer to the ocean feeder
                 const bool closerToSource = (prevLevel == 0U) || (nc.canalDist < prevCanalDist);
                 const bool canalEligible =
                     closerToSource &&
+                    !nc.falling &&
                     (nc.canalDist < kMaxCanalDist) &&
-                    (static_cast<f32>(pos.y) <= std::max(static_cast<f32>(seaLevelY) + 0.35f, nc.macroSurfY - 0.05f));
+                    (static_cast<f32>(pos.y) <= static_cast<f32>(seaLevelY) + 0.35f);
                 if (canalEligible) {
                     const u16 candDist = static_cast<u16>(nc.canalDist + 1U);
                     if (candDist < nextCanalDist) {
@@ -311,15 +329,14 @@ void DynamicWaterSystem::step(
                 dirty_ = true;
                 // Always wake cell below for 3D waterfalls!
                 const glm::ivec3 downPos = pos + glm::ivec3{0, -1, 0};
-                if (isWaterPassable(sampleBlock(downPos.x, downPos.y, downPos.z))) {
+                const bool downPassable = isWaterPassable(sampleBlock(downPos.x, downPos.y, downPos.z));
+                if (downPassable) {
                     enqueue(downPos);
                 }
-                // Spread horizontally if resting on solid ground OR already full water below
-                const bool canSpreadHoriz =
-                    !isWaterPassable(sampleBlock(downPos.x, downPos.y, downPos.z)) ||
-                    (levelAt(downPos) >= 8U) ||
-                    (nextCanalDist < kMaxCanalDist);
-                if (canSpreadHoriz) {
+                // Spread horizontally ONLY when resting on solid ground OR non-falling full water below!
+                const auto downIt = cells_.find(downPos);
+                const bool fullStaticBelow = (downIt != cells_.end() && downIt->second.level >= 8U && !downIt->second.falling);
+                if (!downPassable || fullStaticBelow) {
                     for (const glm::ivec3& d : kHorizDirs) {
                         enqueue(pos + d);
                     }
@@ -383,21 +400,50 @@ WaterMeshData DynamicWaterSystem::buildMesh(const SampleBlockFn& sampleBlock) co
             flow = glm::vec2{0.4f, 0.2f};
         }
 
+        const auto cellTopY = [&](const glm::ivec3& p, const Cell& c) noexcept -> f32 {
+            const bool abv = cells_.contains(p + glm::ivec3{0, 1, 0});
+            return static_cast<f32>(p.y) + (abv ? 1.0f : levelSurfaceOffset(c.level, c.falling));
+        };
+
+        // Smooth corner-averaged top surface heights so adjacent dynamic water cells join seamlessly!
+        auto cornerTopY = [&](i32 vx, i32 vz) noexcept -> f32 {
+            f32 sum = 0.0f;
+            i32 cnt = 0;
+            for (i32 dz = -1; dz <= 0; ++dz) {
+                for (i32 dx = -1; dx <= 0; ++dx) {
+                    const glm::ivec3 np{vx + dx, bp.y, vz + dz};
+                    if (const auto nit = cells_.find(np); nit != cells_.end()) {
+                        sum += cellTopY(np, nit->second);
+                        ++cnt;
+                    }
+                }
+            }
+            return (cnt > 0) ? (sum / static_cast<f32>(cnt)) : topY;
+        };
+
         const f32 depth = std::max(0.35f, topY - y0);
-        const f32 foam = cell.falling ? 0.72f : ((cell.level <= 3U) ? 0.32f : 0.12f);
+        const f32 foam = cell.falling ? 0.58f : ((cell.level <= 3U) ? 0.24f : 0.08f);
 
         // Top water surface quad (only if not covered by water directly above)
         if (!hasAbove) {
-            const glm::vec3 n{0.0f, 1.0f, 0.0f};
+            const f32 h00 = cornerTopY(bp.x,     bp.z);
+            const f32 h10 = cornerTopY(bp.x + 1, bp.z);
+            const f32 h11 = cornerTopY(bp.x + 1, bp.z + 1);
+            const f32 h01 = cornerTopY(bp.x,     bp.z + 1);
+            const glm::vec3 p01{x0, h01, z1};
+            const glm::vec3 p11{x1, h11, z1};
+            const glm::vec3 p10{x1, h10, z0};
+            const glm::vec3 p00{x0, h00, z0};
+            const glm::vec3 n = glm::normalize(glm::cross(p11 - p01, p00 - p01));
             pushQuad(
                 mesh,
-                WaterVertex{{x0, topY, z1}, n, flow, depth, foam, canalTint, glm::vec4{0.0f}},
-                WaterVertex{{x1, topY, z1}, n, flow, depth, foam, canalTint, glm::vec4{0.0f}},
-                WaterVertex{{x1, topY, z0}, n, flow, depth, foam, canalTint, glm::vec4{0.0f}},
-                WaterVertex{{x0, topY, z0}, n, flow, depth, foam, canalTint, glm::vec4{0.0f}});
+                WaterVertex{p01, n, flow, depth, foam, canalTint, glm::vec4{0.0f}},
+                WaterVertex{p11, n, flow, depth, foam, canalTint, glm::vec4{0.0f}},
+                WaterVertex{p10, n, flow, depth, foam, canalTint, glm::vec4{0.0f}},
+                WaterVertex{p00, n, flow, depth, foam, canalTint, glm::vec4{0.0f}});
         }
 
-        // Exposed vertical side curtains (for 3D waterfalls & stepped canal drops!)
+        // Exposed outer vertical side curtains ONLY (strictly cull interior faces between adjacent water cells!)
         auto emitSide = [&](const glm::ivec3& dir,
                             const glm::vec3& bA,
                             const glm::vec3& bB,
@@ -408,16 +454,20 @@ WaterMeshData DynamicWaterSystem::buildMesh(const SampleBlockFn& sampleBlock) co
             if (!isWaterPassable(sampleBlock(np.x, np.y, np.z))) {
                 return; // Hidden against solid wall
             }
-            const u8 nl = levelAt(np);
-            if (nl >= cell.level && !cell.falling) {
-                return;
+            f32 bottomY = y0;
+            if (const auto nit = cells_.find(np); nit != cells_.end()) {
+                const f32 nTopY = cellTopY(np, nit->second);
+                if (nTopY >= topY - 0.02f) {
+                    return; // Interior face fully covered by neighboring water -> NEVER draw waffle walls!
+                }
+                bottomY = std::max(y0, nTopY);
             }
-            const f32 sideFoam = cell.falling ? 0.90f : 0.55f;
-            const glm::vec2 fallFlow{0.0f, 5.5f};
+            const f32 sideFoam = cell.falling ? 0.72f : 0.35f;
+            const glm::vec2 fallFlow{0.0f, 4.5f};
             pushQuad(
                 mesh,
-                WaterVertex{bA, n, fallFlow, depth, sideFoam, canalTint, glm::vec4{0.0f}},
-                WaterVertex{bB, n, fallFlow, depth, sideFoam, canalTint, glm::vec4{0.0f}},
+                WaterVertex{{bA.x, bottomY, bA.z}, n, fallFlow, depth, sideFoam, canalTint, glm::vec4{0.0f}},
+                WaterVertex{{bB.x, bottomY, bB.z}, n, fallFlow, depth, sideFoam, canalTint, glm::vec4{0.0f}},
                 WaterVertex{tB, n, fallFlow, depth, sideFoam, canalTint, glm::vec4{0.0f}},
                 WaterVertex{tA, n, fallFlow, depth, sideFoam, canalTint, glm::vec4{0.0f}});
         };

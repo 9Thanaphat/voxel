@@ -18,12 +18,6 @@ constexpr f32 kTwoPi = 6.28318530717958647692f;
     return t * t * (3.0f - 2.0f * t);
 }
 
-[[nodiscard]] inline glm::vec2 rotate2D(const glm::vec2& v, f32 rad) noexcept {
-    const f32 c = std::cos(rad);
-    const f32 s = std::sin(rad);
-    return glm::vec2{v.x * c - v.y * s, v.x * s + v.y * c};
-}
-
 void pushWaterQuad(
     WaterMeshData& mesh,
     const WaterVertex& v0,
@@ -56,34 +50,37 @@ f32 evalOceanWaveHeight(
         return 0.0f;
     }
     const f32 wLen = glm::length(windDirXZ);
-    const glm::vec2 baseDir = (wLen > 1e-4f) ? (windDirXZ / wLen) : glm::vec2{0.85f, 0.52f};
-    const f32 windScale = std::clamp(windSpeedMs / 9.5f, 0.35f, 2.25f);
-    const f32 shoalDamp = smooth01(0.45f, 18.0f, waterDepth);
+    const glm::vec2 windDir = (wLen > 1e-4f) ? (windDirXZ / wLen) : glm::vec2{0.85f, 0.52f};
+    const f32 windScale = std::clamp(windSpeedMs / 10.0f, 0.30f, 1.75f);
+    const f32 shoalDamp = smooth01(0.35f, 16.0f, waterDepth);
     const f32 ampScale = oceanExposure * windScale * shoalDamp;
     if (ampScale <= 1e-4f) {
         return 0.0f;
     }
 
-    // 4-octave Gerstner swells (exact match to assets/shaders/water.vert!)
+    // 4 fixed-compass wind-weighted Gerstner swells (exact match to assets/shaders/water.vert!)
     struct WaveSpec {
-        f32 angleRad;
+        glm::vec2 dir;
         f32 wavelength;
         f32 amp;
         f32 speed;
     };
     constexpr std::array<WaveSpec, 4> kWaves{{
-        { 0.00f, 38.0f, 0.62f, 1.35f},
-        { 0.49f, 23.0f, 0.36f, 1.65f},
-        {-0.61f, 12.5f, 0.19f, 2.05f},
-        { 1.08f,  6.8f, 0.09f, 2.55f},
+        {{ 0.9239f,  0.3827f}, 38.0f, 0.58f, 1.20f},
+        {{-0.3827f,  0.9239f}, 23.0f, 0.34f, 1.48f},
+        {{-0.8315f, -0.5556f}, 12.5f, 0.18f, 1.82f},
+        {{ 0.5556f, -0.8315f},  6.8f, 0.09f, 2.25f},
     }};
 
     f32 dispY = 0.0f;
     for (const WaveSpec& w : kWaves) {
-        const glm::vec2 d = rotate2D(baseDir, w.angleRad);
+        const f32 align = std::clamp(glm::dot(w.dir, windDir) * 0.5f + 0.5f, 0.0f, 1.0f);
+        const f32 dirW = 0.28f + 0.72f * align * align;
         const f32 k = kTwoPi / w.wavelength;
-        const f32 phase = glm::dot(d, worldXZ) * k - timeSec * w.speed;
-        dispY += (w.amp * ampScale) * std::sin(phase);
+        const f32 proj = glm::dot(w.dir, worldXZ);
+        const f32 wrappedProj = proj - w.wavelength * std::floor(proj / w.wavelength);
+        const f32 phase = wrappedProj * k - std::fmod(timeSec * w.speed, kTwoPi);
+        dispY += (w.amp * ampScale * dirW) * std::sin(phase);
     }
     return dispY;
 }
@@ -125,9 +122,35 @@ WaterMeshData buildColumnWaterMesh(const SurfaceColumn& column) {
         return column.paddedWaterDepth[SurfaceColumn::paddedIndexOf(cx, cz)];
     };
 
-    // Average neighboring water heights at each shared vertex corner across the 1-cell padded border
-    // so adjacent 16x16 columns compute identical vertex Y with zero chunk-boundary seams!
+    // Watertight corner-averaged height across the 1-cell padded border:
+    // Whenever all wet neighbors sharing a corner are within 0.85m (all rivers, lakes & oceans),
+    // every quad at (vx, vz) computes the EXACT SAME value regardless of refY -> ZERO cracks!
     auto cornerHeight = [&](i32 vx, i32 vz, f32 refY) noexcept -> f32 {
+        f32 minW = std::numeric_limits<f32>::max();
+        f32 maxW = std::numeric_limits<f32>::lowest();
+        f32 sumAll = 0.0f;
+        i32 cntAll = 0;
+        for (i32 dz = -1; dz <= 0; ++dz) {
+            for (i32 dx = -1; dx <= 0; ++dx) {
+                const i32 cx = vx + dx;
+                const i32 cz = vz + dz;
+                if (!hasW(cx, cz)) {
+                    continue;
+                }
+                const f32 wy = waterYAt(cx, cz);
+                minW = std::min(minW, wy);
+                maxW = std::max(maxW, wy);
+                sumAll += wy;
+                ++cntAll;
+            }
+        }
+        if (cntAll == 0) {
+            return refY;
+        }
+        if (maxW - minW <= 0.85f) {
+            return sumAll / static_cast<f32>(cntAll);
+        }
+        // Steep waterfall ledge (> 0.85m drop): keep upper & lower tiers cleanly separated
         f32 sum = 0.0f;
         i32 cnt = 0;
         for (i32 dz = -1; dz <= 0; ++dz) {
@@ -138,13 +161,76 @@ WaterMeshData buildColumnWaterMesh(const SurfaceColumn& column) {
                     continue;
                 }
                 const f32 wy = waterYAt(cx, cz);
-                if (std::abs(wy - refY) <= 1.25f) {
+                if (std::abs(wy - refY) <= 0.75f) {
                     sum += wy;
                     ++cnt;
                 }
             }
         }
         return (cnt > 0) ? (sum / static_cast<f32>(cnt)) : refY;
+    };
+
+    // Seamless corner-averaged depth using paddedWaterDepth (identical across adjacent quads & chunks!)
+    // Dry bank neighbors contribute 0.0 so water depth feathers smoothly to 0 right at the shoreline.
+    auto cornerDepth = [&](i32 vx, i32 vz) noexcept -> f32 {
+        const f32 d00 = hasW(vx - 1, vz - 1) ? waterDepthAt(vx - 1, vz - 1) : 0.0f;
+        const f32 d10 = hasW(vx,     vz - 1) ? waterDepthAt(vx,     vz - 1) : 0.0f;
+        const f32 d01 = hasW(vx - 1, vz)     ? waterDepthAt(vx - 1, vz)     : 0.0f;
+        const f32 d11 = hasW(vx,     vz)     ? waterDepthAt(vx,     vz)     : 0.0f;
+        return 0.25f * (d00 + d10 + d01 + d11);
+    };
+
+    // Smooth vertex normal computed identically across shared corners & chunk boundaries
+    auto cornerNormal = [&](i32 vx, i32 vz, f32 hC) noexcept -> glm::vec3 {
+        auto hRaw = [&](i32 cx, i32 cz) noexcept -> f32 {
+            if (hasW(cx, cz)) {
+                const f32 wy = waterYAt(cx, cz);
+                if (std::abs(wy - hC) <= 0.85f) {
+                    return wy;
+                }
+            }
+            return hC;
+        };
+        const f32 yL = 0.5f * (hRaw(vx - 1, vz - 1) + hRaw(vx - 1, vz));
+        const f32 yR = 0.5f * (hRaw(vx,     vz - 1) + hRaw(vx,     vz));
+        const f32 yD = 0.5f * (hRaw(vx - 1, vz - 1) + hRaw(vx,     vz - 1));
+        const f32 yU = 0.5f * (hRaw(vx - 1, vz)     + hRaw(vx,     vz));
+        return glm::normalize(glm::vec3{yL - yR, 1.0f, yD - yU});
+    };
+
+    // Smoothly average interior flow, foam & biome tint across wet cells sharing a corner
+    struct CornerSurfaceAttrs {
+        glm::vec2 flow{0.0f};
+        f32 foam = 0.0f;
+        glm::vec3 tint{0.18f, 0.42f, 0.48f};
+    };
+    auto cornerAttrs = [&](i32 vx, i32 vz, const glm::vec2& defFlow, f32 defFoam, const glm::vec3& defTint) noexcept -> CornerSurfaceAttrs {
+        glm::vec2 fSum{0.0f};
+        f32 foamSum = 0.0f;
+        glm::vec3 tSum{0.0f};
+        i32 cnt = 0;
+        for (i32 dz = -1; dz <= 0; ++dz) {
+            for (i32 dx = -1; dx <= 0; ++dx) {
+                const i32 cx = vx + dx;
+                const i32 cz = vz + dz;
+                if (cx < 0 || cz < 0 || cx >= kChunkSize || cz >= kChunkSize) {
+                    continue;
+                }
+                const std::size_t ci = SurfaceColumn::indexOf(cx, cz);
+                if (column.hasWater[ci] == 0U) {
+                    continue;
+                }
+                fSum += column.waterFlowXZ[ci];
+                foamSum += column.waterFoam[ci];
+                tSum += column.waterTintAt(cx, cz);
+                ++cnt;
+            }
+        }
+        if (cnt <= 0) {
+            return CornerSurfaceAttrs{defFlow, defFoam, defTint};
+        }
+        const f32 inv = 1.0f / static_cast<f32>(cnt);
+        return CornerSurfaceAttrs{fSum * inv, foamSum * inv, tSum * inv};
     };
 
     // Seamless corner-averaged depth & shoreward direction (-grad depth) for rolling ocean swells & beach surf!
@@ -203,6 +289,21 @@ WaterMeshData buildColumnWaterMesh(const SurfaceColumn& column) {
             const f32 y11 = cornerHeight(lx + 1, lz + 1, refY);
             const f32 y01 = cornerHeight(lx,     lz + 1, refY);
 
+            const f32 d00 = cornerDepth(lx,     lz);
+            const f32 d10 = cornerDepth(lx + 1, lz);
+            const f32 d11 = cornerDepth(lx + 1, lz + 1);
+            const f32 d01 = cornerDepth(lx,     lz + 1);
+
+            const glm::vec3 n00 = cornerNormal(lx,     lz,     y00);
+            const glm::vec3 n10 = cornerNormal(lx + 1, lz,     y10);
+            const glm::vec3 n11 = cornerNormal(lx + 1, lz + 1, y11);
+            const glm::vec3 n01 = cornerNormal(lx,     lz + 1, y01);
+
+            const CornerSurfaceAttrs a00 = cornerAttrs(lx,     lz,     flow, foam, wTint);
+            const CornerSurfaceAttrs a10 = cornerAttrs(lx + 1, lz,     flow, foam, wTint);
+            const CornerSurfaceAttrs a11 = cornerAttrs(lx + 1, lz + 1, flow, foam, wTint);
+            const CornerSurfaceAttrs a01 = cornerAttrs(lx,     lz + 1, flow, foam, wTint);
+
             const glm::vec4 wm00 = cornerWaveMeta(lx,     lz,     oceanExp);
             const glm::vec4 wm10 = cornerWaveMeta(lx + 1, lz,     oceanExp);
             const glm::vec4 wm11 = cornerWaveMeta(lx + 1, lz + 1, oceanExp);
@@ -215,14 +316,13 @@ WaterMeshData buildColumnWaterMesh(const SurfaceColumn& column) {
             const glm::vec3 p11{x1, y11, z1};
             const glm::vec3 p10{x1, y10, z0};
             const glm::vec3 p00{x0, y00, z0};
-            const glm::vec3 n = glm::normalize(glm::cross(p11 - p01, p00 - p01));
 
             pushWaterQuad(
                 mesh,
-                WaterVertex{p01, n, flow, depth, foam, wTint, wm01},
-                WaterVertex{p11, n, flow, depth, foam, wTint, wm11},
-                WaterVertex{p10, n, flow, depth, foam, wTint, wm10},
-                WaterVertex{p00, n, flow, depth, foam, wTint, wm00});
+                WaterVertex{p01, n01, a01.flow, d01, a01.foam, a01.tint, wm01},
+                WaterVertex{p11, n11, a11.flow, d11, a11.foam, a11.tint, wm11},
+                WaterVertex{p10, n10, a10.flow, d10, a10.foam, a10.tint, wm10},
+                WaterVertex{p00, n00, a00.flow, d00, a00.foam, a00.tint, wm00});
 
             // Waterfall curtain quads wherever an adjacent water cell drops > 0.75m!
             auto tryWaterfall = [&](i32 nx, i32 nz,

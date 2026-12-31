@@ -274,7 +274,7 @@ std::optional<WorldMetadata> loadWorldMetadata(
                 unsigned blkRaw = 0U, toolRaw = 0U, metalRaw = 0U, qty = 0U;
                 if (iss >> blkRaw >> toolRaw >> metalRaw >> qty) {
                     HotbarItem item{};
-                    if (toolRaw > 0U && toolRaw <= static_cast<unsigned>(ToolKind::Flint) && qty > 0U) {
+                    if (toolRaw > 0U && toolRaw <= static_cast<unsigned>(kMaxToolKind) && qty > 0U) {
                         const auto tk = static_cast<ToolKind>(toolRaw);
                         if (isResourceItem(tk)) {
                             item = HotbarItem::fromResource(tk, static_cast<u16>(std::min<unsigned>(qty, 64U)));
@@ -282,7 +282,7 @@ std::optional<WorldMetadata> loadWorldMetadata(
                             const auto mt = (metalRaw <= static_cast<unsigned>(MetalType::Steel))
                                 ? static_cast<MetalType>(metalRaw)
                                 : MetalType::Flint;
-                            item = HotbarItem::fromTool(tk, mt);
+                            item = HotbarItem::fromTool(tk, mt, static_cast<u16>(std::min<unsigned>(qty, 16U)));
                         }
                     } else if (blkRaw > 0U && (blkRaw & kBaseBlockMask) <= kMaxBlockId && qty > 0U) {
                         item = HotbarItem::fromBlock(
@@ -300,7 +300,7 @@ std::optional<WorldMetadata> loadWorldMetadata(
                 unsigned blkRaw = 0U, toolRaw = 0U, metalRaw = 0U, qty = 0U;
                 if (iss >> blkRaw >> toolRaw >> metalRaw >> qty) {
                     HotbarItem item{};
-                    if (toolRaw > 0U && toolRaw <= static_cast<unsigned>(ToolKind::Flint) && qty > 0U) {
+                    if (toolRaw > 0U && toolRaw <= static_cast<unsigned>(kMaxToolKind) && qty > 0U) {
                         const auto tk = static_cast<ToolKind>(toolRaw);
                         if (isResourceItem(tk)) {
                             item = HotbarItem::fromResource(tk, static_cast<u16>(std::min<unsigned>(qty, 64U)));
@@ -308,7 +308,7 @@ std::optional<WorldMetadata> loadWorldMetadata(
                             const auto mt = (metalRaw <= static_cast<unsigned>(MetalType::Steel))
                                 ? static_cast<MetalType>(metalRaw)
                                 : MetalType::Flint;
-                            item = HotbarItem::fromTool(tk, mt);
+                            item = HotbarItem::fromTool(tk, mt, static_cast<u16>(std::min<unsigned>(qty, 16U)));
                         }
                     } else if (blkRaw > 0U && (blkRaw & kBaseBlockMask) <= kMaxBlockId && qty > 0U) {
                         item = HotbarItem::fromBlock(
@@ -440,6 +440,13 @@ bool saveWorldState(
     for (const u64 k : delta.felledTreeKeys) {
         oss << k << "\n";
     }
+    oss << "TORCHES " << delta.torches.size() << "\n";
+    for (const SavedTorch& t : delta.torches) {
+        oss << t.blockPos.x << ' ' << t.blockPos.y << ' ' << t.blockPos.z << ' '
+            << t.worldPos.x << ' ' << t.worldPos.y << ' ' << t.worldPos.z << ' '
+            << t.attachNormal.x << ' ' << t.attachNormal.y << ' ' << t.attachNormal.z << ' '
+            << (t.lit ? 1 : 0) << "\n";
+    }
 
     return writeFileAtomic(worldDir / "edits.dat", oss.str());
 }
@@ -513,6 +520,18 @@ WorldEditDelta loadWorldEdits(
                 u64 k = 0ULL;
                 if (!(in >> k)) break;
                 out.felledTreeKeys.push_back(k);
+            }
+        } else if (section == "TORCHES") {
+            out.torches.reserve(std::min<std::size_t>(count, 65536U));
+            for (std::size_t i = 0; i < count; ++i) {
+                SavedTorch t{};
+                int litInt = 1;
+                if (!(in >> t.blockPos.x >> t.blockPos.y >> t.blockPos.z
+                         >> t.worldPos.x >> t.worldPos.y >> t.worldPos.z
+                         >> t.attachNormal.x >> t.attachNormal.y >> t.attachNormal.z
+                         >> litInt)) break;
+                t.lit = (litInt != 0);
+                out.torches.push_back(t);
             }
         } else {
             break;

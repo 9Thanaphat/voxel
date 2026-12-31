@@ -143,6 +143,7 @@ ColumnGrassResult generateColumnGrass(
                             glm::vec4{static_cast<f32>(wx) + ox, baseY, static_cast<f32>(wz) + oz, widthScale},
                             glm::vec4{height, yaw, layer, windPhase},
                             glm::vec4{tint, shade},
+                            glm::vec4{flow.x, flow.y, 0.45f, waterDepth},
                         });
                         minY = std::min(minY, baseY);
                         maxY = std::max(maxY, baseY + height);
@@ -167,6 +168,7 @@ ColumnGrassResult generateColumnGrass(
                             glm::vec4{static_cast<f32>(wx) + ox, yPad, static_cast<f32>(wz) + oz, padSize},
                             glm::vec4{0.05f, yaw, layer, bobPhase},
                             glm::vec4{padTint, 0.95f},
+                            glm::vec4{flow.x, flow.y, 1.0f, waterDepth},
                         });
                         minY = std::min(minY, yPad - 0.1f);
                         maxY = std::max(maxY, yPad + 0.2f);
@@ -191,6 +193,7 @@ ColumnGrassResult generateColumnGrass(
                             glm::vec4{static_cast<f32>(wx) + ox, baseY, static_cast<f32>(wz) + oz, widthScale},
                             glm::vec4{height, yaw, 6.0f, windPhase},
                             glm::vec4{kelpTint, 0.82f},
+                            glm::vec4{flow.x, flow.y, 1.0f, waterDepth},
                         });
                         minY = std::min(minY, baseY);
                         maxY = std::max(maxY, baseY + height);
@@ -248,6 +251,7 @@ ColumnGrassResult generateColumnGrass(
                         glm::vec4{static_cast<f32>(wx) + ox, baseY, static_cast<f32>(wz) + oz, widthScale},
                         glm::vec4{height, yaw, layer, windPhase},
                         glm::vec4{baseTint, shade},
+                        glm::vec4{0.0f},
                     });
                     minY = std::min(minY, baseY);
                     maxY = std::max(maxY, baseY + height);

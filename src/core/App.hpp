@@ -9,6 +9,8 @@
 #include "world/ChunkWorld.hpp"
 #include "world/CropSystem.hpp"
 #include "world/DynamicWaterSystem.hpp"
+#include "world/FishSystem.hpp"
+#include "world/FishingSystem.hpp"
 #include "world/LodWorld.hpp"
 #include "world/ProceduralStructure.hpp"
 #include "world/Schematic.hpp"
@@ -33,6 +35,8 @@ namespace voxel {
 
 struct AppConfig {
     bool smokeTest = false;
+    std::string captureWikiDir{};
+    std::string captureFishDir{};
     int windowWidth = 1280;
     int windowHeight = 720;
     ChunkWorldConfig world{};
@@ -180,6 +184,45 @@ private:
         f32 distance = 0.0f;
     };
 
+    struct PlacedTorchEntity {
+        glm::ivec3 blockPos{0};
+        glm::vec3 worldPos{0.0f};
+        glm::ivec3 attachNormal{0, 1, 0};
+        bool lit = true;
+        f32 particleAccum = 0.0f;
+    };
+
+    struct PlacedTorchHit {
+        std::size_t index = 0U;
+        glm::ivec3 blockPos{0};
+        glm::vec3 worldPos{0.0f};
+        glm::vec3 boxMin{0.0f};
+        glm::vec3 boxMax{0.0f};
+        f32 distance = 0.0f;
+        bool lit = true;
+    };
+
+    enum class FireSessionGoal : u8 {
+        None = 0,
+        LightCampfireWithFirestarter = 1,
+        LightCampfireWithFlintSteel = 2,
+        LightCampfireWithTorch = 3,
+        LightTorchFromCampfire = 4,
+        LightTorchFromPlacedTorch = 5,
+        LightPlacedTorchWithTool = 6,
+    };
+
+    struct FireStartSession {
+        FireSessionGoal goal = FireSessionGoal::None;
+        FireActionKind animKind = FireActionKind::None;
+        glm::ivec3 targetBlockPos{0};
+        glm::vec3 targetWorldPos{0.0f};
+        f32 elapsedSec = 0.0f;
+        f32 durationSec = 1.5f;
+        f32 particleAccum = 0.0f;
+        const char* label = "STARTING FIRE";
+    };
+
     struct TreeTargetHit {
         entt::entity entity{entt::null};
         glm::vec3 hitPoint{0.0f};
@@ -202,6 +245,25 @@ private:
         f32 startSize = 0.14f;
         f32 endSize = 0.04f;
         f32 phase = 0.0f;
+    };
+
+    struct WaterBubble {
+        glm::vec3 pos{0.0f};
+        glm::vec3 vel{0.0f};
+        f32 age = 0.0f;
+        f32 maxAge = 1.4f;
+        f32 size = 0.06f;
+        f32 surfaceY = 0.0f;
+        bool isSplash = false;
+    };
+
+    struct PlayerWaterSample {
+        bool inWater = false;
+        bool canSwim = false;
+        bool eyesUnderwater = false;
+        f32 waterSurfaceY = 0.0f;
+        f32 submergeDepth = 0.0f;
+        glm::vec2 flowVelXZ{0.0f};
     };
 
     struct ActiveNodeDrag {
@@ -265,6 +327,8 @@ private:
     void syncCameraToPlayer() noexcept;
     [[nodiscard]] bool playerCollidesAt(const glm::vec3& feetPos, f32 heightOverride = -1.0f) const noexcept;
     [[nodiscard]] bool playerHasGroundSupportAt(const glm::vec3& feetPos) const noexcept;
+    [[nodiscard]] PlayerWaterSample samplePlayerWaterState() const noexcept;
+    [[nodiscard]] bool tryStartLedgeClimb(const glm::vec3& probeDirXZ, bool fromGround) noexcept;
     [[nodiscard]] glm::vec3 playerEyePos() const noexcept;
     [[nodiscard]] glm::vec3 playerLookDir() const noexcept;
     struct SkeletonNpc;
@@ -299,6 +363,11 @@ private:
         const glm::vec3& origin,
         const glm::vec3& dir,
         f32 maxDistance) const noexcept;
+    [[nodiscard]] std::optional<PlacedTorchHit> raycastPlacedTorch(
+        const glm::vec3& origin,
+        const glm::vec3& dir,
+        f32 maxDistance) const noexcept;
+    void updateFireStartSession(f32 dt, const WindSample& hudWind);
     [[nodiscard]] std::optional<LogPileHit> raycastLogPile(
         const glm::vec3& origin,
         const glm::vec3& dir,
@@ -459,10 +528,17 @@ private:
     std::vector<ThermalCubeInstance> thermalCubes_;
     std::vector<CampfireEntity> campfires_;
     std::vector<CampfireRenderInstance> campfireRenderList_;
+    std::vector<PlacedTorchEntity> placedTorches_;
+    std::vector<PlacedTorchRenderInstance> placedTorchRenderList_;
+    FishSystem fishSystem_{};
+    std::array<std::vector<FishRenderInstance>, kFishArchetypeCount> fishRenderBuckets_{};
+    FireStartSession fireSession_{};
+    f32 heldTorchParticleAccum_ = 0.0f;
     std::vector<LogPileEntity> logPiles_;
     std::vector<DroppedLogEntity> droppedLogs_;
     std::vector<LogRenderInstance> logRenderList_;
     std::vector<FireParticle> fireParticles_;
+    std::vector<WaterBubble> waterBubbles_;
     std::vector<VoronoiShard> fractureShards_;
     std::vector<ShardVertex> fractureRenderVerts_;
     std::vector<GhostBlueprintEntity> ghostBlueprints_;
@@ -504,9 +580,38 @@ private:
     PlayerStance playerToggleStance_ = PlayerStance::Standing;
     f32 playerCurrentHeight_ = 1.78f;
     f32 playerCurrentEyeHeight_ = 1.62f;
+    f32 playerStepVisualOffsetY_ = 0.0f;
     f32 playerSneakBlend_ = 0.0f;
     f32 playerCrouchBlend_ = 0.0f;
     f32 playerProneBlend_ = 0.0f;
+    bool playerInWater_ = false;
+    bool playerSwimming_ = false;
+    bool playerDiving_ = false;
+    bool playerEyesUnderwater_ = false;
+    f32 playerSwimBlend_ = 0.0f;
+    f32 playerDiveBlend_ = 0.0f;
+    f32 playerSwimPitchDeg_ = 0.0f;
+    f32 playerOxygen_ = 100.0f;
+    f32 waterBubbleAccum_ = 0.0f;
+    bool wasInWater_ = false;
+    bool wasEyesUnderwater_ = false;
+    std::array<glm::vec4, PlayerRenderState::kMaxWaterRipples> waterRipples_{};
+    u32 waterRippleCursor_ = 0U;
+    u32 waterRippleCount_ = 0U;
+    f32 waterRippleTimer_ = 0.0f;
+    glm::vec2 lastWaterRipplePosXZ_{0.0f};
+    f32 playerWaterCollar01_ = 0.0f;
+    bool playerClimbing_ = false;
+    glm::vec3 climbStartPos_{0.0f};
+    glm::vec3 climbEndPos_{0.0f};
+    f32 climbLedgeY_ = 0.0f;
+    f32 climbYawDeg_ = 0.0f;
+    f32 climbElapsedSec_ = 0.0f;
+    f32 climbDurationSec_ = 0.56f;
+    f32 climbCooldownSec_ = 0.0f;
+    f32 playerClimbBlend_ = 0.0f;
+    f32 playerClimbProgress01_ = 0.0f;
+    bool climbFinishCrouch_ = false;
     PlayerActionAnim playerActionAnim_ = PlayerActionAnim::None;
     f32 playerActionDuration_ = 0.32f;
     f32 playerSwingTimer_ = 0.0f;
@@ -634,6 +739,12 @@ private:
     bool knifePendingImpact_ = false;
     f32 cameraPunchPitch_ = 0.0f;
     f32 cameraPunchYaw_ = 0.0f;
+
+    // Counter-direction Tug-of-War Fishing System
+    FishingSystem fishingSystem_;
+    bool fishingRmbPressed_ = false;
+    bool fishingRmbReleased_ = false;
+    std::vector<FishingEvent> fishingEvents_;
 };
 
 } // namespace voxel

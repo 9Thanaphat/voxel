@@ -1,4 +1,5 @@
 #include "world/TerrainGenerator.hpp"
+#include "world/OreDepositSystem.hpp"
 
 #include <FastNoiseLite.h>
 
@@ -338,15 +339,16 @@ struct MacroGeoSample {
         h = h + (terraced - h) * (badlandsW * 0.86f);
     }
 
-    // 3d. Swamp Flooded Bayou Hummocks & Shallow Channels
-    const f32 swampW = (1.0f - smoothstepF(4.0f, 14.0f, h)) *
-                       smoothstepF(-0.22f, 0.04f, c) *
+    // 3d. Swamp Flooded Bayou Hummocks & Shallow Channels (strictly INLAND on continental lowlands —
+    //     never overlaps Ocean shelf c < 0.08 or Coastal Beach c < 0.12!)
+    const f32 swampW = (1.0f - smoothstepF(5.0f, 15.0f, h)) *
+                       smoothstepF(0.14f, 0.24f, c) *
                        smoothstepF(0.62f, 0.78f, rawMoist) *
                        smoothstepF(0.26f, 0.42f, rawTemp);
     if (swampW > 0.001f) {
         const f32 hummock = n.detail.GetNoise(wx * 1.6f, wz * 1.6f);
-        const f32 bayouH = -0.75f + smoothstepF(-0.25f, 0.45f, hummock) * 2.65f;
-        h = h + (bayouH - h) * (swampW * 0.78f);
+        const f32 bayouH = -0.65f + smoothstepF(-0.25f, 0.45f, hummock) * 2.55f;
+        h = h + (bayouH - h) * (swampW * 0.80f);
     }
 
     // 4. Adaptive micro-detail: smooth walkable plains (~0.45m), rugged alpine crags (~4.4m) on peaks
@@ -383,6 +385,7 @@ struct MacroGeoSample {
     bool isPerchedLake,
     i32 seaLevelY) noexcept {
     const f32 seaF = static_cast<f32>(seaLevelY);
+    const bool isInlandSwamp = (cont >= 0.13f && elevY <= seaF + 9.0f && moist > 0.67f && temp > 0.28f && slope < 0.45f);
     if (isWater) {
         if (isPerchedLake) {
             return BiomeId::Lake;
@@ -391,8 +394,11 @@ struct MacroGeoSample {
             if (cont < -0.35f) {
                 return BiomeId::DeepOcean;
             }
-            // Entire ocean + shallow beach surf zone (cont < 0.12) is Ocean -> NEVER spawns Lake/lily-pads on ocean beaches!
-            return (cont < 0.12f) ? BiomeId::Ocean : BiomeId::Lake;
+            // Entire ocean + shallow beach surf zone (cont < 0.12) is Ocean -> NEVER mixes with Swamp or Lake!
+            if (cont < 0.12f) {
+                return BiomeId::Ocean;
+            }
+            return isInlandSwamp ? BiomeId::Swamp : BiomeId::Lake;
         }
     }
     if (elevY >= 152.0f || (elevY >= 122.0f && temp < 0.24f)) {
@@ -416,7 +422,7 @@ struct MacroGeoSample {
     if (temp > 0.56f && moist < 0.37f && elevY > 34.0f) {
         return BiomeId::Badlands;
     }
-    if (elevY <= seaF + 9.0f && moist > 0.67f && temp > 0.28f && slope < 0.45f) {
+    if (isInlandSwamp) {
         return BiomeId::Swamp;
     }
     if (temp > 0.55f && moist < 0.46f) {
@@ -944,6 +950,11 @@ std::shared_ptr<const Chunk> TerrainGenerator::generateCubicChunk(
         static_cast<f32>(baseZ + 8));
     const bool mayHaveCaves = (chunkRegSample > 0.20f);
     const bool checkOverhangs = (column.hasOverhangZone != 0U);
+    const std::vector<SurfaceOreDeposit> surfaceDeposits =
+        (baseY <= column.maxSurfaceY && baseY + kChunkSize >= column.minSurfaceY - 12)
+            ? querySurfaceOreDeposits(
+                  config_.seed, baseX, baseX + kChunkSize - 1, baseZ, baseZ + kChunkSize - 1)
+            : std::vector<SurfaceOreDeposit>{};
 
     for (i32 lz = 0; lz < kChunkSize; ++lz) {
         for (i32 lx = 0; lx < kChunkSize; ++lx) {
@@ -1198,6 +1209,14 @@ std::shared_ptr<const Chunk> TerrainGenerator::generateCubicChunk(
 
                 if (depth == 0 && !isOverhangRock && topSlab) {
                     id = makeSlab(id);
+                } else if (!surfaceDeposits.empty() && !submerged && depth >= 2 && depth <= 9 &&
+                           isSurfaceOreHostBlock(id)) {
+                    for (const SurfaceOreDeposit& dep : surfaceDeposits) {
+                        if (shouldPlaceSurfaceOreAt(dep, wxI, wy, wzI, surfY)) {
+                            id = oreBlockFor(dep.kind);
+                            break;
+                        }
+                    }
                 }
 
                 chunk->set(lx, ly, lz, id);
@@ -1205,9 +1224,18 @@ std::shared_ptr<const Chunk> TerrainGenerator::generateCubicChunk(
         }
     }
 
-    // 4. Deterministic Cross-Chunk Surface Landmarks (Natural Boulders & Fallen Mossy Logs)
+    // 4. Deterministic Cross-Chunk Surface Landmarks (Natural Boulders)
     //    Only runs when this chunk vertically overlaps the surface band [minSurfaceY-2 .. maxSurfaceY+5]!
     if (baseY + kChunkSize >= column.minSurfaceY - 2 && baseY <= column.maxSurfaceY + 5) {
+        // Deterministic hydrology-aware surface probe (100% identical across chunk seams!)
+        // Prevents boulders from ever spawning in/over carved rivers, lakes, or steep riverbanks.
+        auto sampleCarvedDrySurface = [&](i32 wx, i32 wz, f32& outH, bool& outWetOrBank) noexcept {
+            const f32 rawH = evalMacroGeo(*noise_, config_.mountainScale, static_cast<f32>(wx), static_cast<f32>(wz)).height;
+            const WaterForceSample ws = hydrology_->sampleWater(static_cast<f32>(wx), static_cast<f32>(wz), rawH);
+            outH = (ws.bankBlend > 0.01f) ? ws.carvedBedY : rawH;
+            outWetOrBank = ws.hasWater || (ws.bankBlend > 0.06f) || (outH <= static_cast<f32>(config_.seaLevelY));
+        };
+
         // 4a. Natural Surface Boulders & Mossy Rock Outcrops (18m macro cell grid, 3x3 scan -> zero seam clipping!)
         constexpr i32 kBoulderCell = 18;
         const i32 minBx = floorDiv(baseX - 4, kBoulderCell);
@@ -1233,21 +1261,34 @@ std::shared_ptr<const Chunk> TerrainGenerator::generateCubicChunk(
                     continue;
                 }
 
-                const i32 clampLx = std::clamp(bWx - baseX, 0, kChunkSize - 1);
-                const i32 clampLz = std::clamp(bWz - baseZ, 0, kChunkSize - 1);
-                const std::size_t colIdx = SurfaceColumn::indexOf(clampLx, clampLz);
-                const BiomeId bBiome = column.biome[colIdx];
+                // Deterministically evaluate the TRUE carved terrain & water footprint at center + 4 edges!
+                f32 centerH = 0.0f;
+                bool wetOrBank = false;
+                sampleCarvedDrySurface(bWx, bWz, centerH, wetOrBank);
+                if (wetOrBank) {
+                    continue;
+                }
+                bool invalidFootprint = false;
+                for (const auto [px, pz] : std::array<std::pair<i32, i32>, 4>{{{-3, 0}, {3, 0}, {0, -3}, {0, 3}}}) {
+                    f32 edgeH = 0.0f;
+                    bool edgeWet = false;
+                    sampleCarvedDrySurface(bWx + px, bWz + pz, edgeH, edgeWet);
+                    if (edgeWet || std::abs(edgeH - centerH) > 2.2f) {
+                        invalidFootprint = true;
+                        break;
+                    }
+                }
+                if (invalidFootprint) {
+                    continue;
+                }
+
+                const BiomeId bBiome = sampleBiomeAt(static_cast<f32>(bWx), static_cast<f32>(bWz));
                 if (bBiome == BiomeId::Ocean || bBiome == BiomeId::Lake || bBiome == BiomeId::Desert || bBiome == BiomeId::SnowPeaks) {
                     continue;
                 }
-                const bool insideCol = (bWx >= baseX && bWx < baseX + kChunkSize && bWz >= baseZ && bWz < baseZ + kChunkSize);
-                if (insideCol && column.hasWater[colIdx] != 0U) {
-                    continue;
-                }
-                const i32 bSurfY = insideCol
-                    ? column.surfaceY[colIdx]
-                    : static_cast<i32>(std::floor(evalMacroGeo(*noise_, config_.mountainScale, static_cast<f32>(bWx), static_cast<f32>(bWz)).height));
-                if (bSurfY + 4 < baseY || bSurfY - 2 >= baseY + kChunkSize) {
+
+                const i32 bSurfY = static_cast<i32>(std::floor(centerH));
+                if (bSurfY + 4 < baseY || bSurfY - 3 >= baseY + kChunkSize) {
                     continue;
                 }
 
@@ -1277,8 +1318,15 @@ std::shared_ptr<const Chunk> TerrainGenerator::generateCubicChunk(
                     for (i32 ox = -rCeil; ox <= rCeil; ++ox) {
                         const i32 clx = (bWx + ox) - baseX;
                         if (clx < 0 || clx >= kChunkSize) continue;
+                        const std::size_t cellIdx = SurfaceColumn::indexOf(clx, lz);
+                        if (column.hasWater[cellIdx] != 0U) {
+                            continue;
+                        }
+                        const i32 cellGroundY = column.surfaceY[cellIdx];
+                        i32 lowestPlacedWy = bSurfY + yCeil + 2;
                         for (i32 oy = -1; oy <= yCeil; ++oy) {
-                            const i32 cly = (bSurfY + oy) - baseY;
+                            const i32 wy = bSurfY + oy;
+                            const i32 cly = wy - baseY;
                             if (cly < 0 || cly >= kChunkSize) continue;
                             const f32 nx = static_cast<f32>(ox) / radXZ;
                             const f32 ny = (static_cast<f32>(oy) - 0.35f) / radY;
@@ -1289,83 +1337,18 @@ std::shared_ptr<const Chunk> TerrainGenerator::generateCubicChunk(
                                 if (!isFullBlock(cur)) {
                                     chunk->set(clx, cly, lz, rockId);
                                 }
+                                lowestPlacedWy = std::min(lowestPlacedWy, wy);
                             }
                         }
-                    }
-                }
-            }
-        }
-
-        // 4b. Fallen Mossy Forest Logs (22m macro cell grid, horizontal 4-7 block trunks on gentle forest floors!)
-        constexpr i32 kLogCell = 22;
-        const i32 minLx = floorDiv(baseX - 7, kLogCell);
-        const i32 maxLx = floorDiv(baseX + kChunkSize + 6, kLogCell);
-        const i32 minLz = floorDiv(baseZ - 7, kLogCell);
-        const i32 maxLz = floorDiv(baseZ + kChunkSize + 6, kLogCell);
-        const u64 logSeed = static_cast<u64>(static_cast<u32>(config_.seed)) ^ 0x243F6A8885A308D3ULL;
-
-        for (i32 cz = minLz; cz <= maxLz; ++cz) {
-            for (i32 cx = minLx; cx <= maxLx; ++cx) {
-                const u64 h0 = hash2U64(cx, cz, logSeed);
-                if (hashTo01(h0) > 0.22f) {
-                    continue;
-                }
-                const u64 h1 = hash2U64(cx, cz, logSeed ^ 0x082EFA98EC4E6C89ULL);
-                const i32 lWx = cx * kLogCell + 4 + static_cast<i32>(h0 % static_cast<u64>(kLogCell - 8));
-                const i32 lWz = cz * kLogCell + 4 + static_cast<i32>(h1 % static_cast<u64>(kLogCell - 8));
-                const i32 logLen = 4 + static_cast<i32>((h1 >> 8U) % 4U); // 4..7 blocks
-                const bool alongX = ((h1 >> 16U) & 1U) != 0U;
-
-                const i32 endX = lWx + (alongX ? logLen : 0);
-                const i32 endZ = lWz + (alongX ? 0 : logLen);
-                if (endX < baseX || lWx >= baseX + kChunkSize ||
-                    endZ < baseZ || lWz >= baseZ + kChunkSize) {
-                    continue;
-                }
-
-                const i32 clampLx = std::clamp(lWx - baseX, 0, kChunkSize - 1);
-                const i32 clampLz = std::clamp(lWz - baseZ, 0, kChunkSize - 1);
-                const std::size_t colIdx = SurfaceColumn::indexOf(clampLx, clampLz);
-                const BiomeId lBiome = column.biome[colIdx];
-                BlockId logId = BlockId::Air;
-                if (lBiome == BiomeId::Taiga) {
-                    logId = BlockId::PineLog;
-                } else if (lBiome == BiomeId::RedwoodForest) {
-                    logId = BlockId::RedwoodLog;
-                } else if (lBiome == BiomeId::TemperateForest) {
-                    logId = (h0 & 1U) ? BlockId::OakLog : BlockId::BirchLog;
-                } else if (lBiome == BiomeId::AutumnForest) {
-                    logId = (h0 & 1U) ? BlockId::MapleLog : BlockId::BirchLog;
-                } else {
-                    continue;
-                }
-
-                const bool startInCol = (lWx >= baseX && lWx < baseX + kChunkSize && lWz >= baseZ && lWz < baseZ + kChunkSize);
-                if (startInCol && column.hasWater[colIdx] != 0U) {
-                    continue;
-                }
-                const f32 startH = startInCol
-                    ? column.surfaceFloatY[colIdx]
-                    : evalMacroGeo(*noise_, config_.mountainScale, static_cast<f32>(lWx), static_cast<f32>(lWz)).height;
-                const bool endInCol = (endX >= baseX && endX < baseX + kChunkSize && endZ >= baseZ && endZ < baseZ + kChunkSize);
-                const f32 lEndH = endInCol
-                    ? column.surfaceFloatY[SurfaceColumn::indexOf(endX - baseX, endZ - baseZ)]
-                    : evalMacroGeo(*noise_, config_.mountainScale, static_cast<f32>(endX), static_cast<f32>(endZ)).height;
-                if (std::abs(lEndH - startH) > 1.35f) {
-                    continue; // Only place fallen logs on reasonably flat forest ground!
-                }
-
-                const i32 logY = static_cast<i32>(std::floor(std::max(startH, lEndH))) + 1;
-                const i32 cly = logY - baseY;
-                if (cly < 0 || cly >= kChunkSize) {
-                    continue;
-                }
-                for (i32 step = 0; step < logLen; ++step) {
-                    const i32 clx = (lWx + (alongX ? step : 0)) - baseX;
-                    const i32 clz = (lWz + (alongX ? 0 : step)) - baseZ;
-                    if (clx >= 0 && clx < kChunkSize && clz >= 0 && clz < kChunkSize) {
-                        if (!isSolidBlock(chunk->get(clx, cly, clz))) {
-                            chunk->set(clx, cly, clz, logId);
+                        // Seat sloped edges solidly down into the ground so boulders never hover!
+                        if (lowestPlacedWy <= bSurfY + yCeil && lowestPlacedWy > cellGroundY + 1) {
+                            const i32 seatBottom = std::max(cellGroundY, lowestPlacedWy - 2);
+                            for (i32 sy = seatBottom; sy < lowestPlacedWy; ++sy) {
+                                const i32 cly = sy - baseY;
+                                if (cly >= 0 && cly < kChunkSize && !isFullBlock(chunk->get(clx, cly, lz))) {
+                                    chunk->set(clx, cly, lz, rockId);
+                                }
+                            }
                         }
                     }
                 }

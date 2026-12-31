@@ -1,0 +1,501 @@
+"""Generates 7 low-poly Blockbench 5.0 (.bbmodel) fish archetypes and 12 species 32x32 pixel-art PNG textures."""
+import base64
+import json
+import os
+import struct
+import uuid
+import zlib
+
+OUT_DIR = os.path.join("assets", "models", "fish")
+os.makedirs(OUT_DIR, exist_ok=True)
+
+
+def write_png_rgba(path, width, height, pixels):
+    """Pure-stdlib RGBA PNG writer. pixels is a list of height rows of width (r, g, b, a) tuples."""
+    raw = bytearray()
+    for y in range(height):
+        raw.append(0)  # Filter type 0 (None)
+        row = pixels[y]
+        for r, g, b, a in row:
+            raw.extend((max(0, min(255, int(r))),
+                        max(0, min(255, int(g))),
+                        max(0, min(255, int(b))),
+                        max(0, min(255, int(a)))))
+
+    def chunk(tag, data):
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b"")
+    with open(path, "wb") as f:
+        f.write(png)
+    return png
+
+
+def lerp_col(a, b, t):
+    t = max(0.0, min(1.0, t))
+    return (
+        int(a[0] + (b[0] - a[0]) * t),
+        int(a[1] + (b[1] - a[1]) * t),
+        int(a[2] + (b[2] - a[2]) * t),
+        255,
+    )
+
+
+def shade(c, f):
+    return (
+        max(0, min(255, int(c[0] * f))),
+        max(0, min(255, int(c[1] * f))),
+        max(0, min(255, int(c[2] * f))),
+        255,
+    )
+
+
+def det_hash(x, y, seed):
+    h = (x * 374761393 + y * 668265263 + seed * 2147483647) & 0xFFFFFFFF
+    h = ((h ^ (h >> 13)) * 1274126177) & 0xFFFFFFFF
+    return ((h ^ (h >> 16)) & 0xFF) / 255.0
+
+
+def build_species_texture(spec):
+    """Creates a clean 32x32 pixel-art fish texture with semantic regions:
+    [0..15, 0..15]   Side Flank & Head (u=0..15 nose->tail, v=0..15 top->bottom)
+    [16..31, 0..7]   Dorsal Back
+    [16..31, 8..15]  Ventral Belly
+    [0..15, 16..31]  Tail & Dorsal Fin (with fin-ray shading)
+    [16..31, 16..31] Pectoral Fins, Whiskers & Accents
+    """
+    w, h = 32, 32
+    px = [[(0, 0, 0, 255) for _ in range(w)] for _ in range(h)]
+    seed = spec["seed"]
+    back = spec["back"]
+    mid = spec["mid"]
+    belly = spec["belly"]
+    fin = spec["fin"]
+    accent = spec["accent"]
+    eye_ring = spec.get("eye_ring", (225, 222, 200))
+    pattern = spec["pattern"]
+
+    # 1) Side Flank & Head [0..15, 0..15]
+    for y in range(16):
+        vt = y / 15.0
+        for x in range(16):
+            ut = x / 15.0
+            n = (det_hash(x, y, seed) - 0.5) * 0.14
+            if vt < 0.46:
+                c = lerp_col(back, mid, vt / 0.46)
+            else:
+                c = lerp_col(mid, belly, (vt - 0.46) / 0.54)
+            c = shade(c, 1.0 + n)
+
+            # Species-specific markings
+            if pattern == "lateral_stripe":
+                if 6 <= y <= 8:
+                    c = lerp_col(c, accent, 0.78)
+            elif pattern == "pink_band":
+                if 6 <= y <= 9:
+                    c = lerp_col(c, accent, 0.72)
+                if y <= 5 and det_hash(x, y, seed + 11) > 0.68:
+                    c = shade(back, 0.55)
+            elif pattern == "tiger_bars":
+                if x in (4, 5, 8, 9, 12, 13) and y <= 11:
+                    c = lerp_col(c, accent, 0.78)
+            elif pattern == "salmon_spawn":
+                if 4 <= y <= 11 and x >= 3:
+                    c = lerp_col(c, accent, 0.58)
+                if y <= 4 and det_hash(x, y, seed + 7) > 0.66:
+                    c = shade(back, 0.52)
+            elif pattern == "mottled_catfish":
+                if det_hash(x // 2, y // 2, seed + 19) > 0.55 and y <= 11:
+                    c = lerp_col(c, accent, 0.45)
+            elif pattern == "reef_bands":
+                if x in (3, 4, 9, 10, 14):
+                    c = accent + (255,)
+            elif pattern == "sand_speckle":
+                r = det_hash(x, y, seed + 31)
+                if r > 0.74:
+                    c = accent + (255,)
+                elif r < 0.22:
+                    c = shade(back, 0.76)
+            elif pattern == "cod_spots":
+                if y <= 9 and det_hash(x, y, seed + 41) > 0.62:
+                    c = lerp_col(c, accent, 0.62)
+                if y == 7:
+                    c = lerp_col(c, belly, 0.65)
+            elif pattern == "tuna_sleek":
+                if y == 6:
+                    c = lerp_col(c, accent, 0.55)
+            elif pattern == "bitterling_sheen":
+                if 6 <= y <= 10 and x >= 7:
+                    c = lerp_col(c, accent, 0.65)
+
+            # Gill line around x == 4
+            if x == 4 and 4 <= y <= 11 and pattern != "sand_speckle":
+                c = shade(c, 0.72)
+
+            px[y][x] = c
+
+    # Crisp fish eye near nose (x=1..2, y=4..6)
+    if pattern != "sand_speckle":
+        for dy in (4, 5, 6):
+            for dx in (1, 2, 3):
+                px[dy][dx] = (eye_ring[0], eye_ring[1], eye_ring[2], 255)
+        px[5][2] = (14, 16, 20, 255)
+        px[4][2] = (245, 248, 255, 255)  # specular glint
+
+    # 2) Dorsal Back [16..31, 0..7] & Belly [16..31, 8..15]
+    for y in range(8):
+        for x in range(16, 32):
+            n = (det_hash(x, y, seed + 101) - 0.5) * 0.14
+            c = shade(back, 1.0 + n)
+            if pattern == "sand_speckle":
+                r = det_hash(x, y, seed + 53)
+                if r > 0.72:
+                    c = accent + (255,)
+                elif r < 0.24:
+                    c = shade(back, 0.75)
+            elif pattern in ("pink_band", "cod_spots", "mottled_catfish") and det_hash(x, y, seed + 61) > 0.70:
+                c = shade(back, 0.65)
+            px[y][x] = c
+
+    # Flounder paired dorsal eyes on top back (near v=6 -> front +Z snout when mapped on up face)!
+    if pattern == "sand_speckle":
+        px[5][21] = (232, 226, 200, 255)
+        px[6][21] = (16, 18, 22, 255)
+        px[5][26] = (232, 226, 200, 255)
+        px[6][26] = (16, 18, 22, 255)
+
+    for y in range(8, 16):
+        for x in range(16, 32):
+            n = (det_hash(x, y, seed + 109) - 0.5) * 0.10
+            px[y][x] = shade(belly, 1.0 + n)
+
+    # 3) Tail & Dorsal Fin [0..15, 16..31]
+    for y in range(16, 32):
+        for x in range(16):
+            ray = 0.88 if ((y % 2) == 0) else 1.06
+            tip_t = x / 15.0
+            c = lerp_col(fin, accent if spec.get("fin_tip_accent") else shade(fin, 0.76), tip_t * 0.55)
+            px[y][x] = shade(c, ray)
+
+    # 4) Pectoral Fins & Barbels [16..31, 16..31]
+    barbel = spec.get("barbel", shade(fin, 0.78))
+    for y in range(16, 32):
+        for x in range(16, 32):
+            ray = 0.90 if ((x % 2) == 0) else 1.05
+            if y >= 24:
+                px[y][x] = shade(barbel, ray)
+            else:
+                px[y][x] = shade(fin, ray)
+
+    return px
+
+
+def make_cube(name, frm, to, rot=(0, 0, 0), origin=(0, 0, 0), uv_region="body"):
+    """Creates a Blockbench 5.0 cube element with clean semantic 32x32 UVs.
+    Note: Fish faces +Z (head at +Z, tail at -Z).
+    """
+    if uv_region == "body":
+        # BbModel.cpp: east (+X) TL is z1 (nose) -> TR is z0 (tail), so u0=0 (nose) -> u1=15 (tail)!
+        # west (-X) TL is z0 (tail) -> TR is z1 (nose), so u0=15 (tail) -> u1=0 (nose)!
+        # south (+Z nose front) samples clean snout strip x=0..1 (avoids duplicating side eye at x=1..3!)
+        faces = {
+            "east":  {"uv": [0, 0, 15, 15], "texture": 0},
+            "west":  {"uv": [15, 0, 0, 15], "texture": 0},
+            "north": {"uv": [12, 2, 15, 13], "texture": 0},  # tail side
+            "south": {"uv": [6, 1, 8, 14], "texture": 0},    # clean snout gradient (no eye)
+            "up":    {"uv": [16, 0, 31, 7], "texture": 0},   # dorsal back
+            "down":  {"uv": [16, 8, 31, 15], "texture": 0},  # belly
+        }
+    elif uv_region == "head":
+        faces = {
+            "east":  {"uv": [0, 0, 6, 15], "texture": 0},
+            "west":  {"uv": [6, 0, 0, 15], "texture": 0},
+            "north": {"uv": [5, 2, 8, 13], "texture": 0},
+            "south": {"uv": [6, 1, 8, 14], "texture": 0},    # clean snout gradient (no eye)
+            "up":    {"uv": [16, 0, 22, 7], "texture": 0},
+            "down":  {"uv": [16, 8, 22, 15], "texture": 0},
+        }
+    elif uv_region == "midbody":
+        faces = {
+            "east":  {"uv": [5, 0, 13, 15], "texture": 0},
+            "west":  {"uv": [13, 0, 5, 15], "texture": 0},
+            "north": {"uv": [12, 2, 15, 13], "texture": 0},
+            "south": {"uv": [5, 2, 8, 13], "texture": 0},
+            "up":    {"uv": [21, 0, 29, 7], "texture": 0},
+            "down":  {"uv": [21, 8, 29, 15], "texture": 0},
+        }
+    elif uv_region == "tailbase":
+        faces = {
+            "east":  {"uv": [11, 2, 15, 13], "texture": 0},
+            "west":  {"uv": [15, 2, 11, 13], "texture": 0},
+            "north": {"uv": [13, 3, 15, 12], "texture": 0},
+            "south": {"uv": [11, 3, 13, 12], "texture": 0},
+            "up":    {"uv": [27, 1, 31, 6], "texture": 0},
+            "down":  {"uv": [27, 9, 31, 14], "texture": 0},
+        }
+    elif uv_region == "fin":
+        faces = {
+            "east":  {"uv": [0, 16, 15, 31], "texture": 0},
+            "west":  {"uv": [0, 16, 15, 31], "texture": 0},
+            "north": {"uv": [0, 16, 15, 31], "texture": 0},
+            "south": {"uv": [0, 16, 15, 31], "texture": 0},
+            "up":    {"uv": [0, 16, 15, 31], "texture": 0},
+            "down":  {"uv": [0, 16, 15, 31], "texture": 0},
+        }
+    elif uv_region == "pec":
+        faces = {
+            "east":  {"uv": [16, 16, 31, 23], "texture": 0},
+            "west":  {"uv": [16, 16, 31, 23], "texture": 0},
+            "north": {"uv": [16, 16, 31, 23], "texture": 0},
+            "south": {"uv": [16, 16, 31, 23], "texture": 0},
+            "up":    {"uv": [16, 16, 31, 23], "texture": 0},
+            "down":  {"uv": [16, 16, 31, 23], "texture": 0},
+        }
+    elif uv_region == "barbel":
+        faces = {
+            "east":  {"uv": [16, 24, 31, 31], "texture": 0},
+            "west":  {"uv": [16, 24, 31, 31], "texture": 0},
+            "north": {"uv": [16, 24, 31, 31], "texture": 0},
+            "south": {"uv": [16, 24, 31, 31], "texture": 0},
+            "up":    {"uv": [16, 24, 31, 31], "texture": 0},
+            "down":  {"uv": [16, 24, 31, 31], "texture": 0},
+        }
+    elif uv_region == "flatbody":
+        faces = {
+            "up":    {"uv": [16, 0, 31, 7], "texture": 0},
+            "down":  {"uv": [16, 8, 31, 15], "texture": 0},
+            "east":  {"uv": [0, 16, 15, 22], "texture": 0},
+            "west":  {"uv": [0, 16, 15, 22], "texture": 0},
+            "north": {"uv": [0, 16, 15, 22], "texture": 0},
+            "south": {"uv": [0, 16, 15, 22], "texture": 0},
+        }
+
+    el_uuid = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"voxel-fish-{name}-{frm}-{to}"))
+    return {
+        "name": name,
+        "box_uv": False,
+        "render_order": "default",
+        "locked": False,
+        "export": True,
+        "from": list(frm),
+        "to": list(to),
+        "autouv": 0,
+        "color": 0,
+        "inflate": 0.0,
+        "rotation": list(rot),
+        "origin": list(origin),
+        "faces": faces,
+        "type": "cube",
+        "uuid": el_uuid,
+    }
+
+
+def write_bbmodel(model_name, cubes, preview_png_bytes, preview_png_name):
+    group_uuid = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"voxel-fish-group-{model_name}"))
+    b64 = base64.b64encode(preview_png_bytes).decode("ascii")
+    bb = {
+        "meta": {
+            "format_version": "5.0",
+            "model_format": "free",
+            "box_uv": False,
+        },
+        "name": model_name,
+        "model_identifier": model_name,
+        "visible_box": [1, 1, 0],
+        "resolution": {"width": 32, "height": 32},
+        "elements": cubes,
+        "groups": [
+            {
+                "name": "root",
+                "origin": [0, 0, 0],
+                "rotation": [0, 0, 0],
+                "color": 0,
+                "uuid": group_uuid,
+                "export": True,
+                "visibility": True,
+            }
+        ],
+        "outliner": [
+            {
+                "name": "root",
+                "origin": [0, 0, 0],
+                "rotation": [0, 0, 0],
+                "color": 0,
+                "uuid": group_uuid,
+                "export": True,
+                "visibility": True,
+                "children": [c["uuid"] for c in cubes],
+            }
+        ],
+        "textures": [
+            {
+                "path": preview_png_name,
+                "name": preview_png_name,
+                "folder": "",
+                "namespace": "",
+                "id": "0",
+                "width": 32,
+                "height": 32,
+                "uv_width": 32,
+                "uv_height": 32,
+                "source": f"data:image/png;base64,{b64}",
+            }
+        ],
+    }
+    out_path = os.path.join(OUT_DIR, f"{model_name}.bbmodel")
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump(bb, f, indent=2)
+    print(f"Wrote {out_path} ({len(cubes)} cubes)")
+
+
+# ---------------------------------------------------------------------------
+# 12 Species Palettes (6 Freshwater + 6 Saltwater)
+# ---------------------------------------------------------------------------
+SPECIES_TEXTURES = [
+    # Freshwater (0..5)
+    {
+        "file": "river_minnow.png", "seed": 11, "pattern": "lateral_stripe",
+        "back": (96, 108, 72), "mid": (198, 206, 198), "belly": (232, 236, 230),
+        "fin": (168, 174, 152), "accent": (54, 62, 50),
+    },
+    {
+        "file": "swamp_bitterling.png", "seed": 22, "pattern": "bitterling_sheen",
+        "back": (74, 128, 96), "mid": (182, 212, 196), "belly": (228, 235, 224),
+        "fin": (146, 176, 138), "accent": (210, 118, 138), "fin_tip_accent": True,
+    },
+    {
+        "file": "yellow_perch.png", "seed": 33, "pattern": "tiger_bars",
+        "back": (82, 106, 48), "mid": (208, 188, 72), "belly": (236, 224, 168),
+        "fin": (214, 116, 46), "accent": (36, 46, 28),
+    },
+    {
+        "file": "rainbow_trout.png", "seed": 44, "pattern": "pink_band",
+        "back": (64, 96, 86), "mid": (176, 192, 186), "belly": (228, 232, 228),
+        "fin": (132, 146, 132), "accent": (214, 112, 136),
+    },
+    {
+        "file": "river_salmon.png", "seed": 55, "pattern": "salmon_spawn",
+        "back": (54, 82, 92), "mid": (180, 190, 196), "belly": (224, 228, 230),
+        "fin": (110, 122, 126), "accent": (196, 76, 68),
+    },
+    {
+        "file": "mire_catfish.png", "seed": 66, "pattern": "mottled_catfish",
+        "back": (72, 68, 56), "mid": (106, 98, 82), "belly": (188, 180, 158),
+        "fin": (84, 78, 64), "accent": (46, 42, 34), "barbel": (52, 48, 40),
+    },
+    # Saltwater (6..11)
+    {
+        "file": "silver_sardine.png", "seed": 77, "pattern": "lateral_stripe",
+        "back": (48, 96, 138), "mid": (210, 222, 232), "belly": (240, 244, 248),
+        "fin": (162, 180, 196), "accent": (114, 158, 194),
+    },
+    {
+        "file": "coastal_damselfish.png", "seed": 88, "pattern": "reef_bands",
+        "back": (42, 112, 196), "mid": (62, 146, 224), "belly": (244, 212, 72),
+        "fin": (236, 202, 58), "accent": (246, 218, 64),
+    },
+    {
+        "file": "sand_flounder.png", "seed": 99, "pattern": "sand_speckle",
+        "back": (176, 156, 118), "mid": (162, 142, 108), "belly": (230, 226, 214),
+        "fin": (146, 130, 98), "accent": (114, 96, 68),
+    },
+    {
+        "file": "coastal_seabass.png", "seed": 110, "pattern": "lateral_stripe",
+        "back": (58, 78, 96), "mid": (176, 188, 198), "belly": (228, 232, 236),
+        "fin": (112, 128, 142), "accent": (88, 108, 126),
+    },
+    {
+        "file": "atlantic_cod.png", "seed": 121, "pattern": "cod_spots",
+        "back": (96, 98, 66), "mid": (152, 150, 118), "belly": (222, 222, 210),
+        "fin": (116, 114, 90), "accent": (66, 66, 44),
+    },
+    {
+        "file": "bluefin_tuna.png", "seed": 132, "pattern": "tuna_sleek",
+        "back": (28, 52, 104), "mid": (166, 186, 210), "belly": (234, 240, 246),
+        "fin": (52, 74, 112), "accent": (232, 194, 48), "fin_tip_accent": True,
+    },
+]
+
+png_cache = {}
+for spec in SPECIES_TEXTURES:
+    pixels = build_species_texture(spec)
+    out_png = os.path.join(OUT_DIR, spec["file"])
+    png_cache[spec["file"]] = write_png_rgba(out_png, 32, 32, pixels)
+print(f"Generated {len(SPECIES_TEXTURES)} species textures in {OUT_DIR}")
+
+# ---------------------------------------------------------------------------
+# 7 Clean Low-Poly Blockbench Archetype Models (Head -> +Z, Tail -> -Z)
+# ---------------------------------------------------------------------------
+# 1. fish_tiny (4 cubes — River Minnow, Silver Sardine, ~0.22m long)
+write_bbmodel("fish_tiny", [
+    make_cube("body",       [-0.55, -0.65, -1.35], [0.55, 0.65, 1.85], uv_region="body"),
+    make_cube("tail_fin",   [-0.18, -0.95, -2.75], [0.18, 0.95, -1.25], uv_region="fin"),
+    make_cube("dorsal_fin", [-0.12,  0.60, -0.45], [0.12, 1.25,  0.55], rot=[-12, 0, 0], origin=[0, 0.65, 0.0], uv_region="fin"),
+    make_cube("pectoral",   [-1.05, -0.35,  0.20], [1.05, -0.15, 0.95], rot=[0, 0, 0], origin=[0, -0.25, 0.5], uv_region="pec"),
+], png_cache["river_minnow.png"], "river_minnow.png")
+
+# 2. fish_tiny_flat (4 cubes — Swamp Bitterling, Coastal Damselfish, tall diamond tiny fish)
+write_bbmodel("fish_tiny_flat", [
+    make_cube("body",        [-0.45, -1.05, -1.25], [0.45, 1.05, 1.70], uv_region="body"),
+    make_cube("tail_fin",    [-0.16, -0.95, -2.50], [0.16, 0.95, -1.15], uv_region="fin"),
+    make_cube("dorsal_fin",  [-0.12,  1.00, -0.80], [0.12, 1.65,  0.70], rot=[-10, 0, 0], origin=[0, 1.0, 0.0], uv_region="fin"),
+    make_cube("ventral_fin", [-0.12, -1.55, -0.75], [0.12, -1.00, 0.55], rot=[10, 0, 0], origin=[0, -1.0, 0.0], uv_region="pec"),
+], png_cache["coastal_damselfish.png"], "coastal_damselfish.png")
+
+# 3. fish_medium (7 cubes — Yellow Perch, Coastal Sea Bass)
+write_bbmodel("fish_medium", [
+    make_cube("head",       [-1.05, -1.15,  1.50], [1.05, 1.15,  3.70], uv_region="head"),
+    make_cube("body",       [-1.20, -1.45, -1.90], [1.20, 1.45,  1.65], uv_region="midbody"),
+    make_cube("tail_base",  [-0.68, -0.82, -3.50], [0.68, 0.82, -1.75], uv_region="tailbase"),
+    make_cube("tail_fin",   [-0.22, -1.55, -5.20], [0.22, 1.55, -3.35], uv_region="fin"),
+    make_cube("dorsal_fin", [-0.16,  1.35, -1.40], [0.16, 2.35,  1.15], rot=[-10, 0, 0], origin=[0, 1.4, 0.0], uv_region="fin"),
+    make_cube("fin_l",      [ 1.05, -0.70,  0.20], [2.25, -0.35, 1.45], rot=[0, -24, -18], origin=[1.15, -0.5, 1.2], uv_region="pec"),
+    make_cube("fin_r",      [-2.25, -0.70,  0.20], [-1.05, -0.35, 1.45], rot=[0, 24, 18], origin=[-1.15, -0.5, 1.2], uv_region="pec"),
+], png_cache["yellow_perch.png"], "yellow_perch.png")
+
+# 4. fish_sleek (7 cubes — Rainbow Trout, River Salmon, Atlantic Cod)
+write_bbmodel("fish_sleek", [
+    make_cube("head",       [-1.10, -1.15,  2.40], [1.10, 1.15,  5.00], uv_region="head"),
+    make_cube("body",       [-1.25, -1.40, -2.20], [1.25, 1.40,  2.55], uv_region="midbody"),
+    make_cube("tail_base",  [-0.72, -0.85, -4.40], [0.72, 0.85, -2.05], uv_region="tailbase"),
+    make_cube("tail_fin",   [-0.22, -1.75, -6.30], [0.22, 1.75, -4.25], uv_region="fin"),
+    make_cube("dorsal_fin", [-0.16,  1.32, -1.20], [0.16, 2.30,  1.20], rot=[-14, 0, 0], origin=[0, 1.35, 0.0], uv_region="fin"),
+    make_cube("fin_l",      [ 1.10, -0.75,  0.80], [2.45, -0.38, 2.15], rot=[0, -26, -16], origin=[1.2, -0.55, 1.9], uv_region="pec"),
+    make_cube("fin_r",      [-2.45, -0.75,  0.80], [-1.10, -0.38, 2.15], rot=[0, 26, 16], origin=[-1.2, -0.55, 1.9], uv_region="pec"),
+], png_cache["river_salmon.png"], "river_salmon.png")
+
+# 5. fish_catfish (9 cubes — Mire Catfish with broad flat head & iconic whiskers!)
+write_bbmodel("fish_catfish", [
+    make_cube("head_flat",  [-2.05, -0.95,  2.20], [2.05, 0.85,  5.40], uv_region="head"),
+    make_cube("body",       [-1.65, -1.15, -2.50], [1.65, 1.10,  2.40], uv_region="midbody"),
+    make_cube("tail_base",  [-0.90, -0.75, -5.20], [0.90, 0.75, -2.35], uv_region="tailbase"),
+    make_cube("tail_fin",   [-0.24, -1.55, -7.20], [0.24, 1.55, -5.05], uv_region="fin"),
+    make_cube("dorsal_fin", [-0.18,  1.05, -0.20], [0.18, 2.05,  1.50], rot=[-15, 0, 0], origin=[0, 1.1, 0.7], uv_region="fin"),
+    make_cube("fin_l",      [ 1.50, -0.70,  0.60], [3.20, -0.35, 2.00], rot=[0, -22, -10], origin=[1.6, -0.5, 1.8], uv_region="pec"),
+    make_cube("fin_r",      [-3.20, -0.70,  0.60], [-1.50, -0.35, 2.00], rot=[0, 22, 10], origin=[-1.6, -0.5, 1.8], uv_region="pec"),
+    make_cube("barbel_l",   [ 1.45, -0.45,  4.80], [3.65, -0.15, 5.15], rot=[0, -24, -8], origin=[1.6, -0.3, 5.0], uv_region="barbel"),
+    make_cube("barbel_r",   [-3.65, -0.45,  4.80], [-1.45, -0.15, 5.15], rot=[0, 24, 8], origin=[-1.6, -0.3, 5.0], uv_region="barbel"),
+], png_cache["mire_catfish.png"], "mire_catfish.png")
+
+# 6. fish_flat (5 cubes — Sand Flounder flat seabed diamond)
+write_bbmodel("fish_flat", [
+    make_cube("body_center", [-2.20, -0.38, -2.50], [2.20, 0.38,  3.20], uv_region="flatbody"),
+    make_cube("wing_l",      [ 1.90, -0.24, -1.80], [3.35, 0.24,  2.10], uv_region="pec"),
+    make_cube("wing_r",      [-3.35, -0.24, -1.80], [-1.90, 0.24, 2.10], uv_region="pec"),
+    make_cube("nose_cap",    [-1.25, -0.30,  3.05], [1.25, 0.30,  4.10], uv_region="flatbody"),
+    make_cube("tail_fin",    [-1.35, -0.20, -4.30], [1.35, 0.20, -2.35], uv_region="fin"),
+], png_cache["sand_flounder.png"], "sand_flounder.png")
+
+# 7. fish_large_pelagic (8 cubes — Bluefin Tuna massive torpedo silhouette)
+write_bbmodel("fish_large_pelagic", [
+    make_cube("head",         [-1.85, -1.85,  3.80], [1.85, 1.85,  7.60], uv_region="head"),
+    make_cube("body",         [-2.20, -2.45, -3.20], [2.20, 2.45,  4.00], uv_region="midbody"),
+    make_cube("tail_base",    [-1.10, -1.20, -6.50], [1.10, 1.20, -3.00], uv_region="tailbase"),
+    make_cube("tail_upper",   [-0.26,  0.20, -9.20], [0.26, 3.30, -6.30], rot=[18, 0, 0], origin=[0, 0.6, -6.4], uv_region="fin"),
+    make_cube("tail_lower",   [-0.26, -3.30, -9.20], [0.26, -0.20, -6.30], rot=[-18, 0, 0], origin=[0, -0.6, -6.4], uv_region="fin"),
+    make_cube("dorsal_fin",   [-0.22,  2.30, -1.80], [0.22, 4.10,  1.80], rot=[-16, 0, 0], origin=[0, 2.35, 0.5], uv_region="fin"),
+    make_cube("fin_l",        [ 2.00, -1.00,  0.80], [4.60, -0.45, 2.90], rot=[0, -30, -14], origin=[2.1, -0.7, 2.6], uv_region="pec"),
+    make_cube("fin_r",        [-4.60, -1.00,  0.80], [-2.00, -0.45, 2.90], rot=[0, 30, 14], origin=[-2.1, -0.7, 2.6], uv_region="pec"),
+], png_cache["bluefin_tuna.png"], "bluefin_tuna.png")

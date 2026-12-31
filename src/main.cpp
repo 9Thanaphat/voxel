@@ -7,7 +7,7 @@
 namespace {
 
 void printUsage(const char* program) {
-    std::fprintf(stderr, "Usage: %s [--smoke-test] [--help]\n", program);
+    std::fprintf(stderr, "Usage: %s [--smoke-test] [--capture-wiki-shots <dir>] [--capture-fish-shots <dir>] [--help]\n", program);
 }
 
 } // namespace
@@ -19,6 +19,10 @@ int main(int argc, char* argv[]) {
             const std::string_view arg(argv[i]);
             if (arg == "--smoke-test") {
                 config.smokeTest = true;
+            } else if (arg == "--capture-wiki-shots" && (i + 1) < argc) {
+                config.captureWikiDir = argv[++i];
+            } else if (arg == "--capture-fish-shots" && (i + 1) < argc) {
+                config.captureFishDir = argv[++i];
             } else if (arg == "--help" || arg == "-h") {
                 printUsage(argv[0]);
                 return 0;

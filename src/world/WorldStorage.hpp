@@ -44,6 +44,13 @@ struct SavedCrop {
     f32 stageProgress = 0.0f;
 };
 
+struct SavedTorch {
+    glm::ivec3 blockPos{0};
+    glm::vec3 worldPos{0.0f};
+    glm::ivec3 attachNormal{0, 1, 0};
+    bool lit = true;
+};
+
 struct WorldMetadata {
     std::string id;   // Directory name inside worlds/
     std::string name; // User-facing display name
@@ -71,6 +78,7 @@ struct WorldEditDelta {
     std::vector<SavedLogPile> logPiles;
     std::vector<SavedCrop> crops;
     std::vector<u64> felledTreeKeys;
+    std::vector<SavedTorch> torches;
 };
 
 /// Parses a numeric seed or hashes an arbitrary non-empty string deterministically into an i32 seed.

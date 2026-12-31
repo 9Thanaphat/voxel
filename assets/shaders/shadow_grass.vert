@@ -6,6 +6,7 @@ layout(location = 1) in vec2 a_Uv;
 layout(location = 2) in vec4 a_PosScale;
 layout(location = 3) in vec4 a_HeightYawVar;
 layout(location = 4) in vec4 a_TintShade;
+layout(location = 5) in vec4 a_WaterFlow;
 
 uniform mat4 u_LightViewProj;
 uniform float u_TimeSec;
@@ -39,9 +40,32 @@ void main() {
     float wavePhase = u_TimeSec * 1.85 + basePos.x * 0.22 + basePos.z * 0.17 + phase;
     float gust = 0.65 + 0.35 * sin(u_TimeSec * 0.65 + basePos.x * 0.05 - basePos.z * 0.04);
     float swayAmp = (0.08 + 0.08 * height) * gust * tipW * distScale;
-    local.x += sin(wavePhase) * swayAmp;
-    local.z += cos(wavePhase * 0.83) * swayAmp * 0.72;
-    local.y -= abs(sin(wavePhase)) * swayAmp * 0.16;
+    vec2 airBendXZ = vec2(sin(wavePhase) * swayAmp, cos(wavePhase * 0.83) * swayAmp * 0.72);
+    vec2 bendXZ = airBendXZ;
+    float waterW = a_WaterFlow.z;
+    if (waterW > 0.01) {
+        vec2 rawFlow = a_WaterFlow.xy;
+        float flowSpd = length(rawFlow);
+        vec2 flowDir = (flowSpd > 0.03)
+            ? (rawFlow / flowSpd)
+            : vec2(cos(phase * 1.3 + basePos.x * 0.17), sin(phase * 1.3 + basePos.z * 0.17));
+        vec2 flowPerp = vec2(-flowDir.y, flowDir.x);
+        float effSpd = max(flowSpd, 0.18);
+        float flowNorm = clamp(effSpd / 1.35, 0.16, 2.45);
+        float stalkCurve = a_Pos.y * (0.35 + 0.65 * a_Pos.y);
+        float downstreamLean = (0.14 + 0.36 * height) * (1.0 - exp(-flowSpd * 0.95)) * tipW * distScale;
+        float waveRate = 1.65 + effSpd * 1.80;
+        float cPhase = dot(basePos.xz, flowDir) * 0.48 - u_TimeSec * waveRate + phase;
+        float frondWave = sin(cPhase - a_Pos.y * 2.7);
+        float eddyWave = cos(cPhase * 0.78 + a_Pos.y * 1.9 + 1.1);
+        float oscAmp = (0.095 + 0.135 * height) * flowNorm * stalkCurve * distScale;
+        vec2 waterBendXZ = flowDir * (downstreamLean + frondWave * oscAmp * 0.78)
+                         + flowPerp * (eddyWave * oscAmp * 0.68);
+        bendXZ = mix(airBendXZ, waterBendXZ, waterW);
+    }
+    local.x += bendXZ.x;
+    local.z += bendXZ.y;
+    local.y -= min(length(bendXZ) * 0.22, height * 0.35 * distScale);
 
     float bendRad = u_PlayerBendPos.w;
     if (bendRad > 0.01) {

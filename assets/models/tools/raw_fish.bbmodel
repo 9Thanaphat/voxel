@@ -1,0 +1,519 @@
+{
+  "meta": {
+    "format_version": "5.0",
+    "model_format": "free",
+    "box_uv": false
+  },
+  "name": "raw_fish",
+  "model_identifier": "raw_fish",
+  "visible_box": [
+    1,
+    1,
+    0
+  ],
+  "resolution": {
+    "width": 32,
+    "height": 32
+  },
+  "elements": [
+    {
+      "name": "fish_head",
+      "box_uv": false,
+      "render_order": "default",
+      "locked": false,
+      "export": true,
+      "from": [
+        -0.95,
+        2.2,
+        -1.35
+      ],
+      "to": [
+        0.95,
+        5.2,
+        1.35
+      ],
+      "autouv": 0,
+      "color": 0,
+      "inflate": 0.0,
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "origin": [
+        0,
+        0,
+        0
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            6,
+            15
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            0,
+            6,
+            15
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            0,
+            6,
+            15
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            0,
+            6,
+            15
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            0,
+            6,
+            15
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0,
+            0,
+            6,
+            15
+          ],
+          "texture": 0
+        }
+      },
+      "type": "cube",
+      "uuid": "9a0ac52a-8a38-5372-9fa1-a851ea5dc5bf"
+    },
+    {
+      "name": "fish_body",
+      "box_uv": false,
+      "render_order": "default",
+      "locked": false,
+      "export": true,
+      "from": [
+        -1.15,
+        -2.0,
+        -1.65
+      ],
+      "to": [
+        1.15,
+        2.2,
+        1.65
+      ],
+      "autouv": 0,
+      "color": 0,
+      "inflate": 0.0,
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "origin": [
+        0,
+        0,
+        0
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            5,
+            0,
+            14,
+            15
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            5,
+            0,
+            14,
+            15
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            5,
+            0,
+            14,
+            15
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            5,
+            0,
+            14,
+            15
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            5,
+            0,
+            14,
+            15
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            5,
+            0,
+            14,
+            15
+          ],
+          "texture": 0
+        }
+      },
+      "type": "cube",
+      "uuid": "0d573ff7-4155-520a-87e4-f0401643e0f0"
+    },
+    {
+      "name": "fish_tailb",
+      "box_uv": false,
+      "render_order": "default",
+      "locked": false,
+      "export": true,
+      "from": [
+        -0.7,
+        -4.4,
+        -1.05
+      ],
+      "to": [
+        0.7,
+        -2.0,
+        1.05
+      ],
+      "autouv": 0,
+      "color": 0,
+      "inflate": 0.0,
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "origin": [
+        0,
+        0,
+        0
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            11,
+            2,
+            15,
+            13
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            11,
+            2,
+            15,
+            13
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            11,
+            2,
+            15,
+            13
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            11,
+            2,
+            15,
+            13
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            11,
+            2,
+            15,
+            13
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            11,
+            2,
+            15,
+            13
+          ],
+          "texture": 0
+        }
+      },
+      "type": "cube",
+      "uuid": "9ce6fd06-16e8-5b9a-a716-68d06a2b51e1"
+    },
+    {
+      "name": "fish_tailf",
+      "box_uv": false,
+      "render_order": "default",
+      "locked": false,
+      "export": true,
+      "from": [
+        -0.24,
+        -6.8,
+        -1.85
+      ],
+      "to": [
+        0.24,
+        -4.2,
+        1.85
+      ],
+      "autouv": 0,
+      "color": 0,
+      "inflate": 0.0,
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "origin": [
+        0,
+        0,
+        0
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            18,
+            2,
+            30,
+            14
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            18,
+            2,
+            30,
+            14
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            18,
+            2,
+            30,
+            14
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            18,
+            2,
+            30,
+            14
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            18,
+            2,
+            30,
+            14
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            18,
+            2,
+            30,
+            14
+          ],
+          "texture": 0
+        }
+      },
+      "type": "cube",
+      "uuid": "edc17c84-8359-578e-89c4-57bc41239dbe"
+    },
+    {
+      "name": "fish_dorsal",
+      "box_uv": false,
+      "render_order": "default",
+      "locked": false,
+      "export": true,
+      "from": [
+        -0.2,
+        -1.2,
+        -2.55
+      ],
+      "to": [
+        0.2,
+        1.8,
+        -1.55
+      ],
+      "autouv": 0,
+      "color": 0,
+      "inflate": 0.0,
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "origin": [
+        0,
+        0,
+        0
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            18,
+            2,
+            30,
+            14
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            18,
+            2,
+            30,
+            14
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            18,
+            2,
+            30,
+            14
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            18,
+            2,
+            30,
+            14
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            18,
+            2,
+            30,
+            14
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            18,
+            2,
+            30,
+            14
+          ],
+          "texture": 0
+        }
+      },
+      "type": "cube",
+      "uuid": "7e14ea09-af5e-5dc6-abdc-1ec9115dd173"
+    }
+  ],
+  "groups": [
+    {
+      "name": "handle",
+      "origin": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "color": 0,
+      "uuid": "9f02d5f9-b0ff-5c77-9626-1c9656c49054",
+      "export": true,
+      "visibility": true
+    }
+  ],
+  "outliner": [
+    {
+      "name": "handle",
+      "origin": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "uuid": "9f02d5f9-b0ff-5c77-9626-1c9656c49054",
+      "isOpen": true,
+      "children": [
+        "9a0ac52a-8a38-5372-9fa1-a851ea5dc5bf",
+        "0d573ff7-4155-520a-87e4-f0401643e0f0",
+        "9ce6fd06-16e8-5b9a-a716-68d06a2b51e1",
+        "edc17c84-8359-578e-89c4-57bc41239dbe",
+        "7e14ea09-af5e-5dc6-abdc-1ec9115dd173"
+      ]
+    }
+  ],
+  "textures": [
+    {
+      "name": "raw_fish.png",
+      "path": "assets\\models\\tools\\raw_fish.png",
+      "folder": "",
+      "namespace": "",
+      "id": "0",
+      "width": 32,
+      "height": 32,
+      "uv_width": 32,
+      "uv_height": 32,
+      "saved": true,
+      "source": "data:image/png;base64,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",
+      "uuid": "aacee4ee-6c50-5f92-af9f-75a72824a3ea"
+    }
+  ]
+}

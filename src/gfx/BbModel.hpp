@@ -79,6 +79,9 @@ enum class PlayerStance : u8 {
     Sneaking = 1,
     Crouching = 2,
     Prone = 3,
+    Swimming = 4,
+    Diving = 5,
+    Climbing = 6,
 };
 
 struct BbPoseInput {
@@ -90,6 +93,11 @@ struct BbPoseInput {
     f32 sneakBlend = 0.0f;        // 0..1 smooth blend into sneak_idle/sneak_walk
     f32 crouchBlend = 0.0f;       // 0..1 smooth blend into crouch_idle/crouch_walk
     f32 proneBlend = 0.0f;        // 0..1 smooth blend into prone_idle/prone_crawl
+    f32 swimBlend = 0.0f;         // 0..1 smooth blend into swimming/diving clips
+    f32 diveBlend = 0.0f;         // 0 = surface swim (tread/freestyle), 1 = underwater dive (hover/breaststroke)
+    f32 swimPitchDeg = 0.0f;      // -35..+35 deg dynamic body dive/ascend tilt on pelvis
+    f32 climbBlend = 0.0f;        // 0..1 smooth blend into 2-block ledge mantle climb_mantle
+    f32 climbProgress01 = 0.0f;   // 0..1 normalized progress through climb_mantle clip
     PlayerActionAnim actionAnim = PlayerActionAnim::None;
     f32 swingProgress01 = 0.0f;   // 0 = not active, (0..1] = active action clip progress
     f32 upperBodyDampen01 = 0.0f; // 0..1 dampens walk/idle on torso & arms when procedural combat pose drives them

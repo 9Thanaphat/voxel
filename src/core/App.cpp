@@ -68,23 +68,49 @@ struct ResolvedBlockPlacement {
     const BlockId baseMat = baseBlock(slotId);
     const BlockId hitBlock = hit.block;
     const bool sameMat = (baseBlock(hitBlock) == baseMat);
+    const bool hitShifted = isHalfYShifted(hitBlock);
+    const bool hitIsBottomSlab = isBottomSlab(hitBlock) && !hitShifted;
+    const bool hitIsShiftedBottomSlab = isBottomSlab(hitBlock) && hitShifted;
 
-    // 1) Horizontal Slab (Top/Bottom + Double-Slab Merge)
+    // Place flush on top of Bottom Slabs (+0.5m offset) and propagate half-Y alignment across stacked/adjacent blocks!
+    const bool wantHalfShift =
+        (hitIsBottomSlab && hit.faceNormal.y == 1) ||
+        (hitShifted && !hitIsShiftedBottomSlab && hit.faceNormal.y >= 0) ||
+        (hitShifted && hit.faceNormal.y == -1 && !isSlab(slotId)) ||
+        (hitIsShiftedBottomSlab && hit.faceNormal.y == 0);
+    const auto applyShift = [wantHalfShift](BlockId id) noexcept -> BlockId {
+        return wantHalfShift ? makeHalfYShifted(id) : id;
+    };
+    const auto blockRelY = [&]() noexcept -> f32 {
+        const glm::vec3 hitPt = eyePos + lookDir * hit.distance;
+        return hitPt.y - (static_cast<f32>(hit.blockPos.y) + blockYOffset(hitBlock));
+    };
+
+    // 1) Horizontal Slab (Top/Bottom + Double-Slab Merge + Flush Placement on Other Slabs)
     if (isSlab(slotId)) {
         const bool mergeBottom = sameMat && isBottomSlab(hitBlock) && hit.faceNormal.y == 1;
         const bool mergeTop = sameMat && isTopSlab(hitBlock) && hit.faceNormal.y == -1;
         if (mergeBottom || mergeTop) {
-            return ResolvedBlockPlacement{hit.blockPos, baseMat, true};
+            return ResolvedBlockPlacement{
+                hit.blockPos,
+                hitShifted ? makeHalfYShifted(baseMat) : baseMat,
+                true,
+            };
         }
         BlockId placeId = makeSlab(slotId);
         if (hit.faceNormal.y == -1) {
-            placeId = makeTopSlab(slotId);
+            // Underside of a half-Y-shifted block sits at y - 0.5 -> a normal Bottom Slab at y - 1 fits flush!
+            placeId = hitShifted ? makeSlab(slotId) : makeTopSlab(slotId);
         } else if (hit.faceNormal.y == 1) {
-            placeId = makeSlab(slotId);
+            placeId = applyShift(makeSlab(slotId));
         } else {
-            const glm::vec3 hitPt = eyePos + lookDir * hit.distance;
-            const f32 fracY = hitPt.y - std::floor(hitPt.y);
-            placeId = (fracY >= 0.5f) ? makeTopSlab(slotId) : makeSlab(slotId);
+            const f32 fracY = blockRelY();
+            if (wantHalfShift) {
+                // Shifted SlabTop [0.0..0.5] is geometrically identical to canonical non-shifted SlabBottom!
+                placeId = (fracY >= 0.5f) ? makeSlab(slotId) : makeHalfYShifted(makeSlab(slotId));
+            } else {
+                placeId = (fracY >= 0.5f) ? makeTopSlab(slotId) : makeSlab(slotId);
+            }
         }
         return ResolvedBlockPlacement{hit.blockPos + hit.faceNormal, placeId, false};
     }
@@ -104,7 +130,7 @@ struct ResolvedBlockPlacement {
         }
         return ResolvedBlockPlacement{
             hit.blockPos + hit.faceNormal,
-            makeBlockWithShape(baseMat, wallShape),
+            applyShift(makeBlockWithShape(baseMat, wallShape)),
             false,
         };
     }
@@ -113,7 +139,7 @@ struct ResolvedBlockPlacement {
     if (isPillar(slotId)) {
         return ResolvedBlockPlacement{
             hit.blockPos + hit.faceNormal,
-            makePillar(baseMat),
+            applyShift(makePillar(baseMat)),
             false,
         };
     }
@@ -126,7 +152,11 @@ struct ResolvedBlockPlacement {
         const bool mergeWest  = sameMat && hitShape == BlockShape::VertSlabWest  && hit.faceNormal.x == 1;
         const bool mergeEast  = sameMat && hitShape == BlockShape::VertSlabEast  && hit.faceNormal.x == -1;
         if (mergeNorth || mergeSouth || mergeWest || mergeEast) {
-            return ResolvedBlockPlacement{hit.blockPos, baseMat, true};
+            return ResolvedBlockPlacement{
+                hit.blockPos,
+                hitShifted ? makeHalfYShifted(baseMat) : baseMat,
+                true,
+            };
         }
 
         BlockShape vsShape = BlockShape::VertSlabNorth;
@@ -166,7 +196,7 @@ struct ResolvedBlockPlacement {
         }
         return ResolvedBlockPlacement{
             hit.blockPos + hit.faceNormal,
-            makeBlockWithShape(baseMat, vsShape),
+            applyShift(makeBlockWithShape(baseMat, vsShape)),
             false,
         };
     }
@@ -174,8 +204,7 @@ struct ResolvedBlockPlacement {
     // 4) 2-Step Stair (Normal & Upside-Down depending on ceiling / upper-half aim)
     if (isStair(slotId)) {
         const bool upsideDown = (hit.faceNormal.y == -1) ||
-            (hit.faceNormal.y == 0 &&
-             ((eyePos.y + lookDir.y * hit.distance) - std::floor(eyePos.y + lookDir.y * hit.distance) >= 0.5f));
+            (hit.faceNormal.y == 0 && (blockRelY() >= 0.5f));
         BlockShape stShape = upsideDown ? BlockShape::StairTopNorth : BlockShape::StairNorth;
         if (std::abs(lookDir.x) > std::abs(lookDir.z)) {
             if (lookDir.x >= 0.0f) stShape = upsideDown ? BlockShape::StairTopEast : BlockShape::StairEast;
@@ -186,7 +215,7 @@ struct ResolvedBlockPlacement {
         }
         return ResolvedBlockPlacement{
             hit.blockPos + hit.faceNormal,
-            makeBlockWithShape(baseMat, stShape),
+            applyShift(makeBlockWithShape(baseMat, stShape)),
             false,
         };
     }
@@ -202,7 +231,7 @@ struct ResolvedBlockPlacement {
                 rfShape = blockShape(hitBlock);
                 return ResolvedBlockPlacement{
                     hit.blockPos + hit.faceNormal,
-                    makeBlockWithShape(baseMat, rfShape),
+                    applyShift(makeBlockWithShape(baseMat, rfShape)),
                     false,
                 };
             }
@@ -214,12 +243,12 @@ struct ResolvedBlockPlacement {
         }
         return ResolvedBlockPlacement{
             hit.blockPos + hit.faceNormal,
-            makeBlockWithShape(baseMat, rfShape),
+            applyShift(makeBlockWithShape(baseMat, rfShape)),
             false,
         };
     }
 
-    return ResolvedBlockPlacement{hit.blockPos + hit.faceNormal, baseMat, false};
+    return ResolvedBlockPlacement{hit.blockPos + hit.faceNormal, applyShift(baseMat), false};
 }
 
 [[nodiscard]] constexpr bool isAxeTool(ToolKind kind) noexcept {
@@ -286,6 +315,7 @@ struct ResolvedBlockPlacement {
         case BlockId::StoneBrick:
         case BlockId::CrackedStoneBrick:
         case BlockId::Ice:
+        case BlockId::CopperOre:
             return true;
         default:
             return false;
@@ -386,8 +416,9 @@ App::App(const AppConfig& config)
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_DEBUG_FLAG);
 #endif
 
+    const bool headlessRun = config_.smokeTest || !config_.captureWikiDir.empty() || !config_.captureFishDir.empty();
     const SDL_WindowFlags winFlags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE |
-                                     (config_.smokeTest ? SDL_WINDOW_HIDDEN : 0U);
+                                     (headlessRun ? SDL_WINDOW_HIDDEN : 0U);
     window_ = UniqueWindow("Voxel Engine (3D Cubic Chunks)", config_.windowWidth, config_.windowHeight, winFlags);
     glContext_ = UniqueGlContext(window_.get());
 
@@ -418,8 +449,8 @@ App::App(const AppConfig& config)
     meleeDb_ = loadMeleeConfigDatabase(assetsDir / "config" / "melee_weapons.json");
     renderer_ = std::make_unique<Renderer>(assetsDir);
 
-    if (config_.smokeTest) {
-        // Bypass Main Menu for headless/automated --smoke-test verification
+    if (config_.smokeTest || !config_.captureWikiDir.empty() || !config_.captureFishDir.empty()) {
+        // Bypass Main Menu for headless/automated --smoke-test or --capture-wiki-shots
         PendingWorldInit init{};
         init.world = std::make_unique<ChunkWorld>(config_.world);
         init.lodWorld = std::make_unique<LodWorld>(config_.world.terrain, 4U, init.world->hydrology());
@@ -503,10 +534,42 @@ void App::unloadWorld() {
     thermalCubes_.clear();
     campfires_.clear();
     campfireRenderList_.clear();
+    placedTorches_.clear();
+    placedTorchRenderList_.clear();
+    fishSystem_.clear();
+    fishingSystem_.reset(nullptr);
+    fishingRmbPressed_ = false;
+    fishingRmbReleased_ = false;
+    fishingEvents_.clear();
+    for (auto& fb : fishRenderBuckets_) {
+        fb.clear();
+    }
+    fireSession_ = FireStartSession{};
+    heldTorchParticleAccum_ = 0.0f;
     logPiles_.clear();
     droppedLogs_.clear();
     logRenderList_.clear();
     fireParticles_.clear();
+    waterBubbles_.clear();
+    playerInWater_ = false;
+    playerSwimming_ = false;
+    playerDiving_ = false;
+    playerEyesUnderwater_ = false;
+    playerSwimBlend_ = 0.0f;
+    playerDiveBlend_ = 0.0f;
+    playerSwimPitchDeg_ = 0.0f;
+    playerOxygen_ = 100.0f;
+    waterBubbleAccum_ = 0.0f;
+    wasInWater_ = false;
+    wasEyesUnderwater_ = false;
+    waterRippleCursor_ = 0U;
+    waterRippleCount_ = 0U;
+    waterRippleTimer_ = 0.0f;
+    playerWaterCollar01_ = 0.0f;
+    playerClimbing_ = false;
+    climbCooldownSec_ = 0.0f;
+    playerClimbBlend_ = 0.0f;
+    playerClimbProgress01_ = 0.0f;
     fractureShards_.clear();
     fractureRenderVerts_.clear();
     ghostBlueprints_.clear();
@@ -612,7 +675,7 @@ void App::openMultiPlayerMenu() {
 }
 
 void App::saveActiveWorld() {
-    if (!activeWorldMeta_.has_value() || !world_ || schematicMode_ || config_.smokeTest) {
+    if (!activeWorldMeta_.has_value() || !world_ || schematicMode_ || config_.smokeTest || !config_.captureWikiDir.empty()) {
         return;
     }
     WorldMetadata meta = *activeWorldMeta_;
@@ -644,6 +707,10 @@ void App::saveActiveWorld() {
         delta.crops.push_back(SavedCrop{soilPos, cr.stage, cr.stageProgress});
     }
     delta.felledTreeKeys.assign(felledTreeKeys_.begin(), felledTreeKeys_.end());
+    delta.torches.reserve(placedTorches_.size());
+    for (const PlacedTorchEntity& pt : placedTorches_) {
+        delta.torches.push_back(SavedTorch{pt.blockPos, pt.worldPos, pt.attachNormal, pt.lit});
+    }
 
     if (saveWorldState(worldsDir_, meta, delta)) {
         activeWorldMeta_ = meta;
@@ -665,6 +732,24 @@ void App::respawnSurvivalPlayer() {
     playerSneakBlend_ = 0.0f;
     playerCrouchBlend_ = 0.0f;
     playerProneBlend_ = 0.0f;
+    playerInWater_ = false;
+    playerSwimming_ = false;
+    playerDiving_ = false;
+    playerEyesUnderwater_ = false;
+    playerSwimBlend_ = 0.0f;
+    playerDiveBlend_ = 0.0f;
+    playerSwimPitchDeg_ = 0.0f;
+    playerOxygen_ = 100.0f;
+    wasInWater_ = false;
+    wasEyesUnderwater_ = false;
+    waterRippleCursor_ = 0U;
+    waterRippleCount_ = 0U;
+    waterRippleTimer_ = 0.0f;
+    playerWaterCollar01_ = 0.0f;
+    playerClimbing_ = false;
+    climbCooldownSec_ = 0.0f;
+    playerClimbBlend_ = 0.0f;
+    playerClimbProgress01_ = 0.0f;
     playerCombat_ = CombatRuntimeState{};
     playerCombatPose_ = CombatAnimPose{};
     if (const ShieldConfig* sh = activePlayerCombatShield()) {
@@ -715,7 +800,7 @@ void App::consumeActiveHotbarItem() noexcept {
         return;
     }
     HotbarItem& slot = hotbar_.slots[std::min(hotbar_.selectedSlot, hotbar_.slots.size() - 1U)];
-    if ((!slot.isBlock() && !slot.isResource()) || slot.count == 0U) {
+    if ((!slot.isBlock() && !slot.isResource() && !isTorchTool(slot.tool)) || slot.count == 0U) {
         return;
     }
     --slot.count;
@@ -1397,7 +1482,7 @@ std::size_t App::deleteSelectedStroke() {
 }
 
 void App::updateAutoWorldSettlements() {
-    if (!enableAutoWorldSettlements_ || !world_ || schematicMode_ || isFlatLandWorld_ || config_.smokeTest) {
+    if (!enableAutoWorldSettlements_ || !world_ || schematicMode_ || isFlatLandWorld_ || config_.smokeTest || !config_.captureWikiDir.empty()) {
         return;
     }
     const i32 pRegX = floorDiv(static_cast<i32>(std::floor(playerPos_.x)), kSettlementRegionSize);
@@ -1589,7 +1674,7 @@ void App::finalizeLoadedWorld(PendingWorldInit&& init) {
 
     cameraMode_ = CameraMode::FirstPerson;
     playerLookYawDeg_ = init.scenic.yawDeg;
-    playerLookPitchDeg_ = config_.smokeTest ? init.scenic.pitchDeg : -8.0f;
+    playerLookPitchDeg_ = (config_.smokeTest || !config_.captureWikiDir.empty()) ? init.scenic.pitchDeg : -8.0f;
     playerBodyYawDeg_ = playerLookYawDeg_;
     playerVel_ = glm::vec3{0.0f};
     playerAnimTimeSec_ = 0.0f;
@@ -1602,6 +1687,24 @@ void App::finalizeLoadedWorld(PendingWorldInit&& init) {
     playerSneakBlend_ = 0.0f;
     playerCrouchBlend_ = 0.0f;
     playerProneBlend_ = 0.0f;
+    playerInWater_ = false;
+    playerSwimming_ = false;
+    playerDiving_ = false;
+    playerEyesUnderwater_ = false;
+    playerSwimBlend_ = 0.0f;
+    playerDiveBlend_ = 0.0f;
+    playerSwimPitchDeg_ = 0.0f;
+    playerOxygen_ = 100.0f;
+    wasInWater_ = false;
+    wasEyesUnderwater_ = false;
+    waterRippleCursor_ = 0U;
+    waterRippleCount_ = 0U;
+    waterRippleTimer_ = 0.0f;
+    playerWaterCollar01_ = 0.0f;
+    playerClimbing_ = false;
+    climbCooldownSec_ = 0.0f;
+    playerClimbBlend_ = 0.0f;
+    playerClimbProgress01_ = 0.0f;
     playerCombat_ = CombatRuntimeState{};
     playerCombatPose_ = CombatAnimPose{};
     if (const ShieldConfig* sh = activePlayerCombatShield()) {
@@ -1629,7 +1732,7 @@ void App::finalizeLoadedWorld(PendingWorldInit&& init) {
     };
     worldSpawnYawDeg_ = init.scenic.yawDeg;
 
-    if (config_.smokeTest) {
+    if (config_.smokeTest || !config_.captureWikiDir.empty() || !config_.captureFishDir.empty()) {
         playerFlyMode_ = true;
         playerOnGround_ = false;
         playerPos_ = init.scenic.cameraPos - glm::vec3{0.0f, 1.62f, 0.0f};
@@ -1683,6 +1786,9 @@ void App::finalizeLoadedWorld(PendingWorldInit&& init) {
     }
     for (const SavedCrop& cr : init.loadedEdits.crops) {
         cropSystem_.restoreCrop(cr.soilPos, cr.stage, cr.stageProgress);
+    }
+    for (const SavedTorch& st : init.loadedEdits.torches) {
+        placedTorches_.push_back(PlacedTorchEntity{st.blockPos, st.worldPos, st.attachNormal, st.lit, 0.0f});
     }
     for (const u64 tk : init.loadedEdits.felledTreeKeys) {
         felledTreeKeys_.insert(tk);
@@ -2103,6 +2209,229 @@ std::optional<App::CampfireHit> App::raycastCampfire(
     return best;
 }
 
+std::optional<App::PlacedTorchHit> App::raycastPlacedTorch(
+    const glm::vec3& origin,
+    const glm::vec3& dir,
+    f32 maxDistance) const noexcept {
+    const f32 len = glm::length(dir);
+    if (len < 1e-6f || maxDistance <= 0.0f || placedTorches_.empty()) {
+        return std::nullopt;
+    }
+    const glm::vec3 d = dir / len;
+    f32 bestT = maxDistance;
+    std::optional<PlacedTorchHit> best;
+    for (std::size_t i = 0U; i < placedTorches_.size(); ++i) {
+        const PlacedTorchEntity& pt = placedTorches_[i];
+        const glm::vec3 bMin = pt.worldPos + glm::vec3{-0.22f, -0.02f, -0.22f};
+        const glm::vec3 bMax = pt.worldPos + glm::vec3{ 0.22f,  0.72f,  0.22f};
+        f32 tMin = 0.0f;
+        f32 tMax = bestT;
+        bool ok = true;
+        for (int axis = 0; axis < 3; ++axis) {
+            if (std::abs(d[axis]) < 1e-7f) {
+                if (origin[axis] < bMin[axis] || origin[axis] > bMax[axis]) {
+                    ok = false;
+                    break;
+                }
+            } else {
+                const f32 invD = 1.0f / d[axis];
+                f32 t0 = (bMin[axis] - origin[axis]) * invD;
+                f32 t1 = (bMax[axis] - origin[axis]) * invD;
+                if (t0 > t1) std::swap(t0, t1);
+                tMin = std::max(tMin, t0);
+                tMax = std::min(tMax, t1);
+                if (tMin > tMax) {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if (ok && tMin >= 0.0f && tMin < bestT) {
+            bestT = tMin;
+            best = PlacedTorchHit{i, pt.blockPos, pt.worldPos, bMin, bMax, tMin, pt.lit};
+        }
+    }
+    return best;
+}
+
+void App::updateFireStartSession(f32 dt, const WindSample& hudWind) {
+    if (fireSession_.goal == FireSessionGoal::None || dt <= 0.0f || !world_) {
+        return;
+    }
+    const HotbarItem held = activeHeldHotbarItem();
+    const f32 dist = glm::length(playerEyePos() - fireSession_.targetWorldPos);
+    bool validTool = false;
+    switch (fireSession_.goal) {
+    case FireSessionGoal::LightCampfireWithFirestarter:
+        validTool = (held.isTool() && held.tool == ToolKind::Firestarter);
+        break;
+    case FireSessionGoal::LightCampfireWithFlintSteel:
+        validTool = (held.isTool() && held.tool == ToolKind::FlintAndSteel);
+        break;
+    case FireSessionGoal::LightCampfireWithTorch:
+        validTool = (held.isTool() && held.tool == ToolKind::TorchLit);
+        break;
+    case FireSessionGoal::LightTorchFromCampfire:
+    case FireSessionGoal::LightTorchFromPlacedTorch:
+        validTool = (held.isTool() && held.tool == ToolKind::TorchUnlit);
+        break;
+    case FireSessionGoal::LightPlacedTorchWithTool:
+        validTool = (held.isTool() &&
+            (held.tool == ToolKind::Firestarter || held.tool == ToolKind::FlintAndSteel || held.tool == ToolKind::TorchLit));
+        break;
+    default:
+        break;
+    }
+
+    if (!rmbHeld_ || !mouseCaptured_ || !validTool || dist > 4.4f) {
+        fireSession_ = FireStartSession{};
+        return;
+    }
+
+    const f32 stepDt = std::min(dt, 0.05f);
+    fireSession_.elapsedSec += stepDt;
+    const f32 p = std::clamp(fireSession_.elapsedSec / std::max(0.1f, fireSession_.durationSec), 0.0f, 1.0f);
+
+    auto rand01 = [&]() noexcept -> f32 {
+        particleRng_ ^= (particleRng_ << 13U);
+        particleRng_ ^= (particleRng_ >> 17U);
+        particleRng_ ^= (particleRng_ << 5U);
+        return static_cast<f32>(particleRng_ & 0x00FFFFFFU) / static_cast<f32>(0x01000000U);
+    };
+
+    // Progressive realistic fire-starting particle cues!
+    fireSession_.particleAccum += stepDt;
+    const f32 emitInterval = (fireSession_.animKind == FireActionKind::FlintStrike) ? 0.05f : 0.075f;
+    while (fireSession_.particleAccum >= emitInterval) {
+        fireSession_.particleAccum -= emitInterval;
+        const glm::vec3 base = fireSession_.targetWorldPos + glm::vec3{0.0f, 0.24f, 0.0f};
+        const glm::vec3 windDrift{hudWind.globalFlowDirXZ.x * 0.25f, 0.0f, hudWind.globalFlowDirXZ.y * 0.25f};
+        if (fireSession_.animKind == FireActionKind::FirestarterSpin) {
+            // Smoke starts light -> thickens; hot orange embers emerge above 48%!
+            fireParticles_.push_back(FireParticle{
+                FireParticle::Kind::Smoke,
+                base + glm::vec3{(rand01() - 0.5f) * 0.14f, 0.04f, (rand01() - 0.5f) * 0.14f},
+                glm::vec3{(rand01() - 0.5f) * 0.14f, 0.48f + 0.35f * p, (rand01() - 0.5f) * 0.14f} + windDrift,
+                0.0f, 1.0f + 0.6f * rand01(),
+                0.07f + 0.05f * p, 0.24f + 0.14f * p,
+                rand01() * 6.2831853f,
+            });
+            if (p > 0.45f) {
+                fireParticles_.push_back(FireParticle{
+                    FireParticle::Kind::Ember,
+                    base + glm::vec3{(rand01() - 0.5f) * 0.10f, 0.05f, (rand01() - 0.5f) * 0.10f},
+                    glm::vec3{(rand01() - 0.5f) * 0.45f, 0.65f + 0.55f * rand01(), (rand01() - 0.5f) * 0.45f},
+                    0.0f, 0.45f + 0.35f * rand01(),
+                    0.04f, 0.015f,
+                    rand01() * 6.2831853f,
+                });
+            }
+        } else if (fireSession_.animKind == FireActionKind::FlintStrike) {
+            // Crisp golden-orange sparks spraying off flint & steel!
+            for (int k = 0; k < 2; ++k) {
+                fireParticles_.push_back(FireParticle{
+                    FireParticle::Kind::Ember,
+                    base + glm::vec3{(rand01() - 0.5f) * 0.12f, 0.06f, (rand01() - 0.5f) * 0.12f},
+                    glm::vec3{(rand01() - 0.5f) * 1.6f, 0.7f + 1.1f * rand01(), (rand01() - 0.5f) * 1.6f},
+                    0.0f, 0.35f + 0.25f * rand01(),
+                    0.045f, 0.015f,
+                    rand01() * 6.2831853f,
+                });
+            }
+        } else {
+            // TorchDip: rising sparks + warming flame wisps while holding torch in fire for 1.5s!
+            fireParticles_.push_back(FireParticle{
+                (p > 0.45f) ? FireParticle::Kind::Flame : FireParticle::Kind::Ember,
+                base + glm::vec3{(rand01() - 0.5f) * 0.14f, 0.10f, (rand01() - 0.5f) * 0.14f},
+                glm::vec3{(rand01() - 0.5f) * 0.28f, 0.75f + 0.45f * rand01(), (rand01() - 0.5f) * 0.28f} + windDrift,
+                0.0f, 0.38f + 0.24f * rand01(),
+                0.055f + 0.05f * p, 0.02f,
+                rand01() * 6.2831853f,
+            });
+        }
+    }
+
+    if (p < 1.0f) {
+        return;
+    }
+
+    // Complete ignition / fire propagation cleanly!
+    const FireSessionGoal doneGoal = fireSession_.goal;
+    const glm::ivec3 tgtPos = fireSession_.targetBlockPos;
+    const glm::vec3 tgtWp = fireSession_.targetWorldPos;
+    fireSession_ = FireStartSession{};
+    rmbHeld_ = false;
+
+    auto igniteCampfireAt = [&](const glm::ivec3& bp) {
+        for (CampfireEntity& cf : campfires_) {
+            if (cf.blockPos == bp && cf.fuel > 0.04f) {
+                cf.lit = true;
+                thermoSystem_.addEmitter(HeatEmitter{cf.blockPos, 170.0f, 0.85f});
+                combatFlashes_.push_back(CombatFlashBurst{
+                    cf.worldPos + glm::vec3{0.0f, 0.35f, 0.0f},
+                    glm::vec3{1.0f, 0.68f, 0.22f}, 0.0f, 0.30f, 0.95f});
+                showToast("CAMPFIRE LIT!", 2.2f);
+                return;
+            }
+        }
+    };
+
+    auto lightActiveUnlitTorch = [&]() {
+        HotbarItem& slot = hotbar_.slots[std::min(hotbar_.selectedSlot, hotbar_.slots.size() - 1U)];
+        if (!slot.isTool() || slot.tool != ToolKind::TorchUnlit) {
+            return;
+        }
+        const HotbarItem litTorch = HotbarItem::fromTool(ToolKind::TorchLit, MetalType::Flint, 1U);
+        if (activeGameMode_ != GameMode::Survival || slot.count <= 1U) {
+            slot = litTorch;
+        } else {
+            --slot.count;
+            // Place newly lit torch into first free hotbar slot (and select it!) or backpack
+            bool placed = false;
+            for (std::size_t s = 0U; s < hotbar_.slots.size(); ++s) {
+                if (hotbar_.slots[s].isEmpty()) {
+                    hotbar_.slots[s] = litTorch;
+                    hotbar_.selectedSlot = s;
+                    placed = true;
+                    break;
+                }
+            }
+            if (!placed) {
+                if (!addItemToHotbar(litTorch)) {
+                    // Fallback: swap into current slot and stash remaining unlit torches in backpack
+                    HotbarItem rest = slot;
+                    slot = litTorch;
+                    (void)addItemToHotbar(rest);
+                }
+            }
+        }
+        combatFlashes_.push_back(CombatFlashBurst{
+            tgtWp + glm::vec3{0.0f, 0.35f, 0.0f},
+            glm::vec3{1.0f, 0.72f, 0.26f}, 0.0f, 0.26f, 0.80f});
+        showToast("TORCH LIT! (RMB ON GROUND/WALL TO PLACE)", 2.6f);
+    };
+
+    if (doneGoal == FireSessionGoal::LightCampfireWithFirestarter ||
+        doneGoal == FireSessionGoal::LightCampfireWithFlintSteel ||
+        doneGoal == FireSessionGoal::LightCampfireWithTorch) {
+        igniteCampfireAt(tgtPos);
+    } else if (doneGoal == FireSessionGoal::LightTorchFromCampfire ||
+               doneGoal == FireSessionGoal::LightTorchFromPlacedTorch) {
+        lightActiveUnlitTorch();
+    } else if (doneGoal == FireSessionGoal::LightPlacedTorchWithTool) {
+        for (PlacedTorchEntity& pt : placedTorches_) {
+            if (pt.blockPos == tgtPos) {
+                pt.lit = true;
+                combatFlashes_.push_back(CombatFlashBurst{
+                    pt.worldPos + glm::vec3{0.0f, 0.55f, 0.0f},
+                    glm::vec3{1.0f, 0.72f, 0.24f}, 0.0f, 0.26f, 0.80f});
+                showToast("TORCH LIT!", 2.0f);
+                break;
+            }
+        }
+    }
+}
+
 std::optional<App::LogPileHit> App::raycastLogPile(
     const glm::vec3& origin,
     const glm::vec3& dir,
@@ -2323,49 +2652,131 @@ void App::updateCampfireParticles(f32 dt, const WindSample& localWind) {
         const i32 ix = static_cast<i32>(std::floor(p.x));
         const i32 iy = static_cast<i32>(std::floor(p.y));
         const i32 iz = static_cast<i32>(std::floor(p.z));
-        const BlockId b = world_->getBlock(ix, iy, iz);
-        if (!isSolidBlock(b)) {
-            return false;
-        }
         const f32 lx = p.x - static_cast<f32>(ix);
-        const f32 ly = p.y - static_cast<f32>(iy);
         const f32 lz = p.z - static_cast<f32>(iz);
-        if (isRoof(b)) {
-            const CornerKind ck = resolveDirectionalCorner(
-                b,
-                world_->getBlock(ix, iy, iz - 1),
-                world_->getBlock(ix, iy, iz + 1),
-                world_->getBlock(ix - 1, iy, iz),
-                world_->getBlock(ix + 1, iy, iz));
-            return ly >= 0.0f && ly <= roofSurfaceY(blockShape(b), ck, lx, lz);
-        }
-        if (isWall(b) || isPillar(b) || isStair(b)) {
-            const BlockId bN = world_->getBlock(ix, iy, iz - 1);
-            const BlockId bS = world_->getBlock(ix, iy, iz + 1);
-            const BlockId bW = world_->getBlock(ix - 1, iy, iz);
-            const BlockId bE = world_->getBlock(ix + 1, iy, iz);
-            const BlockBoxList boxes = isWall(b)
-                ? resolveWallBoxes(b, bN, bS, bW, bE)
-                : (isPillar(b)
-                    ? resolvePillarBoxes(bN, bS, bW, bE)
-                    : resolveStairCollisionBoxes(b, resolveDirectionalCorner(b, bN, bS, bW, bE)));
-            for (u8 i = 0U; i < boxes.count; ++i) {
-                const BlockLocalBounds& bb = boxes.boxes[i];
-                if (lx >= bb.minX && lx <= bb.maxX &&
-                    ly >= bb.minY && ly <= bb.maxY &&
-                    lz >= bb.minZ && lz <= bb.maxZ) {
-                    return true;
-                }
+        auto testCell = [&](i32 cy) noexcept -> bool {
+            const BlockId b = world_->getBlock(ix, cy, iz);
+            if (!isSolidBlock(b)) {
+                return false;
             }
-            return false;
-        }
-        const BlockLocalBounds bb = blockLocalBounds(b);
-        return lx >= bb.minX && lx <= bb.maxX &&
-               ly >= bb.minY && ly <= bb.maxY &&
-               lz >= bb.minZ && lz <= bb.maxZ;
+            const f32 ly = p.y - static_cast<f32>(cy);
+            if (isRoof(b)) {
+                const f32 yOff = blockYOffset(b);
+                const CornerKind ck = resolveDirectionalCorner(
+                    b,
+                    world_->getBlock(ix, cy, iz - 1),
+                    world_->getBlock(ix, cy, iz + 1),
+                    world_->getBlock(ix - 1, cy, iz),
+                    world_->getBlock(ix + 1, cy, iz));
+                return ly >= yOff && ly <= yOff + roofSurfaceY(blockShape(b), ck, lx, lz);
+            }
+            if (isWall(b) || isPillar(b) || isStair(b)) {
+                const BlockId bN = world_->getBlock(ix, cy, iz - 1);
+                const BlockId bS = world_->getBlock(ix, cy, iz + 1);
+                const BlockId bW = world_->getBlock(ix - 1, cy, iz);
+                const BlockId bE = world_->getBlock(ix + 1, cy, iz);
+                const BlockBoxList boxes = isWall(b)
+                    ? resolveWallBoxes(b, bN, bS, bW, bE)
+                    : (isPillar(b)
+                        ? resolvePillarBoxes(b, bN, bS, bW, bE)
+                        : resolveStairCollisionBoxes(b, resolveDirectionalCorner(b, bN, bS, bW, bE)));
+                for (u8 i = 0U; i < boxes.count; ++i) {
+                    const BlockLocalBounds& bb = boxes.boxes[i];
+                    if (lx >= bb.minX && lx <= bb.maxX &&
+                        ly >= bb.minY && ly <= bb.maxY &&
+                        lz >= bb.minZ && lz <= bb.maxZ) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            const BlockLocalBounds bb = blockLocalBounds(b);
+            return lx >= bb.minX && lx <= bb.maxX &&
+                   ly >= bb.minY && ly <= bb.maxY &&
+                   lz >= bb.minZ && lz <= bb.maxZ;
+        };
+        return testCell(iy) || (isHalfYShifted(world_->getBlock(ix, iy + 1, iz)) && testCell(iy + 1));
     };
 
     // Advance particles with per-particle wind sheltering + 3D voxel wall/ceiling collision!
+    // Also spawn live flames & rising wisps from every lit Placed Torch & handheld Lit Torch!
+    auto nextTorchRand = [&]() noexcept -> f32 {
+        particleRng_ ^= (particleRng_ << 13U);
+        particleRng_ ^= (particleRng_ >> 17U);
+        particleRng_ ^= (particleRng_ << 5U);
+        return static_cast<f32>(particleRng_ & 0x00FFFFFFU) / static_cast<f32>(0x01000000U);
+    };
+    for (PlacedTorchEntity& pt : placedTorches_) {
+        if (!pt.lit) continue;
+        pt.particleAccum += dt;
+        const glm::vec3 tipPos = pt.worldPos + ((pt.attachNormal.y > 0)
+            ? glm::vec3{0.0f, 0.68f, 0.0f}
+            : glm::vec3{static_cast<f32>(pt.attachNormal.x) * 0.24f, 0.52f, static_cast<f32>(pt.attachNormal.z) * 0.24f});
+        while (pt.particleAccum >= 0.09f) {
+            pt.particleAccum -= 0.09f;
+            fireParticles_.push_back(FireParticle{
+                FireParticle::Kind::Flame,
+                tipPos + glm::vec3{(nextTorchRand() - 0.5f) * 0.05f, 0.0f, (nextTorchRand() - 0.5f) * 0.05f},
+                glm::vec3{(nextTorchRand() - 0.5f) * 0.14f, 0.55f + 0.28f * nextTorchRand(), (nextTorchRand() - 0.5f) * 0.14f},
+                0.0f, 0.28f + 0.16f * nextTorchRand(),
+                0.075f, 0.025f,
+                nextTorchRand() * 6.2831853f,
+            });
+            if (nextTorchRand() < 0.35f) {
+                fireParticles_.push_back(FireParticle{
+                    FireParticle::Kind::Smoke,
+                    tipPos + glm::vec3{0.0f, 0.06f, 0.0f},
+                    glm::vec3{(nextTorchRand() - 0.5f) * 0.12f, 0.52f + 0.20f * nextTorchRand(), (nextTorchRand() - 0.5f) * 0.12f},
+                    0.0f, 0.75f + 0.45f * nextTorchRand(),
+                    0.06f, 0.18f,
+                    nextTorchRand() * 6.2831853f,
+                });
+            }
+        }
+    }
+    const HotbarItem heldNow = activeHeldHotbarItem();
+    if (heldNow.isTool() && heldNow.tool == ToolKind::TorchLit && world_) {
+        // Extinguish handheld Lit Torch immediately if the player enters water (macro OR dynamic canals)!
+        const PlayerWaterSample pw = samplePlayerWaterState();
+        const bool inWater = pw.inWater && (pw.submergeDepth > 0.95f || pw.eyesUnderwater);
+        if (inWater) {
+            HotbarItem& activeSlot = hotbar_.slots[std::min(hotbar_.selectedSlot, hotbar_.slots.size() - 1U)];
+            if (activeSlot.isTool() && activeSlot.tool == ToolKind::TorchLit) {
+                activeSlot = HotbarItem::fromTool(ToolKind::TorchUnlit, MetalType::Flint, 1U);
+                for (int k = 0; k < 8; ++k) {
+                    fireParticles_.push_back(FireParticle{
+                        FireParticle::Kind::Smoke,
+                        playerEyePos() + playerLookDir() * 0.45f,
+                        glm::vec3{(nextTorchRand() - 0.5f) * 0.45f, 0.85f + 0.45f * nextTorchRand(), (nextTorchRand() - 0.5f) * 0.45f},
+                        0.0f, 0.75f + 0.4f * nextTorchRand(),
+                        0.09f, 0.26f,
+                        nextTorchRand() * 6.2831853f,
+                    });
+                }
+                showToast("TORCH EXTINGUISHED BY WATER", 2.4f);
+            }
+        } else {
+            heldTorchParticleAccum_ += dt;
+            const glm::vec3 lookD = playerLookDir();
+            const f32 yawRad = glm::radians(playerLookYawDeg_);
+            const glm::vec3 rightD{-std::sin(yawRad), 0.0f, std::cos(yawRad)};
+            const glm::vec3 handFlamePos = (cameraMode_ == CameraMode::FirstPerson)
+                ? (playerEyePos() + lookD * 0.62f + rightD * 0.30f - glm::vec3{0.0f, 0.04f, 0.0f})
+                : (playerPos_ + glm::vec3{0.0f, 1.48f, 0.0f} + lookD * 0.46f + rightD * 0.32f);
+            while (heldTorchParticleAccum_ >= 0.085f) {
+                heldTorchParticleAccum_ -= 0.085f;
+                fireParticles_.push_back(FireParticle{
+                    FireParticle::Kind::Flame,
+                    handFlamePos + glm::vec3{(nextTorchRand() - 0.5f) * 0.04f, 0.0f, (nextTorchRand() - 0.5f) * 0.04f},
+                    playerVel_ * 0.25f + glm::vec3{(nextTorchRand() - 0.5f) * 0.14f, 0.55f + 0.25f * nextTorchRand(), (nextTorchRand() - 0.5f) * 0.14f},
+                    0.0f, 0.22f + 0.14f * nextTorchRand(),
+                    0.068f, 0.022f,
+                    nextTorchRand() * 6.2831853f,
+                });
+            }
+        }
+    }
+
     for (FireParticle& p : fireParticles_) {
         p.age += dt;
         const glm::vec3 pWind = particleWindAt(p.pos);
@@ -3311,6 +3722,7 @@ void App::handleEvents() {
                     const f32 sinceLast = elapsedSec_ - lastSpacePressSec_;
                     if (activeGameMode_ == GameMode::Creative && sinceLast > 0.02f && sinceLast <= 0.30f) {
                         playerFlyMode_ = !playerFlyMode_;
+                        playerClimbing_ = false;
                         playerVel_.y = 0.0f;
                         if (playerFlyMode_) {
                             playerToggleStance_ = PlayerStance::Standing;
@@ -3320,7 +3732,7 @@ void App::handleEvents() {
                         lastSpacePressSec_ = -10.0f;
                     } else {
                         lastSpacePressSec_ = elapsedSec_;
-                        if (!playerFlyMode_) {
+                        if (!playerFlyMode_ && !playerClimbing_) {
                             if (playerToggleStance_ == PlayerStance::Prone || playerToggleStance_ == PlayerStance::Crouching) {
                                 // Pressing Space while Crouching or Prone stands up cleanly (if headroom allows)
                                 if (!playerCollidesAt(playerPos_, 1.78f)) {
@@ -3328,9 +3740,15 @@ void App::handleEvents() {
                                 } else if (playerToggleStance_ == PlayerStance::Prone && !playerCollidesAt(playerPos_, 1.28f)) {
                                     playerToggleStance_ = PlayerStance::Crouching;
                                 }
-                            } else if (playerOnGround_) {
-                                playerVel_.y = 8.4f;
-                                playerOnGround_ = false;
+                            } else {
+                                const f32 yawRad = glm::radians(playerLookYawDeg_);
+                                const glm::vec3 fwdXZ{std::cos(yawRad), 0.0f, std::sin(yawRad)};
+                                if (tryStartLedgeClimb(fwdXZ, playerOnGround_)) {
+                                    // Immediately grabbed 2-block ledge!
+                                } else if (playerOnGround_) {
+                                    playerVel_.y = 8.4f;
+                                    playerOnGround_ = false;
+                                }
                             }
                         }
                     }
@@ -3369,7 +3787,8 @@ void App::handleEvents() {
                             const bool nearW = isSoilNearWater(bp.x, bp.y, bp.z);
                             const SoilData prevSoil = soilSystem_.getSoil(bp.x, bp.y, bp.z, hit->block, b, nearW);
                             std::vector<CompletedChunkMesh> immediate;
-                            if (world_->setBlock(bp.x, bp.y, bp.z, BlockId::Farmland, immediate)) {
+                            const BlockId farmId = isHalfYShifted(hit->block) ? makeHalfYShifted(BlockId::Farmland) : BlockId::Farmland;
+                            if (world_->setBlock(bp.x, bp.y, bp.z, farmId, immediate)) {
                                 soilSystem_.setSoil(
                                     bp,
                                     prevSoil.nitrogen,
@@ -3640,7 +4059,9 @@ void App::handleEvents() {
                     const std::optional<GhostBlueprintHit> gbHit = raycastGhostBlueprint(eyePos, lookDir, propMaxDist);
                     const f32 cfMaxDist = gbHit.has_value() ? gbHit->distance : propMaxDist;
                     const std::optional<CampfireHit> cfHit = raycastCampfire(eyePos, lookDir, cfMaxDist);
-                    const f32 lpMaxDist = cfHit.has_value() ? cfHit->distance : cfMaxDist;
+                    const f32 ptMaxDist = cfHit.has_value() ? cfHit->distance : cfMaxDist;
+                    const std::optional<PlacedTorchHit> ptHit = raycastPlacedTorch(eyePos, lookDir, ptMaxDist);
+                    const f32 lpMaxDist = ptHit.has_value() ? ptHit->distance : ptMaxDist;
                     const std::optional<LogPileHit> lpHit = raycastLogPile(eyePos, lookDir, lpMaxDist);
                     const f32 plantMaxDist = lpHit.has_value() ? lpHit->distance : lpMaxDist;
                     const std::optional<PlantHit> plantHit = raycastPlant(eyePos, lookDir, plantMaxDist);
@@ -3654,6 +4075,9 @@ void App::handleEvents() {
                         lmbHeld_ = true;
                         lmbHoldSec_ = 0.0f;
                         const HotbarItem activeTool = activeHeldHotbarItem();
+                        if (activeTool.isTool() && activeTool.tool == ToolKind::FishingRod) {
+                            break; // LMB held reels in hooked fish smoothly without punching blocks!
+                        }
                         const bool holdingSword = activeTool.isTool() && activeTool.tool == ToolKind::MetalSword;
                         const bool holdingAxe = activeTool.isTool() && isAxeTool(activeTool.tool);
                         const bool holdingPickaxe = activeTool.isTool() && isPickaxeTool(activeTool.tool);
@@ -3789,7 +4213,16 @@ void App::handleEvents() {
                                 break;
                             }
 
-                            if (plantHit.has_value()) {
+                            if (ptHit.has_value()) {
+                            startPlayerAction(PlayerActionAnim::GenericSwing, 0.28f);
+                            const PlacedTorchEntity taken = placedTorches_[ptHit->index];
+                            placedTorches_[ptHit->index] = placedTorches_.back();
+                            placedTorches_.pop_back();
+                            (void)addItemToHotbar(HotbarItem::fromTool(
+                                taken.lit ? ToolKind::TorchLit : ToolKind::TorchUnlit,
+                                MetalType::Flint,
+                                1U));
+                        } else if (plantHit.has_value()) {
                                 startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
                                 removePlant(*plantHit);
                             } else if (lpHit.has_value()) {
@@ -3839,7 +4272,16 @@ void App::handleEvents() {
                                 break;
                             }
 
-                            if (plantHit.has_value()) {
+                            if (ptHit.has_value()) {
+                            startPlayerAction(PlayerActionAnim::GenericSwing, 0.28f);
+                            const PlacedTorchEntity taken = placedTorches_[ptHit->index];
+                            placedTorches_[ptHit->index] = placedTorches_.back();
+                            placedTorches_.pop_back();
+                            (void)addItemToHotbar(HotbarItem::fromTool(
+                                taken.lit ? ToolKind::TorchLit : ToolKind::TorchUnlit,
+                                MetalType::Flint,
+                                1U));
+                        } else if (plantHit.has_value()) {
                                 startPlayerAction(PlayerActionAnim::HoeTill, 0.64f);
                                 hoePendingImpact_ = false;
                                 removePlant(*plantHit);
@@ -3891,7 +4333,16 @@ void App::handleEvents() {
                                 break;
                             }
 
-                            if (plantHit.has_value()) {
+                            if (ptHit.has_value()) {
+                            startPlayerAction(PlayerActionAnim::GenericSwing, 0.28f);
+                            const PlacedTorchEntity taken = placedTorches_[ptHit->index];
+                            placedTorches_[ptHit->index] = placedTorches_.back();
+                            placedTorches_.pop_back();
+                            (void)addItemToHotbar(HotbarItem::fromTool(
+                                taken.lit ? ToolKind::TorchLit : ToolKind::TorchUnlit,
+                                MetalType::Flint,
+                                1U));
+                        } else if (plantHit.has_value()) {
                                 startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
                                 removePlant(*plantHit);
                             } else if (lpHit.has_value()) {
@@ -3949,7 +4400,16 @@ void App::handleEvents() {
                             if (playerActionAnim_ != PlayerActionAnim::AxeChop || playerSwingTimer_ <= 0.16f) {
                                 startPlayerAction(PlayerActionAnim::AxeAttack, 0.42f);
                             }
-                            if (plantHit.has_value()) {
+                            if (ptHit.has_value()) {
+                            startPlayerAction(PlayerActionAnim::GenericSwing, 0.28f);
+                            const PlacedTorchEntity taken = placedTorches_[ptHit->index];
+                            placedTorches_[ptHit->index] = placedTorches_.back();
+                            placedTorches_.pop_back();
+                            (void)addItemToHotbar(HotbarItem::fromTool(
+                                taken.lit ? ToolKind::TorchLit : ToolKind::TorchUnlit,
+                                MetalType::Flint,
+                                1U));
+                        } else if (plantHit.has_value()) {
                                 removePlant(*plantHit);
                             } else if (cfHit.has_value()) {
                                 const glm::ivec3 cfPos = campfires_[cfHit->index].blockPos;
@@ -3970,7 +4430,16 @@ void App::handleEvents() {
                             break;
                         }
 
-                        if (plantHit.has_value()) {
+                        if (ptHit.has_value()) {
+                            startPlayerAction(PlayerActionAnim::GenericSwing, 0.28f);
+                            const PlacedTorchEntity taken = placedTorches_[ptHit->index];
+                            placedTorches_[ptHit->index] = placedTorches_.back();
+                            placedTorches_.pop_back();
+                            (void)addItemToHotbar(HotbarItem::fromTool(
+                                taken.lit ? ToolKind::TorchLit : ToolKind::TorchUnlit,
+                                MetalType::Flint,
+                                1U));
+                        } else if (plantHit.has_value()) {
                             startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
                             removePlant(*plantHit);
                         } else if (lpHit.has_value()) {
@@ -4015,6 +4484,11 @@ void App::handleEvents() {
                             break;
                         }
                         const HotbarItem heldItem = activeHeldHotbarItem();
+                        if (heldItem.isTool() && heldItem.tool == ToolKind::FishingRod) {
+                            rmbHeld_ = true;
+                            fishingRmbPressed_ = true;
+                            break; // RMB charges/casts bobber, hooks on bite, or releases line!
+                        }
                         const BlockId heldSlot = heldItem.isBlock() ? heldItem.block : BlockId::Air;
                         const std::optional<u8> heldLogSpecies = logSpeciesForBlock(heldSlot);
                         const bool shiftHeld = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0U;
@@ -4083,6 +4557,46 @@ void App::handleEvents() {
                             break;
                         }
 
+                        if (ptHit.has_value() && !lpHit.has_value()) {
+                            PlacedTorchEntity& pt = placedTorches_[ptHit->index];
+                            if (pt.lit && heldItem.isTool() && heldItem.tool == ToolKind::TorchUnlit) {
+                                rmbHeld_ = true;
+                                fireSession_ = FireStartSession{
+                                    FireSessionGoal::LightTorchFromPlacedTorch,
+                                    FireActionKind::TorchDip,
+                                    pt.blockPos,
+                                    pt.worldPos + glm::vec3{0.0f, 0.35f, 0.0f},
+                                    0.0f,
+                                    1.55f,
+                                    0.0f,
+                                    "LIGHTING TORCH",
+                                };
+                            } else if (!pt.lit && heldItem.isTool() &&
+                                       (heldItem.tool == ToolKind::Firestarter ||
+                                        heldItem.tool == ToolKind::FlintAndSteel ||
+                                        heldItem.tool == ToolKind::TorchLit)) {
+                                rmbHeld_ = true;
+                                const bool isFlint = (heldItem.tool == ToolKind::FlintAndSteel);
+                                const bool isSpin = (heldItem.tool == ToolKind::Firestarter);
+                                fireSession_ = FireStartSession{
+                                    FireSessionGoal::LightPlacedTorchWithTool,
+                                    isFlint ? FireActionKind::FlintStrike
+                                            : (isSpin ? FireActionKind::FirestarterSpin : FireActionKind::TorchDip),
+                                    pt.blockPos,
+                                    pt.worldPos + glm::vec3{0.0f, 0.35f, 0.0f},
+                                    0.0f,
+                                    isFlint ? 0.65f : (isSpin ? computeFirestarterDurationSec(smoothedWindSpeedMs_, smoothedWindShelter_) : 1.40f),
+                                    0.0f,
+                                    isFlint ? "STRIKING FLINT & STEEL" : (isSpin ? "SPINNING FIRESTARTER" : "LIGHTING TORCH"),
+                                };
+                            } else if (pt.lit && shiftHeld && heldItem.isEmpty()) {
+                                pt.lit = false;
+                                startPlayerAction(PlayerActionAnim::GenericSwing, 0.28f);
+                                showToast("TORCH EXTINGUISHED", 1.8f);
+                            }
+                            break;
+                        }
+
                         if (cfHit.has_value() && !lpHit.has_value()) {
                             CampfireEntity& cf = campfires_[cfHit->index];
                             if (heldLogSpecies.has_value() && cf.fuel < 0.98f) {
@@ -4090,13 +4604,67 @@ void App::handleEvents() {
                                 cf.charAmount *= 0.35f;
                                 consumeActiveHotbarItem();
                                 startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
-                            } else if (cf.fuel > 0.04f) {
-                                cf.lit = !cf.lit;
-                                startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
-                                if (cf.lit) {
-                                    thermoSystem_.addEmitter(HeatEmitter{cf.blockPos, 170.0f, 0.85f});
+                            } else if (!cf.lit) {
+                                if (cf.fuel <= 0.04f) {
+                                    showToast("CAMPFIRE OUT OF FUEL - ADD LOGS FIRST", 2.2f);
+                                } else if (heldItem.isTool() && heldItem.tool == ToolKind::Firestarter) {
+                                    rmbHeld_ = true;
+                                    fireSession_ = FireStartSession{
+                                        FireSessionGoal::LightCampfireWithFirestarter,
+                                        FireActionKind::FirestarterSpin,
+                                        cf.blockPos,
+                                        cf.worldPos,
+                                        0.0f,
+                                        computeFirestarterDurationSec(smoothedWindSpeedMs_, smoothedWindShelter_),
+                                        0.0f,
+                                        "SPINNING FIRESTARTER",
+                                    };
+                                } else if (heldItem.isTool() && heldItem.tool == ToolKind::FlintAndSteel) {
+                                    rmbHeld_ = true;
+                                    fireSession_ = FireStartSession{
+                                        FireSessionGoal::LightCampfireWithFlintSteel,
+                                        FireActionKind::FlintStrike,
+                                        cf.blockPos,
+                                        cf.worldPos,
+                                        0.0f,
+                                        0.70f,
+                                        0.0f,
+                                        "STRIKING FLINT & STEEL",
+                                    };
+                                } else if (heldItem.isTool() && heldItem.tool == ToolKind::TorchLit) {
+                                    rmbHeld_ = true;
+                                    fireSession_ = FireStartSession{
+                                        FireSessionGoal::LightCampfireWithTorch,
+                                        FireActionKind::TorchDip,
+                                        cf.blockPos,
+                                        cf.worldPos,
+                                        0.0f,
+                                        1.45f,
+                                        0.0f,
+                                        "IGNITING CAMPFIRE",
+                                    };
                                 } else {
+                                    showToast("NEED FIRESTARTER, FLINT & STEEL, OR LIT TORCH TO LIGHT", 2.6f);
+                                }
+                            } else {
+                                // Campfire is LIT!
+                                if (heldItem.isTool() && heldItem.tool == ToolKind::TorchUnlit) {
+                                    rmbHeld_ = true;
+                                    fireSession_ = FireStartSession{
+                                        FireSessionGoal::LightTorchFromCampfire,
+                                        FireActionKind::TorchDip,
+                                        cf.blockPos,
+                                        cf.worldPos,
+                                        0.0f,
+                                        1.55f,
+                                        0.0f,
+                                        "LIGHTING TORCH",
+                                    };
+                                } else if (shiftHeld && heldItem.isEmpty()) {
+                                    cf.lit = false;
                                     thermoSystem_.removeEmitterAt(cf.blockPos);
+                                    startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
+                                    showToast("CAMPFIRE EXTINGUISHED", 2.0f);
                                 }
                             }
                             break;
@@ -4131,6 +4699,40 @@ void App::handleEvents() {
                         if (!hit.has_value()) {
                             break;
                         }
+                        // Place Torch (Lit or Unlit) on solid ground top or side walls!
+                        if (heldItem.isTool() && isTorchTool(heldItem.tool) && hit->faceNormal.y >= 0) {
+                            const glm::ivec3 dst = hit->blockPos + hit->faceNormal;
+                            const bool occupied =
+                                isSolidBlock(world_->getBlock(dst.x, dst.y, dst.z)) ||
+                                std::any_of(placedTorches_.begin(), placedTorches_.end(), [&](const PlacedTorchEntity& t) noexcept {
+                                    return t.blockPos == dst;
+                                });
+                            if (!occupied) {
+                                glm::vec3 wp{
+                                    static_cast<f32>(dst.x) + 0.5f,
+                                    static_cast<f32>(dst.y),
+                                    static_cast<f32>(dst.z) + 0.5f,
+                                };
+                                if (hit->faceNormal.y == 1) {
+                                    wp.y = hit->boxMax.y;
+                                } else {
+                                    wp.x = static_cast<f32>(dst.x) + 0.5f - static_cast<f32>(hit->faceNormal.x) * 0.44f;
+                                    wp.y = static_cast<f32>(dst.y) + 0.28f;
+                                    wp.z = static_cast<f32>(dst.z) + 0.5f - static_cast<f32>(hit->faceNormal.z) * 0.44f;
+                                }
+                                placedTorches_.push_back(PlacedTorchEntity{
+                                    dst,
+                                    wp,
+                                    hit->faceNormal,
+                                    heldItem.tool == ToolKind::TorchLit,
+                                    0.0f,
+                                });
+                                consumeActiveHotbarItem();
+                                startPlayerAction(PlayerActionAnim::GenericSwing, 0.26f);
+                            }
+                            break;
+                        }
+
                         // Shift+RMB with EMPTY hands opens the Build Blueprint Menu (never while holding a sword/tool/item!)
                         if (shiftHeld && heldItem.isEmpty()) {
                             const glm::ivec3 dst = hit->blockPos + hit->faceNormal;
@@ -4150,7 +4752,10 @@ void App::handleEvents() {
                             // - RMB on SIDE of a Scaffold extends outward along that direction (up to 12 blocks!)
                             // - RMB on BOTTOM of a Scaffold drops straight DOWN (up to 16 blocks!)
                             if (isScaffold(slotId)) {
-                                resolved.block = BlockId::Scaffold;
+                                const bool scafShift = isScaffold(hit->block)
+                                    ? isHalfYShifted(hit->block)
+                                    : isHalfYShifted(resolved.block);
+                                resolved.block = scafShift ? makeHalfYShifted(BlockId::Scaffold) : BlockId::Scaffold;
                                 resolved.isMerge = false;
                                 if (isScaffold(hit->block)) {
                                     const glm::ivec3 step = hit->faceNormal;
@@ -4170,7 +4775,26 @@ void App::handleEvents() {
                                 }
                             }
                             const glm::ivec3 dst = resolved.targetPos;
-                            const BlockId placeId = resolved.block;
+                            BlockId placeId = resolved.block;
+                            bool verticalBlocked = false;
+                            if (!resolved.isMerge) {
+                                const BlockId belowB = world_->getBlock(dst.x, dst.y - 1, dst.z);
+                                const BlockId aboveB = world_->getBlock(dst.x, dst.y + 1, dst.z);
+                                const bool belowProtrudes = isSolidBlock(belowB) && blockLocalBounds(belowB).maxY > 0.501f;
+                                const bool aboveProtrudesDown = isHalfYShifted(aboveB) && blockLocalBounds(aboveB).minY < -0.001f;
+                                // Never interpenetrate a full block below when extending sideways from a half-Y-shifted block
+                                if (isHalfYShifted(placeId) && belowProtrudes) {
+                                    placeId = clearHalfYShift(placeId);
+                                }
+                                // Never interpenetrate a half-Y-shifted block hanging into [dst.y+0.5..dst.y+1.0] from above
+                                if (aboveProtrudesDown && blockLocalBounds(placeId).maxY > 0.501f) {
+                                    if (!belowProtrudes && !isHalfYShifted(placeId)) {
+                                        placeId = makeHalfYShifted(placeId);
+                                    } else {
+                                        verticalBlocked = true;
+                                    }
+                                }
+                            }
                             const BlockLocalBounds bb = blockLocalBounds(placeId);
                             const f32 bMinX = static_cast<f32>(dst.x) + bb.minX;
                             const f32 bMaxX = static_cast<f32>(dst.x) + bb.maxX;
@@ -4188,7 +4812,7 @@ void App::handleEvents() {
                                 (playerPos_.z - kHalfW < bMaxZ) &&
                                 (playerPos_.y + kHeight > bMinY) &&
                                 (playerPos_.y < bMaxY);
-                            if (!overlapsPlayer) {
+                            if (!overlapsPlayer && !verticalBlocked) {
                                 std::vector<CompletedChunkMesh> immediate;
                                 if (world_->setBlock(dst.x, dst.y, dst.z, placeId, immediate)) {
                                     applyImmediateChunkMeshes(immediate);
@@ -4196,9 +4820,8 @@ void App::handleEvents() {
                                         soilSystem_.clearSoilAt(dst);
                                         dynamicWater_.onBlockPlaced(dst);
                                     }
-                                    const f32 dy = static_cast<f32>(dst.y);
-                                    clearPlantsInCell(dst, dy - 0.15f, dy + 1.1f);
-                                    clearGroundPropsInCell(dst, dy - 0.15f, dy + 1.1f);
+                                    clearPlantsInCell(dst, bMinY - 0.15f, bMaxY + 0.1f);
+                                    clearGroundPropsInCell(dst, bMinY - 0.15f, bMaxY + 0.1f);
                                     consumeActiveHotbarItem();
                                     startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
                                 }
@@ -4240,6 +4863,9 @@ void App::handleEvents() {
                     lmbHeld_ = false;
                     lmbHoldSec_ = 0.0f;
                 } else if (ev.button.button == SDL_BUTTON_RIGHT) {
+                    if (rmbHeld_) {
+                        fishingRmbReleased_ = true;
+                    }
                     rmbHeld_ = false;
                 }
                 if (topDownMode_ && ev.button.button == SDL_BUTTON_LEFT && activeNodeDrag_.has_value()) {
@@ -4316,7 +4942,202 @@ bool App::isSoilNearWater(i32 wx, i32 wy, i32 wz) const noexcept {
 }
 
 glm::vec3 App::playerEyePos() const noexcept {
-    return playerPos_ + glm::vec3{0.0f, playerCurrentEyeHeight_, 0.0f};
+    return playerPos_ + glm::vec3{0.0f, playerCurrentEyeHeight_ + playerStepVisualOffsetY_, 0.0f};
+}
+
+App::PlayerWaterSample App::samplePlayerWaterState() const noexcept {
+    PlayerWaterSample out{};
+    if (!world_) {
+        return out;
+    }
+
+    // 1) Macro hydrology (Oceans + live Gerstner waves, Rivers + flow velocity, Lakes)
+    const WaterForceSample ws = world_->sampleWaterForce(playerPos_.x, playerPos_.z);
+    if (ws.hasWater) {
+        f32 surfY = ws.waterSurfaceY;
+        const BiomeId b = world_->sampleBiomeAt(playerPos_.x, playerPos_.z);
+        if (b == BiomeId::DeepOcean || b == BiomeId::Ocean ||
+            b == BiomeId::Beach || b == BiomeId::RockyCoast) {
+            const f32 oceanExp = (b == BiomeId::DeepOcean) ? 1.0f : 0.92f;
+            const WindSample wNow = windSystem_.sampleAt(playerPos_, elapsedSec_, nullptr, nullptr);
+            surfY += evalOceanWaveHeight(
+                glm::vec2{playerPos_.x, playerPos_.z},
+                ws.depth,
+                oceanExp,
+                elapsedSec_,
+                wNow.globalFlowDirXZ,
+                wNow.globalSpeedMs);
+        }
+        if (playerPos_.y < surfY - 0.02f) {
+            out.inWater = true;
+            out.waterSurfaceY = surfY;
+            out.submergeDepth = surfY - playerPos_.y;
+            const glm::vec2 flowXZ{ws.flowVelocity.x, ws.flowVelocity.z};
+            const f32 flowLen = glm::length(flowXZ);
+            if (flowLen > 1e-4f) {
+                out.flowVelXZ = (flowXZ / flowLen) * std::min(flowLen, 2.2f);
+            }
+        }
+    }
+
+    // 2) Local Dynamic Voxel Water (dug canals, flooded caves, player pools)
+    const DynamicWaterSystem::DynamicWaterSample dynLo =
+        dynamicWater_.sampleWaterAt(playerPos_ + glm::vec3{0.0f, 0.25f, 0.0f});
+    const DynamicWaterSystem::DynamicWaterSample dynHi =
+        dynamicWater_.sampleWaterAt(playerPos_ + glm::vec3{0.0f, 1.05f, 0.0f});
+    auto considerDyn = [&](const DynamicWaterSystem::DynamicWaterSample& ds) noexcept {
+        if (!ds.hasWater) return;
+        if (!out.inWater || ds.surfaceY > out.waterSurfaceY) {
+            out.inWater = true;
+            out.waterSurfaceY = ds.surfaceY;
+            out.submergeDepth = std::max(0.0f, ds.surfaceY - playerPos_.y);
+        }
+    };
+    considerDyn(dynLo);
+    considerDyn(dynHi);
+
+    if (out.inWater) {
+        out.canSwim = (out.submergeDepth >= 0.85f);
+        out.eyesUnderwater = (playerEyePos().y < out.waterSurfaceY - 0.04f);
+    }
+    return out;
+}
+
+bool App::tryStartLedgeClimb(const glm::vec3& probeDirXZ, bool fromGround) noexcept {
+    if (!world_ || playerFlyMode_ || playerClimbing_ || climbCooldownSec_ > 0.0f ||
+        playerStance_ == PlayerStance::Prone) {
+        return false;
+    }
+    const bool inWaterClimb = playerSwimming_;
+    f32 waterSurfY = -1e9f;
+    if (inWaterClimb) {
+        const PlayerWaterSample ws = samplePlayerWaterState();
+        // While diving deep underwater, Space swims upward rather than mantling submerged riverbed slabs!
+        if (playerDiving_ && ws.submergeDepth > 1.55f) {
+            return false;
+        }
+        waterSurfY = ws.waterSurfaceY;
+    } else if (playerDiving_) {
+        return false;
+    }
+
+    glm::vec3 dir{probeDirXZ.x, 0.0f, probeDirXZ.z};
+    const f32 lenSq = glm::dot(dir, dir);
+    if (lenSq < 1e-4f) {
+        const f32 yawRad = glm::radians(playerLookYawDeg_);
+        dir = glm::vec3{std::cos(yawRad), 0.0f, std::sin(yawRad)};
+    } else {
+        dir /= std::sqrt(lenSq);
+    }
+
+    // Measure actual ground floor directly beneath player so 0.5m dry-land slabs, rolling hills,
+    // and 1.0m single dry blocks NEVER falsely trigger the 2-block climbing animation!
+    f32 baseGroundY = playerPos_.y;
+    if (!fromGround && !inWaterClimb) {
+        // Scan down up to 1.6m to find the ground we jumped from
+        for (f32 drop = 0.15f; drop <= 1.65f; drop += 0.15f) {
+            if (playerCollidesAt(glm::vec3{playerPos_.x, playerPos_.y - drop, playerPos_.z}, 0.35f)) {
+                baseGroundY = playerPos_.y - drop + 0.15f;
+                break;
+            }
+        }
+    }
+
+    // On land: climb 1.5-block (block+slab) up to 2.25-block ledges (>= 1.38m), while NEVER false-triggering
+    // on 0.5m single slabs or 1.0m normal jumpable blocks!
+    // From water: allow climbing out onto BOTH low 0.5m shoreline slabs AND 1-2 block riverbanks/docks!
+    const f32 minWallHeight = inWaterClimb ? 0.45f : 1.38f;
+    const f32 minDeltaY = fromGround ? 1.35f : (inWaterClimb ? 0.40f : 0.52f);
+    const f32 maxDeltaY = 2.28f;
+
+    constexpr std::array<f32, 4> kProbeDists{{0.46f, 0.62f, 0.78f, 0.94f}};
+    for (const f32 d : kProbeDists) {
+        // Must have a solid vertical wall/bank face right in front of the player!
+        // On land, a 0.5m dry slab is AIR at baseGroundY + 0.78m and is rejected immediately.
+        // In water, probe from +0.28m..+0.96m so low shoreline slabs & riverbanks catch reliably!
+        const f32 wallD = inWaterClimb ? std::max(0.32f, d - 0.14f) : std::min(d - 0.06f, 0.50f);
+        const f32 wallX = playerPos_.x + dir.x * wallD;
+        const f32 wallZ = playerPos_.z + dir.z * wallD;
+        const f32 wallCheckY = inWaterClimb ? (baseGroundY + 0.28f) : (baseGroundY + 0.78f);
+        const f32 wallCheckH = inWaterClimb ? 0.70f : 0.45f;
+        if (!playerCollidesAt(glm::vec3{wallX, wallCheckY, wallZ}, wallCheckH)) {
+            continue;
+        }
+
+        const f32 landX = playerPos_.x + dir.x * d;
+        const f32 landZ = playerPos_.z + dir.z * d;
+
+        for (f32 deltaY = minDeltaY; deltaY <= maxDeltaY + 0.02f; deltaY += 0.14f) {
+            const f32 candY = playerPos_.y + deltaY;
+            const bool fitsStand = !playerCollidesAt(glm::vec3{landX, candY, landZ}, 1.78f);
+            const bool fitsCrouch = !fitsStand && !playerCollidesAt(glm::vec3{landX, candY, landZ}, 1.28f);
+            if (!fitsStand && !fitsCrouch) {
+                continue;
+            }
+            // Confirm real solid top surface directly below candY
+            if (!playerCollidesAt(glm::vec3{landX, candY - 0.20f, landZ}, 0.22f)) {
+                continue;
+            }
+
+            const f32 fitH = fitsStand ? 1.78f : 1.28f;
+            f32 lo = candY - 0.20f;
+            f32 hi = candY;
+            for (int it = 0; it < 6; ++it) {
+                const f32 mid = 0.5f * (lo + hi);
+                if (playerCollidesAt(glm::vec3{landX, mid, landZ}, fitH)) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            const f32 exactTopY = hi;
+            const f32 actualDy = exactTopY - playerPos_.y;
+            const f32 wallRise = exactTopY - baseGroundY;
+            if (wallRise < minWallHeight || actualDy < minDeltaY - 0.05f || actualDy > maxDeltaY + 0.06f) {
+                continue;
+            }
+            // In water, only mantle onto shoreline slabs/banks near or above the waterline (never deep submerged riverbed steps!)
+            if (inWaterClimb && exactTopY < waterSurfY - 0.35f) {
+                continue;
+            }
+            // On land, verify upper wall lip right below exactTopY is solid (sheer ledge, not an empty step-slope!)
+            if (!inWaterClimb && !playerCollidesAt(glm::vec3{wallX, exactTopY - 0.32f, wallZ}, 0.28f)) {
+                continue;
+            }
+
+            // Ensure vertical pull-up shaft directly above current XZ is not blocked by an overhang ceiling!
+            if (playerCollidesAt(glm::vec3{playerPos_.x, exactTopY - 0.38f, playerPos_.z}, 1.12f)) {
+                continue;
+            }
+            // Ensure midpoint over the ledge lip is clear
+            const f32 midX = 0.5f * (playerPos_.x + landX);
+            const f32 midZ = 0.5f * (playerPos_.z + landZ);
+            if (playerCollidesAt(glm::vec3{midX, exactTopY + 0.02f, midZ}, fitH)) {
+                continue;
+            }
+
+            playerClimbing_ = true;
+            playerSwimming_ = false;
+            playerDiving_ = false;
+            playerOnGround_ = false;
+            playerVel_ = glm::vec3{0.0f};
+            climbStartPos_ = playerPos_;
+            climbLedgeY_ = exactTopY;
+            climbEndPos_ = glm::vec3{landX, exactTopY + 0.01f, landZ};
+            climbYawDeg_ = glm::degrees(std::atan2(dir.z, dir.x));
+            climbElapsedSec_ = 0.0f;
+            climbDurationSec_ = std::clamp(0.36f + 0.095f * actualDy, 0.38f, 0.62f);
+            climbFinishCrouch_ = !fitsStand;
+            playerClimbProgress01_ = 0.0f;
+            playerClimbBlend_ = 1.0f;
+            playerStance_ = PlayerStance::Climbing;
+            fireSession_ = FireStartSession{};
+            wasAirborne_ = false;
+            fallStartY_ = exactTopY;
+            return true;
+        }
+    }
+    return false;
 }
 
 glm::vec3 App::playerLookDir() const noexcept {
@@ -4354,7 +5175,8 @@ bool App::playerCollidesAt(const glm::vec3& feetPos, f32 heightOverride) const n
     const i32 bz0 = static_cast<i32>(std::floor(minZ));
     const i32 bz1 = static_cast<i32>(std::floor(maxZ));
 
-    for (i32 y = by0; y <= by1; ++y) {
+    // Check up to by1 + 1 because half-Y-shifted blocks at y = by1 + 1 protrude down to by1 + 0.5!
+    for (i32 y = by0; y <= by1 + 1; ++y) {
         for (i32 z = bz0; z <= bz1; ++z) {
             for (i32 x = bx0; x <= bx1; ++x) {
                 const BlockId b = world_->getBlock(x, y, z);
@@ -4385,8 +5207,9 @@ bool App::playerCollidesAt(const glm::vec3& feetPos, f32 heightOverride) const n
                         roofSurfaceY(sh, ck, ovX1, ovZ1),
                         roofSurfaceY(sh, ck, cx, cz),
                     });
-                    const f32 bMinY = static_cast<f32>(y);
-                    const f32 bMaxY = static_cast<f32>(y) + maxRoofH;
+                    const f32 yOff = blockYOffset(b);
+                    const f32 bMinY = static_cast<f32>(y) + yOff;
+                    const f32 bMaxY = static_cast<f32>(y) + yOff + maxRoofH;
                     if (maxY > bMinY && minY < bMaxY) {
                         return true;
                     }
@@ -4400,7 +5223,7 @@ bool App::playerCollidesAt(const glm::vec3& feetPos, f32 heightOverride) const n
                     const BlockBoxList boxes = isWall(b)
                         ? resolveWallBoxes(b, bN, bS, bW, bE)
                         : (isPillar(b)
-                            ? resolvePillarBoxes(bN, bS, bW, bE)
+                            ? resolvePillarBoxes(b, bN, bS, bW, bE)
                             : resolveStairCollisionBoxes(b, resolveDirectionalCorner(b, bN, bS, bW, bE)));
                     for (u8 i = 0U; i < boxes.count; ++i) {
                         const BlockLocalBounds& bb = boxes.boxes[i];
@@ -4971,7 +5794,8 @@ bool App::applyHoeTillAt(const glm::ivec3& blockPos, const glm::ivec3& faceNorma
     const bool nearW = isSoilNearWater(blockPos.x, blockPos.y, blockPos.z);
     const SoilData prevSoil = soilSystem_.getSoil(blockPos.x, blockPos.y, blockPos.z, curBlock, b, nearW);
     std::vector<CompletedChunkMesh> immediate;
-    if (!world_->setBlock(blockPos.x, blockPos.y, blockPos.z, BlockId::Farmland, immediate)) {
+    const BlockId farmId = isHalfYShifted(curBlock) ? makeHalfYShifted(BlockId::Farmland) : BlockId::Farmland;
+    if (!world_->setBlock(blockPos.x, blockPos.y, blockPos.z, farmId, immediate)) {
         return false;
     }
     soilSystem_.setSoil(
@@ -5150,9 +5974,18 @@ bool App::tryPickupGroundItem() {
             auto& gp = registry_.get<ColumnGroundProps>(it->second);
             if (gpHit->index < gp.props.size()) {
                 const GroundPropData picked = gp.props[gpHit->index];
-                const ToolKind rk = (picked.kind == GroundPropKind::Cobblestone)
-                    ? ToolKind::Cobblestone
-                    : ((picked.kind == GroundPropKind::Flint) ? ToolKind::Flint : ToolKind::Stick);
+                ToolKind rk = ToolKind::Stick;
+                const char* msg = "PICKED UP STICK";
+                if (picked.kind == GroundPropKind::Cobblestone) {
+                    rk = ToolKind::Cobblestone;
+                    msg = "PICKED UP COBBLESTONE";
+                } else if (picked.kind == GroundPropKind::Flint) {
+                    rk = ToolKind::Flint;
+                    msg = "PICKED UP FLINT";
+                } else if (picked.kind == GroundPropKind::CopperBit) {
+                    rk = ToolKind::CopperNugget;
+                    msg = "PICKED UP COPPER NUGGET  (ORE VEIN BELOW)";
+                }
                 if (!addItemToHotbar(HotbarItem::fromResource(rk, 1U)) && activeGameMode_ == GameMode::Survival) {
                     showToast("HOTBAR FULL", 1.2f);
                     return false;
@@ -5161,10 +5994,7 @@ bool App::tryPickupGroundItem() {
                 gp.props[gpHit->index] = gp.props.back();
                 gp.props.pop_back();
                 startPlayerAction(PlayerActionAnim::GenericSwing, 0.28f);
-                const char* msg = (picked.kind == GroundPropKind::Cobblestone)
-                    ? "PICKED UP COBBLESTONE"
-                    : ((picked.kind == GroundPropKind::Flint) ? "PICKED UP FLINT" : "PICKED UP STICK");
-                showToast(msg, 1.5f);
+                showToast(msg, (picked.kind == GroundPropKind::CopperBit) ? 2.4f : 1.5f);
                 return true;
             }
         }
@@ -5216,9 +6046,18 @@ bool App::tryPickupGroundItem() {
                 const std::size_t idx = bestFootProp->second;
                 if (idx < gp.props.size()) {
                     const GroundPropData picked = gp.props[idx];
-                    const ToolKind rk = (picked.kind == GroundPropKind::Cobblestone)
-                        ? ToolKind::Cobblestone
-                        : ((picked.kind == GroundPropKind::Flint) ? ToolKind::Flint : ToolKind::Stick);
+                    ToolKind rk = ToolKind::Stick;
+                    const char* msg = "PICKED UP STICK";
+                    if (picked.kind == GroundPropKind::Cobblestone) {
+                        rk = ToolKind::Cobblestone;
+                        msg = "PICKED UP COBBLESTONE";
+                    } else if (picked.kind == GroundPropKind::Flint) {
+                        rk = ToolKind::Flint;
+                        msg = "PICKED UP FLINT";
+                    } else if (picked.kind == GroundPropKind::CopperBit) {
+                        rk = ToolKind::CopperNugget;
+                        msg = "PICKED UP COPPER NUGGET  (ORE VEIN BELOW)";
+                    }
                     if (!addItemToHotbar(HotbarItem::fromResource(rk, 1U)) && activeGameMode_ == GameMode::Survival) {
                         showToast("HOTBAR FULL", 1.2f);
                         return false;
@@ -5227,10 +6066,7 @@ bool App::tryPickupGroundItem() {
                     gp.props[idx] = gp.props.back();
                     gp.props.pop_back();
                     startPlayerAction(PlayerActionAnim::GenericSwing, 0.28f);
-                    const char* msg = (picked.kind == GroundPropKind::Cobblestone)
-                        ? "PICKED UP COBBLESTONE"
-                        : ((picked.kind == GroundPropKind::Flint) ? "PICKED UP FLINT" : "PICKED UP STICK");
-                    showToast(msg, 1.5f);
+                    showToast(msg, (picked.kind == GroundPropKind::CopperBit) ? 2.4f : 1.5f);
                     return true;
                 }
             }
@@ -5455,16 +6291,42 @@ bool App::breakVoxelBlock(const glm::ivec3& blockPos) {
     const f32 by = static_cast<f32>(blockPos.y);
     clearPlantsInCell(blockPos, by - 0.1f, by + 1.35f);
     clearGroundPropsInCell(blockPos, by - 0.1f, by + 1.35f);
+    // Detach any wall/ground torches whose supporting block was just mined!
+    for (std::size_t ti = 0U; ti < placedTorches_.size(); ) {
+        if ((placedTorches_[ti].blockPos - placedTorches_[ti].attachNormal) == blockPos) {
+            const PlacedTorchEntity detached = placedTorches_[ti];
+            placedTorches_[ti] = placedTorches_.back();
+            placedTorches_.pop_back();
+            (void)addItemToHotbar(HotbarItem::fromTool(
+                detached.lit ? ToolKind::TorchLit : ToolKind::TorchUnlit,
+                MetalType::Flint,
+                1U));
+        } else {
+            ++ti;
+        }
+    }
     particleRng_ ^= (particleRng_ << 13U);
     particleRng_ ^= (particleRng_ >> 17U);
     particleRng_ ^= (particleRng_ << 5U);
     spawnVoronoiBlockFracture(blockPos, brokenBlock, particleRng_, fractureShards_);
-    const BlockId dropBlock = isWall(brokenBlock)
-        ? baseBlock(brokenBlock)
-        : canonicalItemBlock(brokenBlock);
-    const HotbarItem brokenItem = HotbarItem::fromBlock(dropBlock, 1U);
-    if (!brokenItem.isEmpty()) {
-        addItemToHotbar(brokenItem);
+    if (baseBlock(brokenBlock) == BlockId::CopperOre) {
+        // Choice 1A (Vintage Story style): mining Copper Ore yields 2-4 Copper Nuggets!
+        particleRng_ ^= (particleRng_ << 13U);
+        particleRng_ ^= (particleRng_ >> 17U);
+        particleRng_ ^= (particleRng_ << 5U);
+        const u16 nuggetQty = static_cast<u16>(2U + (particleRng_ % 3U));
+        (void)addItemToHotbar(HotbarItem::fromResource(ToolKind::CopperNugget, nuggetQty));
+        char mineBuf[64]{};
+        std::snprintf(mineBuf, sizeof(mineBuf), "MINED %uX COPPER NUGGET", static_cast<unsigned>(nuggetQty));
+        showToast(mineBuf, 1.8f);
+    } else {
+        const BlockId dropBlock = isWall(brokenBlock)
+            ? baseBlock(brokenBlock)
+            : canonicalItemBlock(brokenBlock);
+        const HotbarItem brokenItem = HotbarItem::fromBlock(dropBlock, 1U);
+        if (!brokenItem.isEmpty()) {
+            addItemToHotbar(brokenItem);
+        }
     }
     dynamicWater_.onBlockBroken(
         blockPos,
@@ -5812,8 +6674,11 @@ void App::updateCamera(f32 dt) {
     }
 
     // Continuous bare-hand / non-specialized digging while holding LMB in Survival mode!
+    const HotbarItem heldForDig = activeHeldHotbarItem();
+    const bool holdingFishingRodNow = heldForDig.isTool() && heldForDig.tool == ToolKind::FishingRod;
     if (lmbHeld_ && activeGameMode_ == GameMode::Survival &&
-        !holdingPickaxeNow && !holdingShovelNow && !holdingHoeNow && !holdingKnifeNow && !holdingAxeNow &&
+        !holdingPickaxeNow && !holdingShovelNow && !holdingHoeNow && !holdingKnifeNow &&
+        !holdingAxeNow && !holdingFishingRodNow &&
         mouseCaptured_ && !radialWheelOpen_ &&
         playerSwingTimer_ <= 0.0f && playerHitStopTimer_ <= 0.0f) {
         const glm::vec3 eyePos = playerEyePos();
@@ -5843,18 +6708,139 @@ void App::updateCamera(f32 dt) {
         wishDir = glm::normalize(wishDir);
     }
 
+    // Resolve unified Macro + Dynamic water state for Swimming, 3D Diving, Buoyancy & Oxygen
+    climbCooldownSec_ = std::max(0.0f, climbCooldownSec_ - stepDt);
+    const PlayerWaterSample water = samplePlayerWaterState();
+    playerInWater_ = water.inWater && !playerFlyMode_;
+    playerEyesUnderwater_ = water.eyesUnderwater && !playerFlyMode_;
+
+    // Auto-catch ledge when holding [Space] + moving/facing a ledge while airborne or swimming near a shoreline slab/bank!
+    if (!playerFlyMode_ && !playerClimbing_ && keys[SDL_SCANCODE_SPACE] &&
+        ((!playerOnGround_ && playerVel_.y < 5.6f) ||
+         (water.canSwim && (!playerDiving_ || water.submergeDepth <= 1.55f))) &&
+        (hasHorizInput || keys[SDL_SCANCODE_W])) {
+        const glm::vec3 climbDir = hasHorizInput ? wishDir : horizFwd;
+        (void)tryStartLedgeClimb(climbDir, false);
+    }
+
+    // Splash burst + expanding ripple ring on water entry, exit, or dive surfacing!
+    auto emitWaterRipple = [&](f32 wx, f32 wz, f32 strength) noexcept {
+        waterRipples_[waterRippleCursor_] = glm::vec4{wx, wz, elapsedSec_, std::clamp(strength, 0.15f, 1.40f)};
+        waterRippleCursor_ = (waterRippleCursor_ + 1U) % static_cast<u32>(PlayerRenderState::kMaxWaterRipples);
+        waterRippleCount_ = std::min(waterRippleCount_ + 1U, static_cast<u32>(PlayerRenderState::kMaxWaterRipples));
+        lastWaterRipplePosXZ_ = glm::vec2{wx, wz};
+        waterRippleTimer_ = 0.0f;
+    };
+
+    if (playerInWater_ != wasInWater_ && !playerFlyMode_) {
+        const f32 impactSpd = std::abs(playerVel_.y);
+        emitWaterRipple(playerPos_.x, playerPos_.z, std::clamp(0.78f + impactSpd * 0.11f, 0.78f, 1.35f));
+        if (impactSpd > 1.2f || water.submergeDepth > 0.45f) {
+            const int cnt = std::clamp(static_cast<int>(6.0f + impactSpd * 1.8f), 6, 20);
+            for (int k = 0; k < cnt; ++k) {
+                particleRng_ ^= (particleRng_ << 13U);
+                particleRng_ ^= (particleRng_ >> 17U);
+                particleRng_ ^= (particleRng_ << 5U);
+                const f32 r0 = static_cast<f32>(particleRng_ & 0xFFFFU) / 65536.0f;
+                const f32 r1 = static_cast<f32>((particleRng_ >> 16U) & 0xFFFFU) / 65536.0f;
+                const f32 ang = r0 * 6.2831853f;
+                const f32 radSpd = 0.8f + 1.8f * r1;
+                waterBubbles_.push_back(WaterBubble{
+                    glm::vec3{playerPos_.x + std::cos(ang) * 0.25f, water.waterSurfaceY + 0.04f, playerPos_.z + std::sin(ang) * 0.25f},
+                    glm::vec3{std::cos(ang) * radSpd, 1.4f + 2.2f * r1, std::sin(ang) * radSpd},
+                    0.0f, 0.45f + 0.25f * r0, 0.075f + 0.04f * r1, water.waterSurfaceY, true,
+                });
+            }
+        }
+        wasInWater_ = playerInWater_;
+    }
+    if (wasEyesUnderwater_ && !playerEyesUnderwater_ && playerInWater_ && !playerFlyMode_) {
+        emitWaterRipple(playerPos_.x, playerPos_.z, 1.05f);
+    }
+    wasEyesUnderwater_ = playerEyesUnderwater_;
+
     // Resolve effective movement stance with ceiling clearance protection:
+    //   Water (>= 0.85m deep) -> Swimming (Surface) or Diving (3D Look-Swim!)
     //   Ctrl  = Sprint (cancels Crouch/Prone if headroom allows)
-    //   Shift = Sneak (Hold, quiet + ledge edge-guard)
+    //   Shift = Sneak (Hold, quiet + ledge edge-guard) / Dive Down in water
     //   X     = Crouch (Toggle, 1.28m hitbox)
     //   Z     = Prone  (Toggle, 0.62m hitbox)
     bool sprinting = false;
     if (playerFlyMode_) {
         playerToggleStance_ = PlayerStance::Standing;
         playerStance_ = PlayerStance::Standing;
+        playerSwimming_ = false;
+        playerDiving_ = false;
+        playerClimbing_ = false;
         playerCurrentHeight_ = 1.78f;
         sprinting = ctrlHeld;
+    } else if (playerClimbing_) {
+        playerSwimming_ = false;
+        playerDiving_ = false;
+        playerStance_ = PlayerStance::Climbing;
+        playerCurrentHeight_ = climbFinishCrouch_ ? 1.28f : 1.78f;
+    } else if (water.canSwim) {
+        playerSwimming_ = true;
+        playerToggleStance_ = PlayerStance::Standing;
+
+        // Choice 1A: Enter Diving via [Shift], looking down + [W+Ctrl], or when eyes are underwater / roof overhead!
+        const bool diveTrigger =
+            shiftHeld ||
+            (playerLookPitchDeg_ < -22.0f && keys[SDL_SCANCODE_W] && ctrlHeld) ||
+            (water.eyesUnderwater && water.submergeDepth > 1.42f);
+        if (diveTrigger) {
+            playerDiving_ = true;
+        } else if (playerDiving_) {
+            const bool wantSurface =
+                (water.submergeDepth <= 1.38f) &&
+                !shiftHeld &&
+                !(playerLookPitchDeg_ < -16.0f && keys[SDL_SCANCODE_W] && ctrlHeld) &&
+                !playerCollidesAt(playerPos_, 1.48f);
+            if (wantSurface) {
+                playerDiving_ = false;
+            }
+        }
+
+        // Safety unstick: if feet grazed a submerged slab lip, lift cleanly onto top of the slab
+        // BEFORE testing overhead ceiling clearance so slabs NEVER trap the player in Diving mode!
+        if (playerCollidesAt(playerPos_, 0.82f) && !playerCollidesAt(playerPos_ + glm::vec3{0.0f, 0.62f, 0.0f}, 0.82f)) {
+            f32 lo = playerPos_.y;
+            f32 hi = playerPos_.y + 0.62f;
+            for (int it = 0; it < 7; ++it) {
+                const f32 mid = 0.5f * (lo + hi);
+                if (playerCollidesAt(glm::vec3{playerPos_.x, mid, playerPos_.z}, 0.82f)) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            playerPos_.y = hi;
+        }
+
+        // Enforce 0.82m compact hitbox ONLY when there is a real overhead ceiling (not a riverbed slab!)
+        if (!playerDiving_ && playerCollidesAt(playerPos_, 1.48f)) {
+            if (!playerCollidesAt(playerPos_ + glm::vec3{0.0f, 0.62f, 0.0f}, 1.48f)) {
+                f32 lo = playerPos_.y;
+                f32 hi = playerPos_.y + 0.62f;
+                for (int it = 0; it < 7; ++it) {
+                    const f32 mid = 0.5f * (lo + hi);
+                    if (playerCollidesAt(glm::vec3{playerPos_.x, mid, playerPos_.z}, 1.48f)) {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                playerPos_.y = hi;
+            } else {
+                playerDiving_ = true;
+            }
+        }
+        playerStance_ = playerDiving_ ? PlayerStance::Diving : PlayerStance::Swimming;
+        playerCurrentHeight_ = playerDiving_ ? 0.82f : 1.48f;
+        sprinting = ctrlHeld && (hasHorizInput || keys[SDL_SCANCODE_W] || keys[SDL_SCANCODE_S]);
     } else {
+        playerSwimming_ = false;
+        playerDiving_ = false;
         if (ctrlHeld && hasHorizInput &&
             (playerToggleStance_ == PlayerStance::Crouching || playerToggleStance_ == PlayerStance::Prone)) {
             if (!playerCollidesAt(playerPos_, 1.78f)) {
@@ -5872,6 +6858,9 @@ void App::updateCamera(f32 dt) {
             case PlayerStance::Prone:     return 0.62f;
             case PlayerStance::Crouching: return 1.28f;
             case PlayerStance::Sneaking:  return 1.58f;
+            case PlayerStance::Swimming:  return 1.48f;
+            case PlayerStance::Diving:    return 0.82f;
+            case PlayerStance::Climbing:  return 1.78f;
             case PlayerStance::Standing:  break;
             }
             return 1.78f;
@@ -5906,6 +6895,181 @@ void App::updateCamera(f32 dt) {
         }
         playerPos_ += playerVel_ * stepDt;
         playerOnGround_ = false;
+    } else if (playerClimbing_) {
+        // -------------------------------------------------------------------
+        // Two-Phase 2-Block Ledge Climb / Mantle Trajectory (Pull-Up -> Top-Out!)
+        // -------------------------------------------------------------------
+        climbElapsedSec_ += stepDt;
+        const f32 p = std::clamp(climbElapsedSec_ / std::max(0.10f, climbDurationSec_), 0.0f, 1.0f);
+        playerClimbProgress01_ = p;
+
+        auto smooth01 = [](f32 x) noexcept -> f32 {
+            const f32 t = std::clamp(x, 0.0f, 1.0f);
+            return t * t * (3.0f - 2.0f * t);
+        };
+        // Phase 1 (0.00..0.52): vertical pull-up close to wall face; Phase 2 (0.48..1.00): press & vault onto top!
+        const f32 yBlend = smooth01(p / 0.72f);
+        const f32 crestArc = 0.065f * std::sin(std::clamp((p - 0.35f) / 0.65f, 0.0f, 1.0f) * 3.14159265f);
+        const f32 xzBlend = 0.14f * smooth01(p / 0.48f) + 0.86f * smooth01((p - 0.46f) / 0.50f);
+
+        playerPos_.x = climbStartPos_.x + (climbEndPos_.x - climbStartPos_.x) * xzBlend;
+        playerPos_.z = climbStartPos_.z + (climbEndPos_.z - climbStartPos_.z) * xzBlend;
+        playerPos_.y = climbStartPos_.y + (climbEndPos_.y - climbStartPos_.y) * yBlend + crestArc;
+        playerVel_ = glm::vec3{0.0f};
+        playerOnGround_ = false;
+        wasAirborne_ = false;
+        fallStartY_ = playerPos_.y;
+
+        if (p >= 1.0f) {
+            playerPos_ = climbEndPos_;
+            playerClimbing_ = false;
+            playerOnGround_ = true;
+            climbCooldownSec_ = 0.20f;
+            if (climbFinishCrouch_) {
+                playerToggleStance_ = PlayerStance::Crouching;
+                playerStance_ = PlayerStance::Crouching;
+            } else {
+                playerStance_ = PlayerStance::Standing;
+            }
+            if (hasHorizInput) {
+                playerVel_.x = wishDir.x * 2.4f;
+                playerVel_.z = wishDir.z * 2.4f;
+            }
+        }
+    } else if (playerSwimming_) {
+        // -------------------------------------------------------------------
+        // Full Swimming & 3D Look-Diving Physics (Buoyancy + River Current + Shoreline Vault!)
+        // -------------------------------------------------------------------
+        const glm::vec3 look3D = playerLookDir();
+        if (playerDiving_) {
+            glm::vec3 diveDir{0.0f};
+            if (keys[SDL_SCANCODE_W]) diveDir += look3D;
+            if (keys[SDL_SCANCODE_S]) diveDir -= look3D;
+            if (keys[SDL_SCANCODE_D]) diveDir += horizRight;
+            if (keys[SDL_SCANCODE_A]) diveDir -= horizRight;
+            if (keys[SDL_SCANCODE_SPACE]) diveDir.y += 1.0f;
+            if (shiftHeld) diveDir.y -= 1.0f;
+            const f32 diveSpeed = sprinting ? 5.2f : 3.4f;
+            glm::vec3 targetVel{0.0f, -0.15f, 0.0f}; // Gentle neutral buoyancy underwater
+            if (glm::dot(diveDir, diveDir) > 1e-4f) {
+                targetVel = glm::normalize(diveDir) * diveSpeed;
+            }
+            targetVel.x += water.flowVelXZ.x * 0.45f;
+            targetVel.z += water.flowVelXZ.y * 0.45f;
+            const f32 drag = 1.0f - std::exp(-5.6f * stepDt);
+            playerVel_ += (targetVel - playerVel_) * drag;
+        } else {
+            // Surface Swimming: horizontal freestyle + smooth wave buoyancy keeping head cleanly above water!
+            const f32 swimSpeed = sprinting ? 5.0f : 3.35f;
+            glm::vec2 targetXZ = hasHorizInput ? glm::vec2{wishDir.x, wishDir.z} * swimSpeed : glm::vec2{0.0f};
+            targetXZ += water.flowVelXZ * 0.55f;
+            const f32 dragXZ = 1.0f - std::exp(-6.4f * stepDt);
+            playerVel_.x += (targetXZ.x - playerVel_.x) * dragXZ;
+            playerVel_.z += (targetXZ.y - playerVel_.z) * dragXZ;
+
+            const f32 targetFeetY = water.waterSurfaceY - 1.24f;
+            const f32 buoyErr = targetFeetY - playerPos_.y;
+            f32 targetVy = std::clamp(buoyErr * 5.2f, -3.5f, 4.2f);
+            if (keys[SDL_SCANCODE_SPACE]) {
+                // Shoreline climb-out vault if pushing against a shoreline slab / riverbank / dock edge!
+                const glm::vec3 probeDir = hasHorizInput ? wishDir : horizFwd;
+                const glm::vec3 bankProbeNear = playerPos_ + probeDir * 0.42f;
+                const glm::vec3 bankProbeFar  = playerPos_ + probeDir * 0.62f;
+                const bool againstBank = (hasHorizInput || keys[SDL_SCANCODE_W]) &&
+                    ((playerCollidesAt(bankProbeNear, 1.48f) && !playerCollidesAt(bankProbeNear + glm::vec3{0.0f, 1.25f, 0.0f}, 1.48f)) ||
+                     (playerCollidesAt(bankProbeFar,  1.48f) && !playerCollidesAt(bankProbeFar  + glm::vec3{0.0f, 1.25f, 0.0f}, 1.48f)));
+                if (againstBank) {
+                    playerVel_.y = 6.8f;
+                    targetVy = 6.8f;
+                } else {
+                    targetVy = 3.2f;
+                }
+            }
+            const f32 dragY = 1.0f - std::exp(-7.2f * stepDt);
+            playerVel_.y += (targetVy - playerVel_.y) * dragY;
+        }
+
+        // Exact collision-free step-up over submerged/shoreline 0.5m slabs (works for BOTH surface swimming AND diving!)
+        // Never moves X/Z into a slab while leaving Y stuck inside it!
+        auto trySwimStepXZ = [&](const glm::vec3& candPos, f32& outNewY) noexcept -> bool {
+            constexpr f32 kMaxSwimStep = 0.62f;
+            if (playerCollidesAt(candPos + glm::vec3{0.0f, kMaxSwimStep, 0.0f})) {
+                return false;
+            }
+            f32 lo = candPos.y;
+            f32 hi = candPos.y + kMaxSwimStep;
+            for (int it = 0; it < 7; ++it) {
+                const f32 mid = 0.5f * (lo + hi);
+                if (playerCollidesAt(glm::vec3{candPos.x, mid, candPos.z})) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            if (playerCollidesAt(glm::vec3{candPos.x, hi, candPos.z})) {
+                return false;
+            }
+            outNewY = hi;
+            return true;
+        };
+
+        // Axis-separated 3D AABB collision inside water (glides smoothly over riverbed slabs & 1-block underwater caves!)
+        const glm::vec3 tryX{playerPos_.x + playerVel_.x * stepDt, playerPos_.y, playerPos_.z};
+        f32 stepY = playerPos_.y;
+        if (!playerCollidesAt(tryX)) {
+            playerPos_.x = tryX.x;
+        } else if (trySwimStepXZ(tryX, stepY)) {
+            const f32 rise = stepY - playerPos_.y;
+            playerPos_.x = tryX.x;
+            playerPos_.y = stepY;
+            if (rise > 0.005f) {
+                playerStepVisualOffsetY_ = std::clamp(playerStepVisualOffsetY_ - rise, -0.65f, 0.55f);
+            }
+        } else {
+            playerVel_.x = 0.0f;
+        }
+
+        const glm::vec3 tryZ{playerPos_.x, playerPos_.y, playerPos_.z + playerVel_.z * stepDt};
+        if (!playerCollidesAt(tryZ)) {
+            playerPos_.z = tryZ.z;
+        } else if (trySwimStepXZ(tryZ, stepY)) {
+            const f32 rise = stepY - playerPos_.y;
+            playerPos_.z = tryZ.z;
+            playerPos_.y = stepY;
+            if (rise > 0.005f) {
+                playerStepVisualOffsetY_ = std::clamp(playerStepVisualOffsetY_ - rise, -0.65f, 0.55f);
+            }
+        } else {
+            playerVel_.z = 0.0f;
+        }
+
+        const f32 dy = playerVel_.y * stepDt;
+        const glm::vec3 tryY{playerPos_.x, playerPos_.y + dy, playerPos_.z};
+        if (!playerCollidesAt(tryY)) {
+            playerPos_.y = tryY.y;
+            playerOnGround_ = false;
+        } else {
+            if (dy < 0.0f) {
+                f32 lo = tryY.y;
+                f32 hi = playerPos_.y;
+                for (int it = 0; it < 6; ++it) {
+                    const f32 mid = 0.5f * (lo + hi);
+                    if (playerCollidesAt(glm::vec3{playerPos_.x, mid, playerPos_.z})) {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                playerPos_.y = hi;
+                playerOnGround_ = true;
+            }
+            playerVel_.y = 0.0f;
+        }
+
+        // Prevent surfacing higher than normal waterline unless executing a shoreline jump!
+        if (!keys[SDL_SCANCODE_SPACE] && playerPos_.y > water.waterSurfaceY - 1.05f && playerVel_.y > 0.0f) {
+            playerVel_.y *= std::exp(-8.0f * stepDt);
+        }
     } else {
         f32 targetSpeed = 4.6f;
         if (sprinting) {
@@ -5917,7 +7081,14 @@ void App::updateCamera(f32 dt) {
         } else if (playerStance_ == PlayerStance::Prone) {
             targetSpeed = 1.15f;
         }
-        const glm::vec2 targetXZ = hasHorizInput ? glm::vec2{wishDir.x, wishDir.z} * targetSpeed : glm::vec2{0.0f};
+        // Mild shallow-wading drag & gentle river flow push when ankle/knee-deep in water
+        if (water.inWater) {
+            targetSpeed *= 0.84f;
+        }
+        glm::vec2 targetXZ = hasHorizInput ? glm::vec2{wishDir.x, wishDir.z} * targetSpeed : glm::vec2{0.0f};
+        if (water.inWater) {
+            targetXZ += water.flowVelXZ * 0.35f;
+        }
         const f32 accel = playerOnGround_ ? 16.0f : 5.5f;
         const f32 blend = 1.0f - std::exp(-accel * stepDt);
         playerVel_.x += (targetXZ.x - playerVel_.x) * blend;
@@ -5950,62 +7121,148 @@ void App::updateCamera(f32 dt) {
             playerVel_.y = std::max(-48.0f, playerVel_.y - 24.0f * stepDt);
         }
 
+        const bool wasOnGroundBeforeMove = playerOnGround_;
+        const bool canStepUp =
+            (playerOnGround_ || (playerVel_.y <= 0.6f && playerCollidesAt(playerPos_ - glm::vec3{0.0f, 0.10f, 0.0f}))) &&
+            playerStance_ != PlayerStance::Prone;
         const bool edgeGuardActive =
             (playerStance_ == PlayerStance::Sneaking) &&
             playerOnGround_ &&
             playerHasGroundSupportAt(playerPos_);
 
-        // Move X with automatic 0.55m Slab step-up & Sneak ledge edge-guard!
-        const glm::vec3 tryX{playerPos_.x + playerVel_.x * stepDt, playerPos_.y, playerPos_.z};
+        // Exact 8-step binary-search slab/stair step-up (zero coarse 0.02m gaps, zero ground-flicker!)
+        auto tryLandStepXZ = [&](const glm::vec3& candPos, f32& outNewY) noexcept -> bool {
+            constexpr f32 kMaxStep = 0.58f;
+            if (!canStepUp || playerCollidesAt(candPos + glm::vec3{0.0f, kMaxStep, 0.0f})) {
+                return false;
+            }
+            f32 lo = candPos.y;
+            f32 hi = candPos.y + kMaxStep;
+            for (int it = 0; it < 8; ++it) {
+                const f32 mid = 0.5f * (lo + hi);
+                if (playerCollidesAt(glm::vec3{candPos.x, mid, candPos.z})) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            if (playerCollidesAt(glm::vec3{candPos.x, hi, candPos.z})) {
+                return false;
+            }
+            outNewY = hi;
+            return true;
+        };
+
+        bool steppedUpThisTick = false;
+        const f32 moveDx = playerVel_.x * stepDt;
+        const f32 moveDz = playerVel_.z * stepDt;
+        bool movedX = false;
+        bool movedZ = false;
+
+        // Move X with smooth Slab/Stair step-up & Sneak ledge edge-guard
+        const glm::vec3 tryX{playerPos_.x + moveDx, playerPos_.y, playerPos_.z};
+        f32 landStepY = playerPos_.y;
         if (!playerCollidesAt(tryX)) {
             if (edgeGuardActive && !playerHasGroundSupportAt(tryX)) {
                 playerVel_.x = 0.0f;
             } else {
                 playerPos_.x = tryX.x;
+                movedX = true;
             }
-        } else if (playerOnGround_ && playerStance_ != PlayerStance::Prone &&
-                   !playerCollidesAt(tryX + glm::vec3{0.0f, 0.55f, 0.0f})) {
+        } else if (tryLandStepXZ(tryX, landStepY)) {
+            const f32 rise = landStepY - playerPos_.y;
             playerPos_.x = tryX.x;
-            playerPos_.y += 0.55f;
-            // Settle onto slab top cleanly
-            while (playerPos_.y > tryX.y + 0.02f && !playerCollidesAt(playerPos_ - glm::vec3{0.0f, 0.02f, 0.0f})) {
-                playerPos_.y -= 0.02f;
+            playerPos_.y = landStepY;
+            if (rise > 0.005f) {
+                playerStepVisualOffsetY_ = std::clamp(playerStepVisualOffsetY_ - rise, -0.65f, 0.55f);
             }
-        } else {
-            playerVel_.x = 0.0f;
+            playerOnGround_ = true;
+            steppedUpThisTick = true;
+            movedX = true;
         }
 
-        // Move Z with automatic 0.55m Slab step-up & Sneak ledge edge-guard!
-        const glm::vec3 tryZ{playerPos_.x, playerPos_.y, playerPos_.z + playerVel_.z * stepDt};
+        // Move Z with smooth Slab/Stair step-up & Sneak ledge edge-guard
+        const glm::vec3 tryZ{playerPos_.x, playerPos_.y, playerPos_.z + moveDz};
         if (!playerCollidesAt(tryZ)) {
             if (edgeGuardActive && !playerHasGroundSupportAt(tryZ)) {
                 playerVel_.z = 0.0f;
             } else {
                 playerPos_.z = tryZ.z;
+                movedZ = true;
             }
-        } else if (playerOnGround_ && playerStance_ != PlayerStance::Prone &&
-                   !playerCollidesAt(tryZ + glm::vec3{0.0f, 0.55f, 0.0f})) {
+        } else if (tryLandStepXZ(tryZ, landStepY)) {
+            const f32 rise = landStepY - playerPos_.y;
             playerPos_.z = tryZ.z;
-            playerPos_.y += 0.55f;
-            while (playerPos_.y > tryZ.y + 0.02f && !playerCollidesAt(playerPos_ - glm::vec3{0.0f, 0.02f, 0.0f})) {
-                playerPos_.y -= 0.02f;
+            playerPos_.y = landStepY;
+            if (rise > 0.005f) {
+                playerStepVisualOffsetY_ = std::clamp(playerStepVisualOffsetY_ - rise, -0.65f, 0.55f);
             }
-        } else {
-            playerVel_.z = 0.0f;
+            playerOnGround_ = true;
+            steppedUpThisTick = true;
+            movedZ = true;
+        }
+
+        // Diagonal inside-corner slab step-up fallback (when walking 45 deg into a two-slab corner!)
+        if (!movedX && !movedZ && canStepUp && (std::abs(moveDx) > 1e-6f && std::abs(moveDz) > 1e-6f)) {
+            const glm::vec3 tryXZ{playerPos_.x + moveDx, playerPos_.y, playerPos_.z + moveDz};
+            if (tryLandStepXZ(tryXZ, landStepY)) {
+                const f32 rise = landStepY - playerPos_.y;
+                playerPos_.x = tryXZ.x;
+                playerPos_.z = tryXZ.z;
+                playerPos_.y = landStepY;
+                if (rise > 0.005f) {
+                    playerStepVisualOffsetY_ = std::clamp(playerStepVisualOffsetY_ - rise, -0.65f, 0.55f);
+                }
+                playerOnGround_ = true;
+                steppedUpThisTick = true;
+                movedX = true;
+                movedZ = true;
+            }
+        }
+        if (!movedX) playerVel_.x = 0.0f;
+        if (!movedZ) playerVel_.z = 0.0f;
+
+        // Smooth Slab/Stair Step-Down: when walking off a 0.5m slab (not jumping!), glide cleanly down
+        // onto the lower slab/ground so walking downhill stays grounded with zero choppy micro-bouncing!
+        if (wasOnGroundBeforeMove && !steppedUpThisTick && !touchingScaffold &&
+            playerVel_.y <= 0.0f && !keys[SDL_SCANCODE_SPACE] && (movedX || movedZ)) {
+            constexpr f32 kMaxStepDown = 0.56f;
+            if (!playerCollidesAt(playerPos_ - glm::vec3{0.0f, 0.02f, 0.0f}) &&
+                playerCollidesAt(playerPos_ - glm::vec3{0.0f, kMaxStepDown, 0.0f})) {
+                f32 lo = playerPos_.y - kMaxStepDown;
+                f32 hi = playerPos_.y;
+                for (int it = 0; it < 8; ++it) {
+                    const f32 mid = 0.5f * (lo + hi);
+                    if (playerCollidesAt(glm::vec3{playerPos_.x, mid, playerPos_.z})) {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                const f32 drop = playerPos_.y - hi;
+                if (drop > 0.005f && drop <= kMaxStepDown + 0.01f) {
+                    playerPos_.y = hi;
+                    playerStepVisualOffsetY_ = std::clamp(playerStepVisualOffsetY_ + drop, -0.65f, 0.55f);
+                    playerVel_.y = 0.0f;
+                    playerOnGround_ = true;
+                }
+            }
         }
 
         // Move Y (ground landing / ceiling bump)
         const f32 dy = playerVel_.y * stepDt;
         const glm::vec3 tryY{playerPos_.x, playerPos_.y + dy, playerPos_.z};
         if (!playerCollidesAt(tryY)) {
-            playerPos_.y = tryY.y;
-            playerOnGround_ = false;
+            if (!steppedUpThisTick) {
+                playerPos_.y = tryY.y;
+                playerOnGround_ = false;
+            }
         } else {
             if (dy < 0.0f) {
                 // Binary-search exact landing height onto Full Block or 0.5m Slab
                 f32 lo = tryY.y;
                 f32 hi = playerPos_.y;
-                for (int it = 0; it < 6; ++it) {
+                for (int it = 0; it < 7; ++it) {
                     const f32 mid = 0.5f * (lo + hi);
                     if (playerCollidesAt(glm::vec3{playerPos_.x, mid, playerPos_.z})) {
                         lo = mid;
@@ -6042,19 +7299,33 @@ void App::updateCamera(f32 dt) {
         return a;
     };
     const f32 horizSpeed = std::sqrt(playerVel_.x * playerVel_.x + playerVel_.z * playerVel_.z);
-    const f32 yawDiff = wrapAngleDeg(playerLookYawDeg_ - playerBodyYawDeg_);
-    if (horizSpeed > 0.25f || cameraMode_ == CameraMode::FirstPerson) {
-        const f32 followRate = (cameraMode_ == CameraMode::FirstPerson) ? 14.0f : 10.0f;
-        playerBodyYawDeg_ += yawDiff * (1.0f - std::exp(-followRate * stepDt));
-    } else if (std::abs(yawDiff) > 48.0f) {
-        const f32 excess = (yawDiff > 0.0f) ? (yawDiff - 48.0f) : (yawDiff + 48.0f);
-        playerBodyYawDeg_ += excess * (1.0f - std::exp(-9.0f * stepDt));
+    if (playerClimbing_) {
+        const f32 climbYawDiff = wrapAngleDeg(climbYawDeg_ - playerBodyYawDeg_);
+        playerBodyYawDeg_ += climbYawDiff * (1.0f - std::exp(-18.0f * stepDt));
+    } else {
+        const f32 yawDiff = wrapAngleDeg(playerLookYawDeg_ - playerBodyYawDeg_);
+        if (horizSpeed > 0.25f || cameraMode_ == CameraMode::FirstPerson) {
+            const f32 followRate = (cameraMode_ == CameraMode::FirstPerson) ? 14.0f : 10.0f;
+            playerBodyYawDeg_ += yawDiff * (1.0f - std::exp(-followRate * stepDt));
+        } else if (std::abs(yawDiff) > 48.0f) {
+            const f32 excess = (yawDiff > 0.0f) ? (yawDiff - 48.0f) : (yawDiff + 48.0f);
+            playerBodyYawDeg_ += excess * (1.0f - std::exp(-9.0f * stepDt));
+        }
     }
 
-    // Smooth eye height & stance blend weights (Stand <-> Sneak <-> Crouch <-> Prone)
+    // Smooth eye height & stance blend weights (Stand <-> Sneak <-> Crouch <-> Prone <-> Swim <-> Dive <-> Climb)
     f32 targetEyeH = 1.62f;
     f32 stanceLocoNorm = 4.4f;
-    if (playerStance_ == PlayerStance::Sneaking) {
+    if (playerStance_ == PlayerStance::Climbing) {
+        const f32 heaveDip = 0.16f * std::sin(playerClimbProgress01_ * 3.14159265f);
+        targetEyeH = climbFinishCrouch_ ? 1.12f : (1.56f - heaveDip);
+    } else if (playerStance_ == PlayerStance::Diving) {
+        targetEyeH = 0.62f;
+        stanceLocoNorm = 3.2f;
+    } else if (playerStance_ == PlayerStance::Swimming) {
+        targetEyeH = 1.34f;
+        stanceLocoNorm = 3.1f;
+    } else if (playerStance_ == PlayerStance::Sneaking) {
         targetEyeH = 1.42f;
         stanceLocoNorm = 1.95f;
     } else if (playerStance_ == PlayerStance::Crouching) {
@@ -6064,27 +7335,115 @@ void App::updateCamera(f32 dt) {
         targetEyeH = 0.42f;
         stanceLocoNorm = 1.05f;
     }
-    const f32 stanceBlendRate = 1.0f - std::exp(-12.5f * stepDt);
+    const f32 stanceBlendRate = 1.0f - std::exp(-10.5f * stepDt);
     playerCurrentEyeHeight_ += (targetEyeH - playerCurrentEyeHeight_) * stanceBlendRate;
     playerSneakBlend_ += ((playerStance_ == PlayerStance::Sneaking ? 1.0f : 0.0f) - playerSneakBlend_) * stanceBlendRate;
     playerCrouchBlend_ += ((playerStance_ == PlayerStance::Crouching ? 1.0f : 0.0f) - playerCrouchBlend_) * stanceBlendRate;
     playerProneBlend_ += ((playerStance_ == PlayerStance::Prone ? 1.0f : 0.0f) - playerProneBlend_) * stanceBlendRate;
+    playerSwimBlend_ += ((playerSwimming_ ? 1.0f : 0.0f) - playerSwimBlend_) * (1.0f - std::exp(-8.5f * stepDt));
+    playerDiveBlend_ += ((playerDiving_ ? 1.0f : 0.0f) - playerDiveBlend_) * (1.0f - std::exp(-7.5f * stepDt));
+    playerClimbBlend_ += ((playerClimbing_ ? 1.0f : 0.0f) - playerClimbBlend_) *
+        (1.0f - std::exp((playerClimbing_ ? -24.0f : -16.0f) * stepDt));
 
-    const f32 targetLoco = std::clamp(horizSpeed / stanceLocoNorm, 0.0f, 1.0f);
-    playerLocomotion01_ += (targetLoco - playerLocomotion01_) * (1.0f - std::exp(-12.0f * stepDt));
-    playerIsRunning_ = sprinting && (horizSpeed > 5.4f);
-    const f32 animRate = playerIsRunning_
-        ? 1.18f
-        : ((playerStance_ == PlayerStance::Standing) ? 1.0f : 0.96f);
+    // Dynamic 3D dive body tilt (angles pelvis downward when diving deep, upward when surging to surface!)
+    const f32 swimSpeed3D = glm::length(playerVel_);
+    f32 desiredSwimPitch = 0.0f;
+    if (playerDiving_ && swimSpeed3D > 0.35f) {
+        desiredSwimPitch = std::clamp(
+            glm::degrees(std::atan2(playerVel_.y, std::max(0.45f, horizSpeed))) * 0.65f,
+            -34.0f,
+            34.0f);
+    }
+    playerSwimPitchDeg_ += (desiredSwimPitch - playerSwimPitchDeg_) * (1.0f - std::exp(-8.0f * stepDt));
+
+    const f32 locoSpeedVal = playerDiving_ ? swimSpeed3D : horizSpeed;
+    const f32 targetLoco = std::clamp(locoSpeedVal / stanceLocoNorm, 0.0f, 1.0f);
+    playerLocomotion01_ += (targetLoco - playerLocomotion01_) * (1.0f - std::exp(-10.0f * stepDt));
+    playerIsRunning_ = sprinting && (horizSpeed > (playerSwimming_ ? 3.8f : 5.4f));
+    const f32 animRate = playerSwimming_
+        ? (playerIsRunning_ ? 1.24f : 0.95f)
+        : (playerIsRunning_ ? 1.18f : ((playerStance_ == PlayerStance::Standing) ? 1.0f : 0.96f));
     playerAnimTimeSec_ += stepDt * animRate;
 
-    // Survival Mode Vitals: Fall Damage, Hunger Drain / Natural Regen, Starvation & Thermal Exposure
+    // Oxygen / Breath System (~28s underwater hold -> Survival drowning) & Underwater Air Bubbles!
+    const bool atWaterSurface = playerInWater_ && !playerFlyMode_ && (!playerDiving_ || water.submergeDepth < 1.65f);
+    const f32 targetCollar = atWaterSurface ? std::clamp(water.submergeDepth * 2.2f, 0.35f, 1.0f) : 0.0f;
+    playerWaterCollar01_ += (targetCollar - playerWaterCollar01_) * (1.0f - std::exp(-8.0f * stepDt));
+    if (atWaterSurface) {
+        waterRippleTimer_ += stepDt;
+        const glm::vec2 curXZ{playerPos_.x, playerPos_.z};
+        const f32 movedDist = glm::length(curXZ - lastWaterRipplePosXZ_);
+        if (horizSpeed > 0.35f) {
+            if (movedDist >= 0.56f || waterRippleTimer_ >= 0.30f) {
+                emitWaterRipple(curXZ.x, curXZ.y, std::clamp(0.46f + horizSpeed * 0.11f, 0.46f, 1.05f));
+            }
+        } else if (waterRippleTimer_ >= 0.85f) {
+            emitWaterRipple(curXZ.x, curXZ.y, 0.42f);
+        }
+    }
+
+    if (playerEyesUnderwater_ && !playerFlyMode_) {
+        playerOxygen_ = std::max(0.0f, playerOxygen_ - (100.0f / 28.0f) * stepDt);
+    } else {
+        playerOxygen_ = std::min(100.0f, playerOxygen_ + 45.0f * stepDt);
+    }
+
+    // Spawn rising air bubbles while underwater or kicking through water
+    if (playerSwimming_ || playerEyesUnderwater_) {
+        waterBubbleAccum_ += stepDt;
+        const f32 bubbleInterval = playerEyesUnderwater_ ? 0.14f : (horizSpeed > 0.8f ? 0.18f : 0.45f);
+        while (waterBubbleAccum_ >= bubbleInterval) {
+            waterBubbleAccum_ -= bubbleInterval;
+            particleRng_ ^= (particleRng_ << 13U);
+            particleRng_ ^= (particleRng_ >> 17U);
+            particleRng_ ^= (particleRng_ << 5U);
+            const f32 r0 = static_cast<f32>(particleRng_ & 0xFFFFU) / 65536.0f;
+            const f32 r1 = static_cast<f32>((particleRng_ >> 16U) & 0xFFFFU) / 65536.0f;
+            const glm::vec3 bPos = playerEyesUnderwater_
+                ? (playerEyePos() + playerLookDir() * 0.25f + glm::vec3{(r0 - 0.5f) * 0.26f, -0.05f, (r1 - 0.5f) * 0.26f})
+                : (playerPos_ + glm::vec3{(r0 - 0.5f) * 0.65f, 0.55f + 0.45f * r1, (r1 - 0.5f) * 0.65f});
+            if (bPos.y < water.waterSurfaceY - 0.05f) {
+                waterBubbles_.push_back(WaterBubble{
+                    bPos,
+                    glm::vec3{(r0 - 0.5f) * 0.22f, 0.95f + 0.55f * r1, (r1 - 0.5f) * 0.22f},
+                    0.0f, 1.8f + 1.0f * r0, 0.045f + 0.035f * r1, water.waterSurfaceY, false,
+                });
+            }
+        }
+    }
+    for (std::size_t bi = 0U; bi < waterBubbles_.size(); ) {
+        WaterBubble& b = waterBubbles_[bi];
+        b.age += stepDt;
+        if (b.isSplash) {
+            b.vel.y -= 11.5f * stepDt;
+            b.pos += b.vel * stepDt;
+            if (b.age >= b.maxAge || (b.vel.y < 0.0f && b.pos.y < b.surfaceY - 0.08f)) {
+                waterBubbles_[bi] = waterBubbles_.back();
+                waterBubbles_.pop_back();
+                continue;
+            }
+        } else {
+            b.pos.x += (b.vel.x + std::sin(b.age * 7.0f + b.size * 60.0f) * 0.14f) * stepDt;
+            b.pos.z += (b.vel.z + std::cos(b.age * 6.3f + b.size * 60.0f) * 0.14f) * stepDt;
+            b.pos.y += b.vel.y * stepDt;
+            if (b.age >= b.maxAge || b.pos.y >= b.surfaceY) {
+                waterBubbles_[bi] = waterBubbles_.back();
+                waterBubbles_.pop_back();
+                continue;
+            }
+        }
+        ++bi;
+    }
+
+    // Survival Mode Vitals: Fall Damage, Drowning, Hunger Drain / Natural Regen, Starvation & Thermal Exposure
     if (damageFlashAlpha_ > 0.0f) {
         damageFlashAlpha_ = std::max(0.0f, damageFlashAlpha_ - stepDt * 2.4f);
     }
     if (activeGameMode_ == GameMode::Survival && !config_.smokeTest && gameState_ == GameState::Playing) {
-        const WaterForceSample feetWater = world_->sampleWaterForce(playerPos_.x, playerPos_.z);
-        const bool inDeepWater = feetWater.hasWater && playerPos_.y < feetWater.waterSurfaceY - 0.35f;
+        const bool inDeepWater = water.inWater && (water.submergeDepth > 0.35f || playerSwimming_);
+        if (playerEyesUnderwater_ && playerOxygen_ <= 0.01f) {
+            applySurvivalDamage(6.0f * stepDt, "DROWNED UNDERWATER");
+        }
         if (!playerOnGround_) {
             if (!wasAirborne_) {
                 wasAirborne_ = true;
@@ -6127,6 +7486,16 @@ void App::updateCamera(f32 dt) {
             } else if (smoothedFeelsLikeC_ > 46.0f) {
                 applySurvivalDamage(1.4f * stepDt, "OVERHEATED (HEATSTROKE)");
             }
+        }
+    }
+
+    // Smoothly decay visual slab step-up/step-down vertical offset so camera & character glide across slabs/stairs!
+    if (playerClimbing_ || playerFlyMode_) {
+        playerStepVisualOffsetY_ = 0.0f;
+    } else if (std::abs(playerStepVisualOffsetY_) > 1e-4f) {
+        playerStepVisualOffsetY_ *= std::exp(-16.5f * stepDt);
+        if (std::abs(playerStepVisualOffsetY_) < 1e-4f) {
+            playerStepVisualOffsetY_ = 0.0f;
         }
     }
 
@@ -6465,8 +7834,15 @@ void App::executeConsoleCommand(std::string_view raw) {
         else                           { pushConsoleLog("USAGE: time day | night | dawn | dusk"); }
         return;
     }
+    if (cmd == "fish_stats") {
+        char buf[128]{};
+        std::snprintf(buf, sizeof(buf), "ACTIVE FISH: %zu / %zu (12 SPECIES)", fishSystem_.fishCount(), FishSystem::kMaxActiveFish);
+        pushConsoleLog(buf);
+        showToast(buf, 2.5f);
+        return;
+    }
     if (cmd == "help") {
-        pushConsoleLog("COMMANDS: summon skeleton_warrior [n] | summon clear");
+        pushConsoleLog("COMMANDS: summon skeleton_warrior [n] | summon clear | fish_stats");
         pushConsoleLog("          shield none|wooden|iron | time day|night");
         return;
     }
@@ -7189,7 +8565,7 @@ std::optional<f32> App::sampleDebrisGroundY(f32 wx, f32 wy, f32 wz) const noexce
     const f32 lx = std::clamp(wx - static_cast<f32>(gx), 0.0f, 1.0f);
     const f32 lz = std::clamp(wz - static_cast<f32>(gz), 0.0f, 1.0f);
 
-    for (i32 y = startY; y >= startY - 3; --y) {
+    for (i32 y = startY + 1; y >= startY - 3; --y) {
         const BlockId b = world_->getBlock(gx, y, gz);
         if (!isSolidBlock(b)) {
             continue;
@@ -7202,14 +8578,14 @@ std::optional<f32> App::sampleDebrisGroundY(f32 wx, f32 wy, f32 wz) const noexce
                 world_->getBlock(gx, y, gz + 1),
                 world_->getBlock(gx - 1, y, gz),
                 world_->getBlock(gx + 1, y, gz));
-            topY = static_cast<f32>(y) + roofSurfaceY(blockShape(b), ck, lx, lz);
+            topY = static_cast<f32>(y) + blockYOffset(b) + roofSurfaceY(blockShape(b), ck, lx, lz);
         } else if (isStair(b)) {
             const BlockId bN = world_->getBlock(gx, y, gz - 1);
             const BlockId bS = world_->getBlock(gx, y, gz + 1);
             const BlockId bW = world_->getBlock(gx - 1, y, gz);
             const BlockId bE = world_->getBlock(gx + 1, y, gz);
             const BlockBoxList boxes = resolveStairCollisionBoxes(b, resolveDirectionalCorner(b, bN, bS, bW, bE));
-            f32 bestH = 0.0f;
+            f32 bestH = -1.0f;
             for (u8 bi = 0U; bi < boxes.count; ++bi) {
                 const BlockLocalBounds& bb = boxes.boxes[bi];
                 if (lx >= bb.minX - 0.02f && lx <= bb.maxX + 0.02f &&
@@ -7384,10 +8760,15 @@ void App::updateSkeletonDebris(f32 dt) {
             const i32 bx = static_cast<i32>(std::floor(x));
             const i32 by = static_cast<i32>(std::floor(y));
             const i32 bz = static_cast<i32>(std::floor(z));
-            const BlockId b = world_->getBlock(bx, by, bz);
-            if (!isSolidBlock(b)) return false;
-            const f32 bMaxY = static_cast<f32>(by) + blockLocalBounds(b).maxY;
-            return y < bMaxY - 0.02f;
+            auto hitAt = [&](i32 cy) noexcept -> bool {
+                const BlockId b = world_->getBlock(bx, cy, bz);
+                if (!isSolidBlock(b)) return false;
+                const BlockLocalBounds bb = blockLocalBounds(b);
+                const f32 bMinY = static_cast<f32>(cy) + bb.minY;
+                const f32 bMaxY = static_cast<f32>(cy) + bb.maxY;
+                return y > bMinY + 0.02f && y < bMaxY - 0.02f;
+            };
+            return hitAt(by) || (isHalfYShifted(world_->getBlock(bx, by + 1, bz)) && hitAt(by + 1));
         };
 
         const f32 nextX = d.pos.x + d.vel.x * stepDt;
@@ -8366,6 +9747,465 @@ std::string App::handleMcpCommand(const std::string& requestJson) {
 }
 
 int App::run() {
+    // Automated Wiki Screenshot Photographer (--capture-wiki-shots <dir>):
+    // Locates scenic spots across ALL 18 biomes + Hero Vista + Skeleton Warrior and saves clean 1280x720 BMPs!
+    if (!config_.captureWikiDir.empty() && world_ && renderer_) {
+        namespace fs = std::filesystem;
+        const fs::path outDir(config_.captureWikiDir);
+        std::error_code ec;
+        fs::create_directories(outDir, ec);
+
+        struct WikiShotSpec {
+            const char* slug;
+            glm::vec3 camPos;
+            f32 yawDeg;
+            f32 pitchDeg;
+            f32 timeOfDay01;
+            bool spawnSkeletons;
+            bool found;
+        };
+
+        auto biomeSlug = [](BiomeId b) noexcept -> const char* {
+            switch (b) {
+                case BiomeId::Ocean:           return "ocean";
+                case BiomeId::DeepOcean:       return "deep-ocean";
+                case BiomeId::Beach:           return "beach";
+                case BiomeId::RockyCoast:      return "rocky-coast";
+                case BiomeId::Lake:            return "lake";
+                case BiomeId::Swamp:           return "swamp";
+                case BiomeId::Meadow:          return "meadow";
+                case BiomeId::FlowerValley:    return "flower-valley";
+                case BiomeId::TemperateForest: return "temperate-forest";
+                case BiomeId::AutumnForest:    return "autumn-forest";
+                case BiomeId::RedwoodForest:   return "redwood-forest";
+                case BiomeId::Taiga:           return "taiga";
+                case BiomeId::HighlandMoor:    return "highland-moor";
+                case BiomeId::AlpineTundra:    return "alpine-tundra";
+                case BiomeId::SnowPeaks:       return "snow-peaks";
+                case BiomeId::Savanna:         return "savanna";
+                case BiomeId::Desert:          return "desert";
+                case BiomeId::Badlands:        return "badlands";
+            }
+            return "meadow";
+        };
+
+        std::array<WikiShotSpec, kBiomeCount> biomeShots{};
+        for (std::size_t i = 0U; i < kBiomeCount; ++i) {
+            const BiomeId b = static_cast<BiomeId>(i);
+            biomeShots[i] = WikiShotSpec{biomeSlug(b), glm::vec3{0.0f}, -90.0f, -14.0f, 0.20f, false, false};
+        }
+
+        // Fast pure-CPU radial search for pure scenic patches of every single one of the 18 biomes!
+        std::size_t foundCount = 0U;
+        for (i32 ring = 0; ring <= 140 && foundCount < kBiomeCount; ++ring) {
+            const i32 step = (ring < 40) ? 48 : 88;
+            const i32 r = ring * step;
+            const i32 samples = std::max(1, ring * 8);
+            for (i32 k = 0; k < samples && foundCount < kBiomeCount; ++k) {
+                const f32 ang = (static_cast<f32>(k) / static_cast<f32>(samples)) * 6.2831853f;
+                const f32 wx = std::floor(std::cos(ang) * static_cast<f32>(r)) + 0.5f;
+                const f32 wz = std::floor(std::sin(ang) * static_cast<f32>(r)) + 0.5f;
+                const BiomeId b = world_->sampleBiomeAt(wx, wz);
+                const std::size_t bi = static_cast<std::size_t>(b);
+                if (bi >= kBiomeCount || biomeShots[bi].found) {
+                    continue;
+                }
+                int matches = 0;
+                const f32 radCheck = (b == BiomeId::Beach || b == BiomeId::RockyCoast || b == BiomeId::Lake) ? 10.0f : 22.0f;
+                for (int dz = -1; dz <= 1; ++dz) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (world_->sampleBiomeAt(wx + static_cast<f32>(dx) * radCheck, wz + static_cast<f32>(dz) * radCheck) == b) {
+                            ++matches;
+                        }
+                    }
+                }
+                const int minMatch = (ring < 55) ? 7 : ((ring < 95) ? 5 : 3);
+                if (matches < minMatch) {
+                    continue;
+                }
+
+                const i32 surfY = world_->sampleSurfaceHeight(static_cast<i32>(wx), static_cast<i32>(wz));
+                const WaterForceSample ws = world_->sampleWaterForce(wx, wz);
+                const f32 baseH = ws.hasWater ? std::max(static_cast<f32>(surfY), ws.waterSurfaceY) : static_cast<f32>(surfY);
+
+                f32 bestYaw = -90.0f;
+                f32 bestScore = -1e9f;
+                for (int d = 0; d < 8; ++d) {
+                    const f32 yd = static_cast<f32>(d) * 45.0f;
+                    const f32 yr = glm::radians(yd);
+                    const f32 lx = wx + std::cos(yr) * 32.0f;
+                    const f32 lz = wz + std::sin(yr) * 32.0f;
+                    const f32 lh = static_cast<f32>(world_->sampleSurfaceHeight(static_cast<i32>(lx), static_cast<i32>(lz)));
+                    const BiomeId lb = world_->sampleBiomeAt(lx, lz);
+                    f32 sc = (lb == b ? 14.0f : 0.0f) - std::abs(lh - baseH) * 0.35f;
+                    if (lh < baseH + 10.0f) sc += 8.0f;
+                    if (b == BiomeId::Beach || b == BiomeId::RockyCoast) {
+                        const WaterForceSample lws = world_->sampleWaterForce(lx, lz);
+                        if (lws.hasWater) sc += 18.0f;
+                    }
+                    if (sc > bestScore) {
+                        bestScore = sc;
+                        bestYaw = yd;
+                    }
+                }
+
+                f32 camLift = 8.5f;
+                f32 pitch = -14.0f;
+                f32 tod = 0.19f;
+                if (b == BiomeId::Ocean || b == BiomeId::DeepOcean || b == BiomeId::Lake) {
+                    camLift = 6.5f; pitch = -16.0f; tod = 0.21f;
+                } else if (b == BiomeId::Swamp) {
+                    camLift = 5.5f; pitch = -14.0f; tod = 0.17f;
+                } else if (b == BiomeId::FlowerValley || b == BiomeId::Savanna) {
+                    camLift = 14.5f; pitch = -16.0f; tod = 0.18f;
+                } else if (b == BiomeId::TemperateForest || b == BiomeId::AutumnForest) {
+                    camLift = 17.5f; pitch = -16.0f; tod = 0.17f;
+                } else if (b == BiomeId::Taiga) {
+                    camLift = 21.0f; pitch = -16.0f; tod = 0.18f;
+                } else if (b == BiomeId::RedwoodForest) {
+                    camLift = 28.0f; pitch = -18.0f; tod = 0.18f;
+                } else if (b == BiomeId::SnowPeaks || b == BiomeId::AlpineTundra || b == BiomeId::Badlands) {
+                    camLift = 12.0f; pitch = -15.0f; tod = 0.16f;
+                } else if (b == BiomeId::Desert) {
+                    camLift = 9.0f; pitch = -13.0f; tod = 0.15f;
+                }
+
+                biomeShots[bi].camPos = glm::vec3{wx, baseH + camLift, wz};
+                biomeShots[bi].yawDeg = bestYaw;
+                biomeShots[bi].pitchDeg = pitch;
+                biomeShots[bi].timeOfDay01 = tod;
+                biomeShots[bi].found = true;
+                ++foundCount;
+            }
+        }
+
+        std::vector<WikiShotSpec> allShots;
+        allShots.reserve(kBiomeCount + 2U);
+        const auto& heroRef = biomeShots[static_cast<std::size_t>(BiomeId::HighlandMoor)].found
+            ? biomeShots[static_cast<std::size_t>(BiomeId::HighlandMoor)]
+            : biomeShots[static_cast<std::size_t>(BiomeId::Meadow)];
+        allShots.push_back(WikiShotSpec{
+            "hero-world",
+            heroRef.camPos + glm::vec3{0.0f, 10.0f, 0.0f},
+            heroRef.yawDeg,
+            -14.0f,
+            0.15f,
+            false,
+            true,
+        });
+        for (const WikiShotSpec& bs : biomeShots) {
+            if (bs.found) {
+                allShots.push_back(bs);
+            } else {
+                std::printf("Wiki shot warning: biome '%s' not found in search radius\n", bs.slug);
+            }
+        }
+        const glm::vec3 skelSpot = biomeShots[static_cast<std::size_t>(BiomeId::Meadow)].found
+            ? biomeShots[static_cast<std::size_t>(BiomeId::Meadow)].camPos
+            : playerPos_;
+        allShots.push_back(WikiShotSpec{
+            "skeleton-warrior",
+            skelSpot,
+            biomeShots[static_cast<std::size_t>(BiomeId::Meadow)].found
+                ? biomeShots[static_cast<std::size_t>(BiomeId::Meadow)].yawDeg
+                : -90.0f,
+            -8.0f,
+            0.22f,
+            true,
+            true,
+        });
+
+        hideHud_ = true;
+        playerFlyMode_ = true;
+        cameraMode_ = CameraMode::FirstPerson;
+        skyCycle_.setPaused(true);
+
+        int fbW = 1280;
+        int fbH = 720;
+        SDL_GetWindowSizeInPixels(window_.get(), &fbW, &fbH);
+        std::vector<u8> rawRgb(static_cast<std::size_t>(fbW) * static_cast<std::size_t>(fbH) * 3U);
+        std::vector<u8> flippedRgb(static_cast<std::size_t>(fbW) * static_cast<std::size_t>(fbH) * 3U);
+
+        for (std::size_t si = 0U; si < allShots.size(); ++si) {
+            const WikiShotSpec& spec = allShots[si];
+            skeletons_.clear();
+            skeletonDebris_.clear();
+            damagePopups_.clear();
+
+            playerLookYawDeg_ = spec.yawDeg;
+            playerLookPitchDeg_ = spec.pitchDeg;
+            playerPos_ = spec.camPos - glm::vec3{0.0f, 1.62f, 0.0f};
+            skyCycle_.setTimeOfDay01(spec.timeOfDay01);
+            syncCameraToPlayer();
+
+            const f32 waitLimitSec = spec.spawnSkeletons ? 2.6f : 2.8f;
+            f32 waited = 0.0f;
+            bool skelSpawned = false;
+            bool clearedCanopy = false;
+
+            while (waited < waitLimitSec) {
+                SDL_Event ev{};
+                while (SDL_PollEvent(&ev)) {}
+                constexpr f32 kStep = 1.0f / 30.0f;
+                elapsedSec_ += kStep;
+                waited += kStep;
+
+                syncChunkMeshes();
+
+                // Guarantee camera NEVER sits inside a tree canopy or branch cluster!
+                if (!spec.spawnSkeletons && !clearedCanopy && waited >= 1.4f) {
+                    const glm::vec3 eyeNow = playerEyePos();
+                    const i32 cColX = floorDiv(static_cast<i32>(std::floor(eyeNow.x)), kChunkSize);
+                    const i32 cColZ = floorDiv(static_cast<i32>(std::floor(eyeNow.z)), kChunkSize);
+                    f32 neededY = eyeNow.y;
+                    for (i32 dz = -1; dz <= 1; ++dz) {
+                        for (i32 dx = -1; dx <= 1; ++dx) {
+                            const auto it = columnTrees_.find(ColumnCoord{cColX + dx, cColZ + dz});
+                            if (it == columnTrees_.end()) continue;
+                            for (const entt::entity te : it->second) {
+                                if (!registry_.valid(te) || !registry_.all_of<TreeEntity>(te)) continue;
+                                const auto& td = registry_.get<const TreeEntity>(te);
+                                const f32 ddx = eyeNow.x - td.basePos.x;
+                                const f32 ddz = eyeNow.z - td.basePos.z;
+                                const f32 horizDist = std::sqrt(ddx * ddx + ddz * ddz);
+                                if (horizDist < 7.5f && eyeNow.y >= td.boundsMin.y - 1.5f && eyeNow.y <= td.boundsMax.y + 2.0f) {
+                                    neededY = std::max(neededY, td.boundsMax.y + 3.2f);
+                                }
+                            }
+                        }
+                    }
+                    if (neededY > eyeNow.y + 0.1f) {
+                        playerPos_.y += (neededY - eyeNow.y);
+                        syncCameraToPlayer();
+                    }
+                    clearedCanopy = true;
+                }
+
+                if (spec.spawnSkeletons && !skelSpawned && waited >= 1.3f) {
+                    const i32 gx = static_cast<i32>(std::floor(spec.camPos.x));
+                    const i32 gz = static_cast<i32>(std::floor(spec.camPos.z));
+                    f32 groundY = static_cast<f32>(world_->sampleSurfaceHeight(gx, gz)) + 1.0f;
+                    for (i32 y = static_cast<i32>(groundY) + 5; y >= static_cast<i32>(groundY) - 10; --y) {
+                        const BlockId b = world_->getBlock(gx, y, gz);
+                        if (isSolidBlock(b)) {
+                            groundY = static_cast<f32>(y) + blockLocalBounds(b).maxY;
+                            break;
+                        }
+                    }
+                    playerPos_ = glm::vec3{spec.camPos.x, groundY + 0.05f, spec.camPos.z};
+                    playerLookYawDeg_ = spec.yawDeg;
+                    playerLookPitchDeg_ = -7.0f;
+                    syncCameraToPlayer();
+                    spawnSkeletonInFrontOfPlayer(3.15f, -0.60f);
+                    spawnSkeletonInFrontOfPlayer(3.70f,  0.75f);
+                    if (!skeletons_.empty()) {
+                        skeletons_[0].animTimeSec = 0.45f;
+                        skeletons_[0].yawDeg = playerLookYawDeg_ + 168.0f;
+                    }
+                    if (skeletons_.size() > 1U) {
+                        skeletons_[1].animTimeSec = 1.25f;
+                        skeletons_[1].yawDeg = playerLookYawDeg_ + 195.0f;
+                    }
+                    // Clear tall grass right between camera & Skeleton Warriors so their full models shine clearly!
+                    for (i32 cz = -4; cz <= 4; ++cz) {
+                        for (i32 cx = -4; cx <= 4; ++cx) {
+                            clearPlantsInCell(glm::ivec3{gx + cx, static_cast<i32>(groundY), gz + cz}, groundY - 2.0f, groundY + 4.0f);
+                        }
+                    }
+                    skelSpawned = true;
+                }
+
+                const auto& renderCam = registry_.get<const Transform>(cameraEntity_);
+                SkyFrameState skyState = skyCycle_.evaluate();
+                skyState.cloudDriftXZ = cloudDriftXZ_;
+                const WindSample hudWind = windSystem_.sampleAt(renderCam.position, elapsedSec_, nullptr, nullptr);
+                const WaterForceSample hudWater = world_->sampleWaterForce(renderCam.position.x, renderCam.position.z);
+                const BiomeId hudBiome = world_->sampleBiomeAt(renderCam.position.x, renderCam.position.z);
+                ThermoSample hudThermo{};
+                PlayerRenderState playerRender{};
+                playerRender.visible = false;
+                MenuUiState overlayUi{};
+                overlayUi.hideHud = true;
+                std::optional<BlockHit> noTarget;
+                std::optional<SoilData> noSoil;
+                skeletonRenderList_.clear();
+                for (const SkeletonNpc& sk : skeletons_) {
+                    SkeletonRenderInstance sri{};
+                    sri.worldPos = sk.pos;
+                    sri.yawRad = -glm::radians(sk.yawDeg) - 1.5707963f;
+                    sri.hp = sk.hp;
+                    sri.maxHp = sk.maxHp;
+                    sri.hpFrac = 1.0f;
+                    sri.animTimeSec = sk.animTimeSec;
+                    skeletonRenderList_.push_back(sri);
+                }
+
+                const ChunkCoord camChunk = worldToChunkCoord(renderCam.position.x, renderCam.position.y, renderCam.position.z);
+                const ColumnCoord maskOrigin{camChunk.x - 32, camChunk.z - 32};
+                constexpr f32 kHorizonFogEnd = 680.0f;
+                (void)renderer_->renderFrame(
+                    registry_, cameraEntity_, fbW, fbH, maskOrigin, kHorizonFogEnd, elapsedSec_, skyState,
+                    perfMonitor_.stats(), hudWater, hudWind, hudThermo, hotbar_, hudBiome, noTarget, noSoil,
+                    debugLines_, thermalCubes_, campfireRenderList_, logRenderList_, playerRender,
+                    fractureRenderVerts_, ghostRenderList_, overlayUi, carvedBlockVerts_,
+                    skeletonRenderList_, skeletonDebrisRenderList_, damagePopupRenderList_, placedTorchRenderList_);
+                SDL_GL_SwapWindow(window_.get());
+                SDL_Delay(12);
+            }
+
+            glFinish();
+            glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            glReadPixels(0, 0, fbW, fbH, GL_RGB, GL_UNSIGNED_BYTE, rawRgb.data());
+            const std::size_t rowBytes = static_cast<std::size_t>(fbW) * 3U;
+            for (int row = 0; row < fbH; ++row) {
+                const std::size_t srcRow = static_cast<std::size_t>(fbH - 1 - row) * rowBytes;
+                const std::size_t dstRow = static_cast<std::size_t>(row) * rowBytes;
+                std::memcpy(flippedRgb.data() + dstRow, rawRgb.data() + srcRow, rowBytes);
+            }
+            const fs::path bmpPath = outDir / (std::string(spec.slug) + ".bmp");
+            std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surf(
+                SDL_CreateSurfaceFrom(fbW, fbH, SDL_PIXELFORMAT_RGB24, flippedRgb.data(), fbW * 3),
+                &SDL_DestroySurface);
+            if (surf && SDL_SaveBMP(surf.get(), bmpPath.string().c_str())) {
+                std::printf("[%zu/%zu] Captured %s -> %s (x=%.0f, y=%.0f, z=%.0f)\n",
+                            si + 1U, allShots.size(), spec.slug, bmpPath.string().c_str(),
+                            spec.camPos.x, spec.camPos.y, spec.camPos.z);
+            } else {
+                std::fprintf(stderr, "Failed to save %s: %s\n", bmpPath.string().c_str(), SDL_GetError());
+            }
+        }
+        const GLenum glErr = glGetError();
+        if (glErr != GL_NO_ERROR) {
+            std::fprintf(stderr, "Wiki capture GL error: 0x%X\n", glErr);
+            return 1;
+        }
+        std::printf("Wiki capture completed (%zu shots, GL_NO_ERROR)\n", allShots.size());
+        return 0;
+    }
+
+    // Automated 12-Species Fish 3D Portrait Photographer (--capture-fish-shots <dir>):
+    // Renders every species' real Blockbench archetype + pixel-art texture in sunlit underwater studio lighting!
+    if (!config_.captureFishDir.empty() && world_ && renderer_) {
+        namespace fs = std::filesystem;
+        const fs::path outDir(config_.captureFishDir);
+        std::error_code ec;
+        fs::create_directories(outDir, ec);
+
+        constexpr std::array<const char*, kFishSpeciesCount> kFishSlugs{{
+            "river-minnow", "swamp-bitterling", "yellow-perch", "rainbow-trout", "river-salmon", "mire-catfish",
+            "silver-sardine", "coastal-damselfish", "sand-flounder", "coastal-seabass", "atlantic-cod", "bluefin-tuna",
+        }};
+
+        hideHud_ = true;
+        playerFlyMode_ = true;
+        cameraMode_ = CameraMode::FirstPerson;
+        skyCycle_.setPaused(true);
+        skyCycle_.setTimeOfDay01(0.22f);
+
+        // Place studio camera high over clean open sky/water horizon (zero terrain blocking the fish!)
+        playerLookYawDeg_ = -90.0f;
+        playerLookPitchDeg_ = -14.0f;
+        playerPos_ = glm::vec3{0.0f, 36.0f, 0.0f};
+        syncCameraToPlayer();
+
+        int fbW = 1280;
+        int fbH = 720;
+        SDL_GetWindowSizeInPixels(window_.get(), &fbW, &fbH);
+        std::vector<u8> rawRgb(static_cast<std::size_t>(fbW) * static_cast<std::size_t>(fbH) * 3U);
+        std::vector<u8> flippedRgb(static_cast<std::size_t>(fbW) * static_cast<std::size_t>(fbH) * 3U);
+
+        // Brief stream so distant ocean horizon loads cleanly
+        for (int w = 0; w < 24; ++w) {
+            SDL_Event ev{};
+            while (SDL_PollEvent(&ev)) {}
+            syncChunkMeshes();
+            SDL_Delay(12);
+        }
+
+        const auto& renderCam = registry_.get<const Transform>(cameraEntity_);
+        const glm::vec3 camFwd = renderCam.forward();
+        const ChunkCoord camChunk = worldToChunkCoord(renderCam.position.x, renderCam.position.y, renderCam.position.z);
+        const ColumnCoord maskOrigin{camChunk.x - 32, camChunk.z - 32};
+
+        for (std::size_t si = 0U; si < kFishSpeciesCount; ++si) {
+            const FishSpecies sp = static_cast<FishSpecies>(si);
+            const FishSpeciesDef& def = fishSpeciesDef(sp);
+            for (auto& b : fishRenderBuckets_) b.clear();
+
+            // Frame each fish snugly based on its actual half-length (tiny minnows fill frame just as cleanly as Bluefin Tuna!)
+            const f32 camDist = std::clamp(def.halfLengthMeters * 3.1f, 0.44f, 1.75f);
+            const glm::vec3 fishPos = renderCam.position + camFwd * camDist;
+            const bool isFlat = def.isFlatUndulate;
+            // Heroic 3/4 side profile facing camera-right (Sand Flounder tilted +X so dorsal pattern & paired eyes face camera!)
+            const f32 fishYaw = isFlat ? 0.55f : 1.05f;
+            const f32 fishPitch = isFlat ? 0.72f : 0.06f;
+
+            fishRenderBuckets_[static_cast<std::size_t>(def.archetype)].push_back(FishRenderInstance{
+                glm::vec4{fishPos, 1.0f},
+                glm::vec4{fishYaw, fishPitch, 0.72f, 1.0f},
+                glm::vec4{
+                    static_cast<f32>(si),
+                    def.wagAmp * 0.75f,
+                    isFlat ? 1.0f : 0.0f,
+                    def.halfLengthMeters,
+                },
+            });
+
+            SkyFrameState skyState = skyCycle_.evaluate();
+            skyState.cloudDriftXZ = cloudDriftXZ_;
+            // Crisp sunlit underwater backdrop matching Freshwater (teal-emerald) vs Saltwater (deep ocean blue)!
+            skyState.underwaterParams = def.isSaltwater
+                ? glm::vec4{0.45f, 0.045f, 0.145f, 0.255f}
+                : glm::vec4{0.45f, 0.075f, 0.195f, 0.185f};
+            const WindSample hudWind = windSystem_.sampleAt(renderCam.position, elapsedSec_, nullptr, nullptr);
+            const WaterForceSample hudWater{};
+            const BiomeId hudBiome = def.isSaltwater ? BiomeId::Ocean : BiomeId::Lake;
+            ThermoSample hudThermo{};
+            PlayerRenderState playerRender{};
+            playerRender.visible = false;
+            MenuUiState overlayUi{};
+            overlayUi.hideHud = true;
+            std::optional<BlockHit> noTarget;
+            std::optional<SoilData> noSoil;
+
+            // Draw 2 frames to ensure clean swap & depth buffer
+            for (int f = 0; f < 2; ++f) {
+                (void)renderer_->renderFrame(
+                    registry_, cameraEntity_, fbW, fbH, maskOrigin, 680.0f, 3.2f, skyState,
+                    perfMonitor_.stats(), hudWater, hudWind, hudThermo, hotbar_, hudBiome, noTarget, noSoil,
+                    debugLines_, thermalCubes_, campfireRenderList_, logRenderList_, playerRender,
+                    fractureRenderVerts_, ghostRenderList_, overlayUi, carvedBlockVerts_,
+                    skeletonRenderList_, skeletonDebrisRenderList_, damagePopupRenderList_, placedTorchRenderList_,
+                    &fishRenderBuckets_);
+                SDL_GL_SwapWindow(window_.get());
+            }
+
+            glFinish();
+            glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            glReadPixels(0, 0, fbW, fbH, GL_RGB, GL_UNSIGNED_BYTE, rawRgb.data());
+            const std::size_t rowBytes = static_cast<std::size_t>(fbW) * 3U;
+            for (int row = 0; row < fbH; ++row) {
+                const std::size_t srcRow = static_cast<std::size_t>(fbH - 1 - row) * rowBytes;
+                const std::size_t dstRow = static_cast<std::size_t>(row) * rowBytes;
+                std::memcpy(flippedRgb.data() + dstRow, rawRgb.data() + srcRow, rowBytes);
+            }
+            const fs::path bmpPath = outDir / (std::string(kFishSlugs[si]) + ".bmp");
+            std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surf(
+                SDL_CreateSurfaceFrom(fbW, fbH, SDL_PIXELFORMAT_RGB24, flippedRgb.data(), fbW * 3),
+                &SDL_DestroySurface);
+            if (surf && SDL_SaveBMP(surf.get(), bmpPath.string().c_str())) {
+                std::printf("[%zu/%zu] Captured fish %s -> %s\n", si + 1U, kFishSpeciesCount, kFishSlugs[si], bmpPath.string().c_str());
+            }
+        }
+        const GLenum glErr = glGetError();
+        if (glErr != GL_NO_ERROR) {
+            std::fprintf(stderr, "Fish capture GL error: 0x%X\n", glErr);
+            return 1;
+        }
+        std::printf("Fish studio capture completed (12 species, GL_NO_ERROR)\n");
+        return 0;
+    }
+
     u64 prevTicks = SDL_GetPerformanceCounter();
     const f64 freq = static_cast<f64>(SDL_GetPerformanceFrequency());
     f64 smokeElapsed = 0.0;
@@ -8701,9 +10541,9 @@ int App::run() {
             if (fuelPct <= 4) {
                 std::snprintf(campfireHudLabel_, sizeof(campfireHudLabel_), "CAMPFIRE (NO FUEL) - HOLD LOG + RMB REFUEL");
             } else if (cfHit->lit) {
-                std::snprintf(campfireHudLabel_, sizeof(campfireHudLabel_), "CAMPFIRE (LIT %d%%) - RMB EXTINGUISH / LOG REFUEL", fuelPct);
+                std::snprintf(campfireHudLabel_, sizeof(campfireHudLabel_), "CAMPFIRE (LIT %d%%) - HOLD UNLIT TORCH + RMB TO LIGHT", fuelPct);
             } else {
-                std::snprintf(campfireHudLabel_, sizeof(campfireHudLabel_), "CAMPFIRE (UNLIT %d%%) - RMB IGNITE", fuelPct);
+                std::snprintf(campfireHudLabel_, sizeof(campfireHudLabel_), "CAMPFIRE (UNLIT %d%%) - HOLD FIRESTARTER / FLINT / TORCH + RMB", fuelPct);
             }
             targetedBlock = BlockHit{
                 cfHit->blockPos,
@@ -8712,6 +10552,23 @@ int App::run() {
                 cfHit->boxMin,
                 cfHit->boxMax,
                 cfHit->distance,
+                campfireHudLabel_,
+            };
+        }
+        const f32 ptMaxDist = targetedBlock.has_value() ? targetedBlock->distance : 16.0f;
+        if (const auto ptHit = raycastPlacedTorch(aimOrigin, aimDir, ptMaxDist); ptHit.has_value()) {
+            if (ptHit->lit) {
+                std::snprintf(campfireHudLabel_, sizeof(campfireHudLabel_), "LIT TORCH - HOLD UNLIT TORCH + RMB TO LIGHT / LMB TAKE");
+            } else {
+                std::snprintf(campfireHudLabel_, sizeof(campfireHudLabel_), "UNLIT TORCH - HOLD RMB WITH FIRE TO LIGHT / LMB TAKE");
+            }
+            targetedBlock = BlockHit{
+                ptHit->blockPos,
+                glm::ivec3{0, 1, 0},
+                BlockId::Air,
+                ptHit->boxMin,
+                ptHit->boxMax,
+                ptHit->distance,
                 campfireHudLabel_,
             };
         }
@@ -8750,9 +10607,10 @@ int App::run() {
         }
         const f32 gpAimMaxDist = targetedBlock.has_value() ? targetedBlock->distance : 16.0f;
         if (const auto gpHit = raycastGroundProp(aimOrigin, aimDir, gpAimMaxDist); gpHit.has_value()) {
-            const char* gpLabel = (gpHit->kind == GroundPropKind::Cobblestone)
-                ? "COBBLESTONE"
-                : ((gpHit->kind == GroundPropKind::Flint) ? "FLINT" : "STICK");
+            const char* gpLabel = "STICK";
+            if (gpHit->kind == GroundPropKind::Cobblestone) gpLabel = "COBBLESTONE";
+            else if (gpHit->kind == GroundPropKind::Flint) gpLabel = "FLINT";
+            else if (gpHit->kind == GroundPropKind::CopperBit) gpLabel = "SURFACE COPPER";
             std::snprintf(
                 campfireHudLabel_,
                 sizeof(campfireHudLabel_),
@@ -8972,65 +10830,74 @@ int App::run() {
             debugLines_.push_back(DebugLineVertex{b, col});
         };
 
-        // Subtle 3D wireframe placement preview when holding Slab, Wall, VertSlab, Stair, or Roof!
+        // Subtle 3D wireframe placement preview when holding shaped blocks OR placing flush on a Bottom Slab!
         if (!isPaused && !topDownMode_ && !hideHud_ && !radialWheelOpen_ &&
             targetedBlock.has_value() && targetedBlock->customName == nullptr) {
             const HotbarItem& activeItem = hotbar_.slots[hotbar_.selectedSlot];
-            if (activeItem.isBlock() && !isFullBlock(activeItem.block)) {
-                const ResolvedBlockPlacement prev = resolveBlockPlacement(*targetedBlock, aimOrigin, aimDir, activeItem.block);
-                const glm::ivec3 tp = prev.targetPos;
-                const glm::vec3 baseP{static_cast<f32>(tp.x), static_cast<f32>(tp.y), static_cast<f32>(tp.z)};
-                const glm::vec4 pCol{1.0f, 1.0f, 1.0f, 0.48f};
-
-                auto pushWireBox = [&](const BlockLocalBounds& pb) {
-                    const f32 x0 = baseP.x + pb.minX - 0.002f;
-                    const f32 y0 = baseP.y + pb.minY - 0.002f;
-                    const f32 z0 = baseP.z + pb.minZ - 0.002f;
-                    const f32 x1 = baseP.x + pb.maxX + 0.002f;
-                    const f32 y1 = baseP.y + pb.maxY + 0.002f;
-                    const f32 z1 = baseP.z + pb.maxZ + 0.002f;
-                    pushEdge({x0, y0, z0}, {x1, y0, z0}, pCol);
-                    pushEdge({x1, y0, z0}, {x1, y0, z1}, pCol);
-                    pushEdge({x1, y0, z1}, {x0, y0, z1}, pCol);
-                    pushEdge({x0, y0, z1}, {x0, y0, z0}, pCol);
-                    pushEdge({x0, y1, z0}, {x1, y1, z0}, pCol);
-                    pushEdge({x1, y1, z0}, {x1, y1, z1}, pCol);
-                    pushEdge({x1, y1, z1}, {x0, y1, z1}, pCol);
-                    pushEdge({x0, y1, z1}, {x0, y1, z0}, pCol);
-                    pushEdge({x0, y0, z0}, {x0, y1, z0}, pCol);
-                    pushEdge({x1, y0, z0}, {x1, y1, z0}, pCol);
-                    pushEdge({x1, y0, z1}, {x1, y1, z1}, pCol);
-                    pushEdge({x0, y0, z1}, {x0, y1, z1}, pCol);
-                };
-
-                if (isRoof(prev.block)) {
-                    // Draw actual 45-degree pitched triangular prism wireframe!
-                    const BlockShape rSh = blockShape(prev.block);
-                    auto rp = [&](f32 u, f32 py, f32 v) noexcept -> glm::vec3 {
-                        f32 tx = 0.0f, tz = 0.0f;
-                        directionalUvToLocalXZ(rSh, u, v, tx, tz);
-                        return baseP + glm::vec3{tx, py, tz};
-                    };
-                    const glm::vec3 b00 = rp(0, 0, 0), b10 = rp(1, 0, 0), b11 = rp(1, 0, 1), b01 = rp(0, 0, 1);
-                    const glm::vec3 t00 = rp(0, 1, 0), t10 = rp(1, 1, 0);
-                    pushEdge(b00, b10, pCol); pushEdge(b10, b11, pCol); pushEdge(b11, b01, pCol); pushEdge(b01, b00, pCol);
-                    pushEdge(b00, t00, pCol); pushEdge(b10, t10, pCol); pushEdge(t00, t10, pCol);
-                    pushEdge(t00, b01, pCol); pushEdge(t10, b11, pCol);
-                } else if (isWall(prev.block) || isPillar(prev.block) || isStair(prev.block)) {
-                    const BlockId bN = world_->getBlock(tp.x, tp.y, tp.z - 1);
-                    const BlockId bS = world_->getBlock(tp.x, tp.y, tp.z + 1);
-                    const BlockId bW = world_->getBlock(tp.x - 1, tp.y, tp.z);
-                    const BlockId bE = world_->getBlock(tp.x + 1, tp.y, tp.z);
-                    const BlockBoxList boxes = isWall(prev.block)
-                        ? resolveWallBoxes(prev.block, bN, bS, bW, bE)
-                        : (isPillar(prev.block)
-                            ? resolvePillarBoxes(bN, bS, bW, bE)
-                            : resolveStairCollisionBoxes(prev.block, resolveDirectionalCorner(prev.block, bN, bS, bW, bE)));
-                    for (u8 bi = 0U; bi < boxes.count; ++bi) {
-                        pushWireBox(boxes.boxes[bi]);
+            if (activeItem.isBlock()) {
+                ResolvedBlockPlacement prev = resolveBlockPlacement(*targetedBlock, aimOrigin, aimDir, activeItem.block);
+                if (!prev.isMerge && isHalfYShifted(prev.block)) {
+                    const BlockId belowB = world_->getBlock(prev.targetPos.x, prev.targetPos.y - 1, prev.targetPos.z);
+                    if (isSolidBlock(belowB) && blockLocalBounds(belowB).maxY > 0.501f) {
+                        prev.block = clearHalfYShift(prev.block);
                     }
-                } else {
-                    pushWireBox(blockLocalBounds(prev.block));
+                }
+                if (!isFullBlock(activeItem.block) || isHalfYShifted(prev.block)) {
+                    const glm::ivec3 tp = prev.targetPos;
+                    const glm::vec3 baseP{static_cast<f32>(tp.x), static_cast<f32>(tp.y), static_cast<f32>(tp.z)};
+                    const glm::vec4 pCol{1.0f, 1.0f, 1.0f, 0.48f};
+
+                    auto pushWireBox = [&](const BlockLocalBounds& pb) {
+                        const f32 x0 = baseP.x + pb.minX - 0.002f;
+                        const f32 y0 = baseP.y + pb.minY - 0.002f;
+                        const f32 z0 = baseP.z + pb.minZ - 0.002f;
+                        const f32 x1 = baseP.x + pb.maxX + 0.002f;
+                        const f32 y1 = baseP.y + pb.maxY + 0.002f;
+                        const f32 z1 = baseP.z + pb.maxZ + 0.002f;
+                        pushEdge({x0, y0, z0}, {x1, y0, z0}, pCol);
+                        pushEdge({x1, y0, z0}, {x1, y0, z1}, pCol);
+                        pushEdge({x1, y0, z1}, {x0, y0, z1}, pCol);
+                        pushEdge({x0, y0, z1}, {x0, y0, z0}, pCol);
+                        pushEdge({x0, y1, z0}, {x1, y1, z0}, pCol);
+                        pushEdge({x1, y1, z0}, {x1, y1, z1}, pCol);
+                        pushEdge({x1, y1, z1}, {x0, y1, z1}, pCol);
+                        pushEdge({x0, y1, z1}, {x0, y1, z0}, pCol);
+                        pushEdge({x0, y0, z0}, {x0, y1, z0}, pCol);
+                        pushEdge({x1, y0, z0}, {x1, y1, z0}, pCol);
+                        pushEdge({x1, y0, z1}, {x1, y1, z1}, pCol);
+                        pushEdge({x0, y0, z1}, {x0, y1, z1}, pCol);
+                    };
+
+                    if (isRoof(prev.block)) {
+                        // Draw actual 45-degree pitched triangular prism wireframe!
+                        const BlockShape rSh = blockShape(prev.block);
+                        const f32 rOff = blockYOffset(prev.block);
+                        auto rp = [&](f32 u, f32 py, f32 v) noexcept -> glm::vec3 {
+                            f32 tx = 0.0f, tz = 0.0f;
+                            directionalUvToLocalXZ(rSh, u, v, tx, tz);
+                            return baseP + glm::vec3{tx, py + rOff, tz};
+                        };
+                        const glm::vec3 b00 = rp(0, 0, 0), b10 = rp(1, 0, 0), b11 = rp(1, 0, 1), b01 = rp(0, 0, 1);
+                        const glm::vec3 t00 = rp(0, 1, 0), t10 = rp(1, 1, 0);
+                        pushEdge(b00, b10, pCol); pushEdge(b10, b11, pCol); pushEdge(b11, b01, pCol); pushEdge(b01, b00, pCol);
+                        pushEdge(b00, t00, pCol); pushEdge(b10, t10, pCol); pushEdge(t00, t10, pCol);
+                        pushEdge(t00, b01, pCol); pushEdge(t10, b11, pCol);
+                    } else if (isWall(prev.block) || isPillar(prev.block) || isStair(prev.block)) {
+                        const BlockId bN = world_->getBlock(tp.x, tp.y, tp.z - 1);
+                        const BlockId bS = world_->getBlock(tp.x, tp.y, tp.z + 1);
+                        const BlockId bW = world_->getBlock(tp.x - 1, tp.y, tp.z);
+                        const BlockId bE = world_->getBlock(tp.x + 1, tp.y, tp.z);
+                        const BlockBoxList boxes = isWall(prev.block)
+                            ? resolveWallBoxes(prev.block, bN, bS, bW, bE)
+                            : (isPillar(prev.block)
+                                ? resolvePillarBoxes(prev.block, bN, bS, bW, bE)
+                                : resolveStairCollisionBoxes(prev.block, resolveDirectionalCorner(prev.block, bN, bS, bW, bE)));
+                        for (u8 bi = 0U; bi < boxes.count; ++bi) {
+                            pushWireBox(boxes.boxes[bi]);
+                        }
+                    } else {
+                        pushWireBox(blockLocalBounds(prev.block));
+                    }
                 }
             }
         }
@@ -9430,6 +11297,7 @@ int App::run() {
 
         // Update 3D Fire / Ember / Wind-Blown Smoke Particles for all Lit Campfires
         if (!isPaused) {
+            updateFireStartSession(dt, hudWind);
             updateCampfireParticles(dt, hudWind);
         }
         for (const FireParticle& p : fireParticles_) {
@@ -9457,6 +11325,12 @@ int App::run() {
             }
             thermalCubes_.push_back(ThermalCubeInstance{glm::vec4{p.pos, sz}, col});
         }
+        for (const WaterBubble& b : waterBubbles_) {
+            const f32 life = std::clamp(b.age / std::max(b.maxAge, 1e-4f), 0.0f, 1.0f);
+            const f32 a = b.isSplash ? ((1.0f - life) * 0.65f) : ((1.0f - life * 0.35f) * 0.56f);
+            const glm::vec3 rgb = b.isSplash ? glm::vec3{0.88f, 0.96f, 1.0f} : glm::vec3{0.76f, 0.93f, 1.0f};
+            thermalCubes_.push_back(ThermalCubeInstance{glm::vec4{b.pos, b.size}, glm::vec4{rgb, a}});
+        }
 
         if (!thermalCubes_.empty()) {
             std::sort(
@@ -9480,6 +11354,135 @@ int App::run() {
             }
             campfireRenderList_.push_back(CampfireRenderInstance{cf.worldPos, cf.yawRad, cf.lit, stage, cf.charAmount});
         }
+
+        placedTorchRenderList_.clear();
+        placedTorchRenderList_.reserve(placedTorches_.size());
+        for (const PlacedTorchEntity& pt : placedTorches_) {
+            placedTorchRenderList_.push_back(PlacedTorchRenderInstance{pt.worldPos, pt.attachNormal, pt.lit});
+        }
+
+        // Update pure-CPU freshwater & saltwater schooling fish (Boids + River Current + Player Flee)
+        if (!isPaused && world_) {
+            const glm::vec3 fishFocus = topDownMode_ ? cam.position : playerPos_;
+            const glm::vec3 playerBodyCenter = playerPos_ + glm::vec3{0.0f, 0.72f, 0.0f};
+            auto sampleWaterFn = [this](f32 wx, f32 wz) noexcept { return world_->sampleWaterForce(wx, wz); };
+            auto sampleBiomeFn = [this](f32 wx, f32 wz) noexcept { return world_->sampleBiomeAt(wx, wz); };
+            auto isSolidFn = [this](i32 wx, i32 wy, i32 wz) noexcept { return isSolidBlock(world_->getBlock(wx, wy, wz)); };
+
+            fishSystem_.update(
+                dt,
+                fishFocus,
+                playerBodyCenter,
+                playerInWater_,
+                sampleWaterFn,
+                sampleBiomeFn,
+                isSolidFn);
+
+            // Update Counter-Direction Tug-of-War Fishing System (before buildRenderBuckets so hooked fish renders zero-lag!)
+            const HotbarItem heldNow = activeHeldHotbarItem();
+            const bool holdingRodNow =
+                (equipAnimPhase_ == EquipAnimPhase::None) &&
+                mouseCaptured_ && !radialWheelOpen_ && !topDownMode_ &&
+                heldNow.isTool() && (heldNow.tool == ToolKind::FishingRod);
+
+            FishingInput fIn{};
+            fIn.holdingRod = holdingRodNow;
+            fIn.castHold = rmbHeld_;
+            fIn.castPressed = fishingRmbPressed_;
+            fIn.castReleased = fishingRmbReleased_;
+            fIn.reelHold = lmbHeld_;
+            fIn.playerEyePos = playerEyePos();
+            fIn.playerFeetPos = playerPos_;
+            fIn.playerLookDir = playerLookDir();
+            fIn.rodTipWorldPos = (renderer_ && renderer_->hasLastRodTipWorldPos())
+                ? renderer_->lastRodTipWorldPos()
+                : (fIn.playerEyePos + fIn.playerLookDir * 1.15f + glm::vec3{0.0f, 0.15f, 0.0f});
+            fIn.windVelXZ = glm::vec2{hudWind.velocity.x, hudWind.velocity.z};
+            fishingRmbPressed_ = false;
+            fishingRmbReleased_ = false;
+
+            fishingEvents_.clear();
+            fishingSystem_.update(dt, fIn, fishSystem_, sampleWaterFn, sampleBiomeFn, isSolidFn, fishingEvents_);
+
+            auto emitFishingSplash = [&](const glm::vec3& pos, f32 strength, int droplets) {
+                waterRipples_[waterRippleCursor_] = glm::vec4{pos.x, pos.z, elapsedSec_, std::clamp(strength, 0.25f, 1.40f)};
+                waterRippleCursor_ = (waterRippleCursor_ + 1U) % static_cast<u32>(PlayerRenderState::kMaxWaterRipples);
+                waterRippleCount_ = std::min(waterRippleCount_ + 1U, static_cast<u32>(PlayerRenderState::kMaxWaterRipples));
+                for (int k = 0; k < droplets; ++k) {
+                    particleRng_ ^= (particleRng_ << 13U);
+                    particleRng_ ^= (particleRng_ >> 17U);
+                    particleRng_ ^= (particleRng_ << 5U);
+                    const f32 r0 = static_cast<f32>(particleRng_ & 0xFFFFU) / 65536.0f;
+                    const f32 r1 = static_cast<f32>((particleRng_ >> 16U) & 0xFFFFU) / 65536.0f;
+                    const f32 ang = r0 * 6.2831853f;
+                    const f32 spd = (0.55f + 1.45f * r1) * strength;
+                    waterBubbles_.push_back(WaterBubble{
+                        glm::vec3{pos.x + std::cos(ang) * 0.12f, pos.y + 0.04f, pos.z + std::sin(ang) * 0.12f},
+                        glm::vec3{std::cos(ang) * spd, (1.1f + 1.9f * r1) * strength, std::sin(ang) * spd},
+                        0.0f, 0.38f + 0.22f * r0, 0.055f + 0.035f * r1, pos.y, true,
+                    });
+                }
+            };
+
+            for (const FishingEvent& fev : fishingEvents_) {
+                switch (fev.kind) {
+                    case FishingEvent::Kind::BobberSplash:
+                        emitFishingSplash(fev.worldPos, 0.72f, 6);
+                        break;
+                    case FishingEvent::Kind::FishNibble:
+                        emitFishingSplash(fev.worldPos, 0.48f, 4);
+                        break;
+                    case FishingEvent::Kind::FishBite:
+                        emitFishingSplash(fev.worldPos, 1.15f, 12);
+                        cameraPunchPitch_ -= 1.35f;
+                        break;
+                    case FishingEvent::Kind::FishHooked:
+                        emitFishingSplash(fev.worldPos, 1.25f, 14);
+                        cameraPunchPitch_ += 1.65f;
+                        showToast("HOOKED! TURN OPPOSITE THE FISH + HOLD [LMB] TO REEL!", 2.5f);
+                        break;
+                    case FishingEvent::Kind::FishThrashSplash:
+                        emitFishingSplash(fev.worldPos, fev.intensity, 8);
+                        break;
+                    case FishingEvent::Kind::CaughtFish: {
+                        const HotbarItem fishLoot = HotbarItem::fromResource(ToolKind::RawFish, 1U);
+                        if (!addItemToHotbar(fishLoot)) {
+                            for (HotbarItem& bs : survivalBackpack_) {
+                                if (bs.sameItemKind(fishLoot) && bs.count < bs.maxStackSize()) {
+                                    ++bs.count;
+                                    break;
+                                }
+                                if (bs.isEmpty()) {
+                                    bs = fishLoot;
+                                    break;
+                                }
+                            }
+                        }
+                        showToast(fev.caught.formatBannerText(), 4.4f);
+                        const glm::vec3 popCol = (fev.caught.rarity >= FishRarity::Rare)
+                            ? glm::vec3{1.0f, 0.86f, 0.36f}
+                            : glm::vec3{0.72f, 0.96f, 0.84f};
+                        spawnFloatingDamagePopup(fev.worldPos + glm::vec3{0.0f, 0.35f, 0.0f}, "+1 RAW FISH", popCol, 2.2f);
+                        break;
+                    }
+                    case FishingEvent::Kind::LineSnapped:
+                        emitFishingSplash(fev.worldPos, 1.10f, 10);
+                        showToast("LINE SNAPPED! RELEASE [LMB] WHEN TENSION PEAKS!", 3.0f);
+                        break;
+                    case FishingEvent::Kind::FishEscaped:
+                        showToast("THE FISH ESCAPED TOO FAR!", 2.6f);
+                        break;
+                    case FishingEvent::Kind::MissedBite:
+                        showToast("MISSED THE BITE! PRESS [RMB] FASTER!", 2.0f);
+                        break;
+                    case FishingEvent::Kind::CastLaunched:
+                    case FishingEvent::Kind::Cancelled:
+                    case FishingEvent::Kind::None:
+                        break;
+                }
+            }
+        }
+        fishSystem_.buildRenderBuckets(fishRenderBuckets_);
 
         // Expand each LogPileEntity (1..16 logs) into 4x4 stacked horizontal Firewood Log instances
         logRenderList_.clear();
@@ -9606,6 +11609,8 @@ int App::run() {
         overlayUi.hasSavedWorld = activeWorldMeta_.has_value();
         overlayUi.playerHealth = playerHealth_;
         overlayUi.playerHunger = playerHunger_;
+        overlayUi.playerOxygen = playerOxygen_;
+        overlayUi.eyesUnderwater = playerEyesUnderwater_;
         overlayUi.damageFlashAlpha = damageFlashAlpha_;
         overlayUi.deathReason = deathReason_;
         overlayUi.toastMessage = toastMessage_;
@@ -9741,7 +11746,7 @@ int App::run() {
 
         PlayerRenderState playerRender{};
         playerRender.visible = true;
-        playerRender.worldPos = playerPos_;
+        playerRender.worldPos = playerPos_ + glm::vec3{0.0f, playerStepVisualOffsetY_, 0.0f};
         playerRender.bodyYawRad = -glm::radians(playerBodyYawDeg_) - 1.5707963f;
         {
             f32 headYawDiff = playerLookYawDeg_ - playerBodyYawDeg_;
@@ -9757,7 +11762,15 @@ int App::run() {
         playerRender.sneakBlend = playerSneakBlend_;
         playerRender.crouchBlend = playerCrouchBlend_;
         playerRender.proneBlend = playerProneBlend_;
+        playerRender.swimBlend = playerSwimBlend_;
+        playerRender.diveBlend = playerDiveBlend_;
+        playerRender.swimPitchDeg = playerSwimPitchDeg_;
+        playerRender.climbBlend = playerClimbBlend_;
+        playerRender.climbProgress01 = playerClimbProgress01_;
         playerRender.animTimeSec = playerAnimTimeSec_;
+        playerRender.waterPlayerRing = glm::vec4{playerPos_, playerWaterCollar01_};
+        playerRender.waterRippleCount = waterRippleCount_;
+        playerRender.waterRipples = waterRipples_;
         playerRender.actionAnim = (playerSwingTimer_ > 0.0f) ? playerActionAnim_ : PlayerActionAnim::None;
         playerRender.swingProgress01 = (playerSwingTimer_ > 0.0f)
             ? std::clamp(1.0f - playerSwingTimer_ / std::max(0.05f, playerActionDuration_), 0.0f, 1.0f)
@@ -9779,6 +11792,34 @@ int App::run() {
         }
         playerRender.toolHolstered = toolHolstered_;
         playerRender.backHolsterHotbarSlot = backHolster_.hotbarSlot;
+        playerRender.fireAction = fireSession_.animKind;
+        playerRender.fireActionProgress01 = (fireSession_.goal != FireSessionGoal::None && fireSession_.durationSec > 1e-4f)
+            ? std::clamp(fireSession_.elapsedSec / fireSession_.durationSec, 0.0f, 1.0f)
+            : 0.0f;
+        playerRender.fireActionWorldPos = fireSession_.targetWorldPos;
+        playerRender.fireActionLabel = fireSession_.label;
+
+        // Populate Counter-Direction Fishing visual & HUD state!
+        {
+            const CaughtFishRecord& spRec = fishingSystem_.activeSpecimen();
+            playerRender.fishing.state = fishingSystem_.state();
+            playerRender.fishing.castCharge01 = fishingSystem_.castCharge01();
+            playerRender.fishing.bobberPos = fishingSystem_.bobberPos();
+            playerRender.fishing.lineEndPos = fishingSystem_.lineEndPos();
+            playerRender.fishing.lineTension01 = fishingSystem_.lineTension01();
+            playerRender.fishing.fishStamina01 = fishingSystem_.fishStamina01();
+            playerRender.fishing.pullDir = fishingSystem_.pullDir();
+            playerRender.fishing.counterQuality01 = fishingSystem_.counterQuality01();
+            playerRender.fishing.aimYawOffsetDeg = fishingSystem_.aimYawOffsetDeg();
+            playerRender.fishing.wrongDirection = fishingSystem_.wrongDirection();
+            playerRender.fishing.isReeling = fishingSystem_.isReeling();
+            playerRender.fishing.fishDistMeters = fishingSystem_.fishDistanceMeters();
+            playerRender.fishing.biteTimeLeft01 = fishingSystem_.biteTimeLeft01();
+            playerRender.fishing.rodBendLocalXZ = fishingSystem_.rodBendLocalXZ();
+            playerRender.fishing.fishName = fishSpeciesDef(spRec.species).name;
+            playerRender.fishing.fishRarity = spRec.rarity;
+            playerRender.fishing.fishLengthCm = spRec.lengthCm;
+        }
         for (std::size_t b = 0U; b < 2U; ++b) {
             const std::size_t s = backHolster_.hotbarSlot[b];
             if (s < hotbar_.slots.size() && hotbar_.slots[s].isTool()) {
@@ -9902,7 +11943,7 @@ int App::run() {
         }
 
         const RenderStats stats = renderer_->renderFrame(
-            registry_, cameraEntity_, fbW, fbH, maskOrigin, kHorizonFogEnd, elapsedSec_, skyState, perfMonitor_.stats(), hudWater, hudWind, hudThermo, hotbar_, hudBiome, targetedBlock, targetedSoil, debugLines_, thermalCubes_, campfireRenderList_, logRenderList_, playerRender, fractureRenderVerts_, ghostRenderList_, overlayUi, carvedBlockVerts_, skeletonRenderList_, skeletonDebrisRenderList_, damagePopupRenderList_);
+            registry_, cameraEntity_, fbW, fbH, maskOrigin, kHorizonFogEnd, elapsedSec_, skyState, perfMonitor_.stats(), hudWater, hudWind, hudThermo, hotbar_, hudBiome, targetedBlock, targetedSoil, debugLines_, thermalCubes_, campfireRenderList_, logRenderList_, playerRender, fractureRenderVerts_, ghostRenderList_, overlayUi, carvedBlockVerts_, skeletonRenderList_, skeletonDebrisRenderList_, damagePopupRenderList_, placedTorchRenderList_, &fishRenderBuckets_);
         perfMonitor_.update(dt, stats.gpuTimeMs);
         SDL_GL_SwapWindow(window_.get());
 

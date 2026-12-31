@@ -9,7 +9,7 @@ namespace voxel {
 
 namespace {
 
-constexpr f32 kAtlasMaterials = 44.0f;
+constexpr f32 kAtlasMaterials = 45.0f;
 constexpr i32 kVariantGrid = 3; // 3x3 = 9 seamless 16x16 tile variants per material
 constexpr f32 kVariantU = 1.0f / (kAtlasMaterials * static_cast<f32>(kVariantGrid));
 constexpr f32 kVariantV = 1.0f / static_cast<f32>(kVariantGrid);
@@ -29,23 +29,24 @@ struct FaceUvInfo {
 }
 
 [[nodiscard]] constexpr bool isOpaqueFull(BlockId id) noexcept {
-    return isFullBlock(id) && !isLeafBlock(id) && !isTilledFarmland(id) && !isScaffold(id);
+    return isFullBlock(id) && !isHalfYShifted(id) && !isLeafBlock(id) && !isTilledFarmland(id) && !isScaffold(id);
 }
 
-/// Returns true when face `f` of voxel box `a` sits flush on the voxel boundary
-/// AND neighbor box `b` completely covers `a`'s 2D footprint on that boundary.
+/// Returns true when face `f` of voxel box `a` sits flush against neighbor box `b`
+/// in the adjacent voxel AND neighbor box `b` completely covers `a`'s 2D footprint on that shared plane.
+/// Supports both integer voxel boundaries (0 / 1) and half-Y-shifted seams (-0.5 / +0.5)!
 [[nodiscard]] constexpr bool isFaceOccludedByNeighbor(
     const BlockLocalBounds& a,
     const BlockLocalBounds& b,
     i32 faceDir) noexcept {
     constexpr f32 kEps = 1e-3f;
     switch (faceDir) {
-        case 0: // +Y
-            return a.maxY >= 1.0f - kEps && b.minY <= kEps &&
+        case 0: // +Y: neighbor b sits at y + 1, so b's bottom in a's frame is (b.minY + 1.0f)
+            return std::abs(a.maxY - (b.minY + 1.0f)) <= kEps &&
                    b.minX <= a.minX + kEps && b.maxX >= a.maxX - kEps &&
                    b.minZ <= a.minZ + kEps && b.maxZ >= a.maxZ - kEps;
-        case 1: // -Y
-            return a.minY <= kEps && b.maxY >= 1.0f - kEps &&
+        case 1: // -Y: neighbor b sits at y - 1, so b's top in a's frame is (b.maxY - 1.0f)
+            return std::abs(a.minY - (b.maxY - 1.0f)) <= kEps &&
                    b.minX <= a.minX + kEps && b.maxX >= a.maxX - kEps &&
                    b.minZ <= a.minZ + kEps && b.maxZ >= a.maxZ - kEps;
         case 2: // +Z
@@ -121,10 +122,11 @@ struct MeshBoxList {
     MeshBoxList out{};
     const BlockShape sh = blockShape(id);
     const bool inv = isTopStair(id);
-    const f32 baseY0 = inv ? 0.5f : 0.0f;
-    const f32 baseY1 = inv ? 1.0f : 0.5f;
-    const f32 stepY0 = inv ? 0.0f : 0.5f;
-    const f32 stepY1 = inv ? 0.5f : 1.0f;
+    const f32 yOff = blockYOffset(id);
+    const f32 baseY0 = (inv ? 0.5f : 0.0f) + yOff;
+    const f32 baseY1 = (inv ? 1.0f : 0.5f) + yOff;
+    const f32 stepY0 = (inv ? 0.0f : 0.5f) + yOff;
+    const f32 stepY1 = (inv ? 0.5f : 1.0f) + yOff;
 
     if (corner == CornerKind::Straight) {
         out.push(directionalBoxToLocal(sh, 0.0f, 1.0f, baseY0, baseY1, 0.5f, 1.0f));
@@ -234,6 +236,7 @@ struct MeshBoxList {
         case BlockId::CypressLog:        return {42, 0.0f};
         case BlockId::DeadwoodLog:       return {43, 0.0f};
         case BlockId::Scaffold:          return {35, 0.0f};
+        case BlockId::CopperOre:         return {44, 0.0f};
         case BlockId::Air:             break;
     }
     return {3, 0.0f};
@@ -450,7 +453,7 @@ ChunkMeshData buildChunkMesh(
                     const f32 jx = (static_cast<f32>(blockHash & 0x3FU) / 63.0f - 0.5f) * 0.20f;
                     const f32 jy = (static_cast<f32>((blockHash >> 6U) & 0x3FU) / 63.0f - 0.5f) * 0.16f;
                     const f32 jz = (static_cast<f32>((blockHash >> 12U) & 0x3FU) / 63.0f - 0.5f) * 0.20f;
-                    const glm::vec3 center = basePos + glm::vec3{0.5f + jx, 0.5f + jy, 0.5f + jz};
+                    const glm::vec3 center = basePos + glm::vec3{0.5f + jx, 0.5f + jy + blockYOffset(id), 0.5f + jz};
                     const f32 baseAng = (static_cast<f32>((blockHash >> 18U) & 0x3FU) / 63.0f) * 1.5707963f;
                     constexpr f32 kHalfW = 0.72f;
                     constexpr f32 kHalfH = 0.72f;
@@ -517,10 +520,19 @@ ChunkMeshData buildChunkMesh(
                     const BlockId nbLeft  = roofNbAt(lx, lz);
                     const BlockId nbRight = roofNbAt(rx, rz);
 
+                    const f32 roofYOff = blockYOffset(id);
+                    const bool roofShifted = isHalfYShifted(id);
                     auto roofPt = [&](f32 u, f32 py, f32 v) noexcept -> glm::vec3 {
                         f32 tx = 0.0f, tz = 0.0f;
                         directionalUvToLocalXZ(rShape, u, v, tx, tz);
-                        return basePos + glm::vec3{tx, py, tz};
+                        return basePos + glm::vec3{tx, py + roofYOff, tz};
+                    };
+                    auto sameShiftFull = [roofShifted](BlockId nb) noexcept -> bool {
+                        return isFullBlock(nb) && isOpaqueSolid(nb) && !isTilledFarmland(nb) && !isScaffold(nb) &&
+                               (isHalfYShifted(nb) == roofShifted);
+                    };
+                    auto sameShiftRoof = [roofShifted](BlockId nb) noexcept -> bool {
+                        return isRoof(nb) && (isHalfYShifted(nb) == roofShifted);
                     };
 
                     auto emitTri = [&](
@@ -569,7 +581,13 @@ ChunkMeshData buildChunkMesh(
                     const glm::vec3 nSlopeRight = rotateDirectionalNormal(rShape, kInvSqrt2, kInvSqrt2, 0.0f);
                     const glm::vec3 nSlopeLeft  = rotateDirectionalNormal(rShape, -kInvSqrt2, kInvSqrt2, 0.0f);
 
-                    if (!isOpaqueFull(nbD) && !(isTopSlab(nbD) && isOpaqueSolid(nbD)) && !(isTopStair(nbD) && isOpaqueSolid(nbD))) {
+                    const bool roofBottomCovered = isOpaqueSolid(nbD) && (
+                        !roofShifted
+                            ? (isOpaqueFull(nbD) || (isTopSlab(nbD) && !isHalfYShifted(nbD)) || (isTopStair(nbD) && !isHalfYShifted(nbD)))
+                            : ((isBottomSlab(nbD) && !isHalfYShifted(nbD)) ||
+                               (isFullBlock(nbD) && isHalfYShifted(nbD) && !isTilledFarmland(nbD) && !isScaffold(nbD)) ||
+                               (isTopStair(nbD) && isHalfYShifted(nbD))));
+                    if (!roofBottomCovered) {
                         emitQuad(
                             roofPt(0, 0, 0), roofPt(1, 0, 0), roofPt(1, 0, 1), roofPt(0, 0, 1),
                             {0, 1}, {1, 1}, {1, 0}, {0, 0},
@@ -581,19 +599,19 @@ ChunkMeshData buildChunkMesh(
                             roofPt(0, 0, 1), roofPt(1, 0, 1), roofPt(1, 1, 0), roofPt(0, 1, 0),
                             {0, 1}, {1, 1}, {1, 0}, {0, 0},
                             nSlopeFront, 0, 0.88f, 1.0f);
-                        if (!isOpaqueFull(nbBack)) {
+                        if (!sameShiftFull(nbBack)) {
                             emitQuad(
                                 roofPt(1, 0, 0), roofPt(0, 0, 0), roofPt(0, 1, 0), roofPt(1, 1, 0),
                                 {0, 1}, {1, 1}, {1, 0}, {0, 0},
                                 nBack, 2, 0.84f, 0.98f);
                         }
-                        if (!isOpaqueFull(nbRight) && !(isRoof(nbRight) && blockShape(nbRight) == rShape)) {
+                        if (!sameShiftFull(nbRight) && !(sameShiftRoof(nbRight) && blockShape(nbRight) == rShape)) {
                             emitTri(
                                 roofPt(1, 0, 1), roofPt(1, 0, 0), roofPt(1, 1, 0),
                                 {0, 1}, {1, 1}, {1, 0},
                                 nRight, 2, 0.84f, 0.84f, 0.98f);
                         }
-                        if (!isOpaqueFull(nbLeft) && !(isRoof(nbLeft) && blockShape(nbLeft) == rShape)) {
+                        if (!sameShiftFull(nbLeft) && !(sameShiftRoof(nbLeft) && blockShape(nbLeft) == rShape)) {
                             emitTri(
                                 roofPt(0, 0, 0), roofPt(0, 0, 1), roofPt(0, 1, 0),
                                 {0, 1}, {1, 1}, {0, 0},
@@ -602,49 +620,49 @@ ChunkMeshData buildChunkMesh(
                     } else if (corner == CornerKind::OuterLeft) {
                         emitTri(roofPt(0, 0, 1), roofPt(1, 0, 1), roofPt(0, 1, 0), {0, 1}, {1, 1}, {0, 0}, nSlopeFront, 0, 0.88f, 0.88f, 1.0f);
                         emitTri(roofPt(1, 0, 1), roofPt(1, 0, 0), roofPt(0, 1, 0), {0, 1}, {1, 1}, {1, 0}, nSlopeRight, 0, 0.88f, 0.88f, 1.0f);
-                        if (!isOpaqueFull(nbBack) && !isRoof(nbBack)) {
+                        if (!sameShiftFull(nbBack) && !sameShiftRoof(nbBack)) {
                             emitTri(roofPt(1, 0, 0), roofPt(0, 0, 0), roofPt(0, 1, 0), {0, 1}, {1, 1}, {1, 0}, nBack, 2, 0.84f, 0.84f, 0.98f);
                         }
-                        if (!isOpaqueFull(nbLeft) && !isRoof(nbLeft)) {
+                        if (!sameShiftFull(nbLeft) && !sameShiftRoof(nbLeft)) {
                             emitTri(roofPt(0, 0, 0), roofPt(0, 0, 1), roofPt(0, 1, 0), {0, 1}, {1, 1}, {0, 0}, nLeft, 2, 0.84f, 0.84f, 0.98f);
                         }
                     } else if (corner == CornerKind::OuterRight) {
                         emitTri(roofPt(0, 0, 1), roofPt(1, 0, 1), roofPt(1, 1, 0), {0, 1}, {1, 1}, {1, 0}, nSlopeFront, 0, 0.88f, 0.88f, 1.0f);
                         emitTri(roofPt(0, 0, 0), roofPt(0, 0, 1), roofPt(1, 1, 0), {0, 1}, {1, 1}, {0, 0}, nSlopeLeft,  0, 0.88f, 0.88f, 1.0f);
-                        if (!isOpaqueFull(nbBack) && !isRoof(nbBack)) {
+                        if (!sameShiftFull(nbBack) && !sameShiftRoof(nbBack)) {
                             emitTri(roofPt(1, 0, 0), roofPt(0, 0, 0), roofPt(1, 1, 0), {0, 1}, {1, 1}, {0, 0}, nBack, 2, 0.84f, 0.84f, 0.98f);
                         }
-                        if (!isOpaqueFull(nbRight) && !isRoof(nbRight)) {
+                        if (!sameShiftFull(nbRight) && !sameShiftRoof(nbRight)) {
                             emitTri(roofPt(1, 0, 1), roofPt(1, 0, 0), roofPt(1, 1, 0), {0, 1}, {1, 1}, {1, 0}, nRight, 2, 0.84f, 0.84f, 0.98f);
                         }
                     } else if (corner == CornerKind::InnerLeft) {
                         emitTri(roofPt(1, 0, 1), roofPt(1, 1, 0), roofPt(0, 1, 0), {1, 1}, {1, 0}, {0, 0}, nSlopeFront, 0, 0.86f, 1.0f, 1.0f);
                         emitTri(roofPt(0, 1, 1), roofPt(1, 0, 1), roofPt(0, 1, 0), {0, 1}, {1, 1}, {0, 0}, nSlopeRight, 0, 1.0f, 0.86f, 1.0f);
-                        if (!isOpaqueFull(nbBack)) {
+                        if (!sameShiftFull(nbBack)) {
                             emitQuad(roofPt(1, 0, 0), roofPt(0, 0, 0), roofPt(0, 1, 0), roofPt(1, 1, 0), {0, 1}, {1, 1}, {1, 0}, {0, 0}, nBack, 2, 0.84f, 0.98f);
                         }
-                        if (!isOpaqueFull(nbLeft)) {
+                        if (!sameShiftFull(nbLeft)) {
                             emitQuad(roofPt(0, 0, 0), roofPt(0, 0, 1), roofPt(0, 1, 1), roofPt(0, 1, 0), {0, 1}, {1, 1}, {1, 0}, {0, 0}, nLeft, 2, 0.84f, 0.98f);
                         }
-                        if (!isOpaqueFull(nbFront) && !isRoof(nbFront)) {
+                        if (!sameShiftFull(nbFront) && !sameShiftRoof(nbFront)) {
                             emitTri(roofPt(0, 0, 1), roofPt(1, 0, 1), roofPt(0, 1, 1), {0, 1}, {1, 1}, {0, 0}, nFront, 2, 0.84f, 0.84f, 0.98f);
                         }
-                        if (!isOpaqueFull(nbRight) && !isRoof(nbRight)) {
+                        if (!sameShiftFull(nbRight) && !sameShiftRoof(nbRight)) {
                             emitTri(roofPt(1, 0, 1), roofPt(1, 0, 0), roofPt(1, 1, 0), {0, 1}, {1, 1}, {1, 0}, nRight, 2, 0.84f, 0.84f, 0.98f);
                         }
                     } else if (corner == CornerKind::InnerRight) {
                         emitTri(roofPt(0, 0, 1), roofPt(1, 1, 0), roofPt(0, 1, 0), {0, 1}, {1, 0}, {0, 0}, nSlopeFront, 0, 0.86f, 1.0f, 1.0f);
                         emitTri(roofPt(0, 0, 1), roofPt(1, 1, 1), roofPt(1, 1, 0), {0, 1}, {1, 1}, {1, 0}, nSlopeLeft,  0, 0.86f, 1.0f, 1.0f);
-                        if (!isOpaqueFull(nbBack)) {
+                        if (!sameShiftFull(nbBack)) {
                             emitQuad(roofPt(1, 0, 0), roofPt(0, 0, 0), roofPt(0, 1, 0), roofPt(1, 1, 0), {0, 1}, {1, 1}, {1, 0}, {0, 0}, nBack, 2, 0.84f, 0.98f);
                         }
-                        if (!isOpaqueFull(nbRight)) {
+                        if (!sameShiftFull(nbRight)) {
                             emitQuad(roofPt(1, 0, 1), roofPt(1, 0, 0), roofPt(1, 1, 0), roofPt(1, 1, 1), {0, 1}, {1, 1}, {1, 0}, {0, 0}, nRight, 2, 0.84f, 0.98f);
                         }
-                        if (!isOpaqueFull(nbFront) && !isRoof(nbFront)) {
+                        if (!sameShiftFull(nbFront) && !sameShiftRoof(nbFront)) {
                             emitTri(roofPt(0, 0, 1), roofPt(1, 0, 1), roofPt(1, 1, 1), {0, 1}, {1, 1}, {1, 0}, nFront, 2, 0.84f, 0.84f, 0.98f);
                         }
-                        if (!isOpaqueFull(nbLeft) && !isRoof(nbLeft)) {
+                        if (!sameShiftFull(nbLeft) && !sameShiftRoof(nbLeft)) {
                             emitTri(roofPt(0, 0, 0), roofPt(0, 0, 1), roofPt(0, 1, 0), {0, 1}, {1, 1}, {0, 0}, nLeft, 2, 0.84f, 0.84f, 0.98f);
                         }
                     }
@@ -657,6 +675,9 @@ ChunkMeshData buildChunkMesh(
                 if (isTilledFarmland(id)) {
                     constexpr f32 kTroughY = 0.840f;
                     constexpr f32 kCrestBaseY = 0.954f;
+                    const f32 farmYOff = blockYOffset(id);
+                    const bool farmShifted = isHalfYShifted(id);
+                    const glm::vec3 farmBase = basePos + glm::vec3{0.0f, farmYOff, 0.0f};
 
                     const BlockId nbU = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x, y + 1, z, skipPtr);
                     const BlockId nbD = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x, y - 1, z, skipPtr);
@@ -721,19 +742,25 @@ ChunkMeshData buildChunkMesh(
                     };
                     const auto sideOccluded = [&](BlockId nb) noexcept -> bool {
                         if (!isOpaqueSolid(nb)) return false;
-                        if (isOpaqueFull(nb) || isTilledFarmland(nb)) return true;
+                        if (isTilledFarmland(nb) && isHalfYShifted(nb) == farmShifted) return true;
                         const BlockLocalBounds b = blockLocalBounds(nb);
-                        return b.minY <= 1e-3f && b.maxY >= kTroughY - 1e-3f &&
+                        return b.minY <= farmYOff + 1e-3f && b.maxY >= farmYOff + kTroughY - 1e-3f &&
                                b.minX <= 1e-3f && b.maxX >= 1.0f - 1e-3f &&
                                b.minZ <= 1e-3f && b.maxZ >= 1.0f - 1e-3f;
                     };
-                    if (!isOpaqueFull(nbD) && !isTilledFarmland(nbD) &&
-                        !(isTopSlab(nbD) && isOpaqueSolid(nbD)) && !(isTopStair(nbD) && isOpaqueSolid(nbD))) {
+                    const bool farmBottomCovered = isOpaqueSolid(nbD) && (
+                        !farmShifted
+                            ? (isOpaqueFull(nbD) || (isTilledFarmland(nbD) && !isHalfYShifted(nbD)) ||
+                               (isTopSlab(nbD) && !isHalfYShifted(nbD)) || (isTopStair(nbD) && !isHalfYShifted(nbD)))
+                            : ((isBottomSlab(nbD) && !isHalfYShifted(nbD)) ||
+                               (isFullBlock(nbD) && isHalfYShifted(nbD) && !isTilledFarmland(nbD) && !isScaffold(nbD)) ||
+                               (isTopStair(nbD) && isHalfYShifted(nbD))));
+                    if (!farmBottomCovered) {
                         emitFarmQuad(
-                            basePos + glm::vec3{0.0f, 0.0f, 0.0f},
-                            basePos + glm::vec3{1.0f, 0.0f, 0.0f},
-                            basePos + glm::vec3{1.0f, 0.0f, 1.0f},
-                            basePos + glm::vec3{0.0f, 0.0f, 1.0f},
+                            farmBase + glm::vec3{0.0f, 0.0f, 0.0f},
+                            farmBase + glm::vec3{1.0f, 0.0f, 0.0f},
+                            farmBase + glm::vec3{1.0f, 0.0f, 1.0f},
+                            farmBase + glm::vec3{0.0f, 0.0f, 1.0f},
                             toDirtUv(0.0f, 1.0f), toDirtUv(1.0f, 1.0f), toDirtUv(1.0f, 0.0f), toDirtUv(0.0f, 0.0f),
                             {0.0f, -1.0f, 0.0f},
                             dirtSideTint, dirtSideTint, dirtSideTint, dirtSideTint,
@@ -741,10 +768,10 @@ ChunkMeshData buildChunkMesh(
                     }
                     if (!sideOccluded(nbS)) {
                         emitFarmQuad(
-                            basePos + glm::vec3{0.0f, 0.0f, 1.0f},
-                            basePos + glm::vec3{1.0f, 0.0f, 1.0f},
-                            basePos + glm::vec3{1.0f, kTroughY, 1.0f},
-                            basePos + glm::vec3{0.0f, kTroughY, 1.0f},
+                            farmBase + glm::vec3{0.0f, 0.0f, 1.0f},
+                            farmBase + glm::vec3{1.0f, 0.0f, 1.0f},
+                            farmBase + glm::vec3{1.0f, kTroughY, 1.0f},
+                            farmBase + glm::vec3{0.0f, kTroughY, 1.0f},
                             toDirtUv(0.0f, kTroughY), toDirtUv(1.0f, kTroughY), toDirtUv(1.0f, 0.0f), toDirtUv(0.0f, 0.0f),
                             {0.0f, 0.0f, 1.0f},
                             dirtSideTint, dirtSideTint, dirtSideTint, dirtSideTint,
@@ -752,10 +779,10 @@ ChunkMeshData buildChunkMesh(
                     }
                     if (!sideOccluded(nbN)) {
                         emitFarmQuad(
-                            basePos + glm::vec3{1.0f, 0.0f, 0.0f},
-                            basePos + glm::vec3{0.0f, 0.0f, 0.0f},
-                            basePos + glm::vec3{0.0f, kTroughY, 0.0f},
-                            basePos + glm::vec3{1.0f, kTroughY, 0.0f},
+                            farmBase + glm::vec3{1.0f, 0.0f, 0.0f},
+                            farmBase + glm::vec3{0.0f, 0.0f, 0.0f},
+                            farmBase + glm::vec3{0.0f, kTroughY, 0.0f},
+                            farmBase + glm::vec3{1.0f, kTroughY, 0.0f},
                             toDirtUv(0.0f, kTroughY), toDirtUv(1.0f, kTroughY), toDirtUv(1.0f, 0.0f), toDirtUv(0.0f, 0.0f),
                             {0.0f, 0.0f, -1.0f},
                             dirtSideTint, dirtSideTint, dirtSideTint, dirtSideTint,
@@ -763,10 +790,10 @@ ChunkMeshData buildChunkMesh(
                     }
                     if (!sideOccluded(nbE)) {
                         emitFarmQuad(
-                            basePos + glm::vec3{1.0f, 0.0f, 1.0f},
-                            basePos + glm::vec3{1.0f, 0.0f, 0.0f},
-                            basePos + glm::vec3{1.0f, kTroughY, 0.0f},
-                            basePos + glm::vec3{1.0f, kTroughY, 1.0f},
+                            farmBase + glm::vec3{1.0f, 0.0f, 1.0f},
+                            farmBase + glm::vec3{1.0f, 0.0f, 0.0f},
+                            farmBase + glm::vec3{1.0f, kTroughY, 0.0f},
+                            farmBase + glm::vec3{1.0f, kTroughY, 1.0f},
                             toDirtUv(0.0f, kTroughY), toDirtUv(1.0f, kTroughY), toDirtUv(1.0f, 0.0f), toDirtUv(0.0f, 0.0f),
                             {1.0f, 0.0f, 0.0f},
                             dirtSideTint, dirtSideTint, dirtSideTint, dirtSideTint,
@@ -774,10 +801,10 @@ ChunkMeshData buildChunkMesh(
                     }
                     if (!sideOccluded(nbW)) {
                         emitFarmQuad(
-                            basePos + glm::vec3{0.0f, 0.0f, 0.0f},
-                            basePos + glm::vec3{0.0f, 0.0f, 1.0f},
-                            basePos + glm::vec3{0.0f, kTroughY, 1.0f},
-                            basePos + glm::vec3{0.0f, kTroughY, 0.0f},
+                            farmBase + glm::vec3{0.0f, 0.0f, 0.0f},
+                            farmBase + glm::vec3{0.0f, 0.0f, 1.0f},
+                            farmBase + glm::vec3{0.0f, kTroughY, 1.0f},
+                            farmBase + glm::vec3{0.0f, kTroughY, 0.0f},
                             toDirtUv(0.0f, kTroughY), toDirtUv(1.0f, kTroughY), toDirtUv(1.0f, 0.0f), toDirtUv(0.0f, 0.0f),
                             {-1.0f, 0.0f, 0.0f},
                             dirtSideTint, dirtSideTint, dirtSideTint, dirtSideTint,
@@ -785,13 +812,15 @@ ChunkMeshData buildChunkMesh(
                     }
 
                     // 2) Sculpted 4-Ridge Plowed Top Surface (aligned 1:1 with Tile 34's 4px furrow rows!)
-                    if (isOpaqueFull(nbU)) {
+                    const bool farmTopCovered = isOpaqueSolid(nbU) && isFullBlock(nbU) && !isTilledFarmland(nbU) && !isScaffold(nbU) &&
+                                                (isHalfYShifted(nbU) == farmShifted);
+                    if (farmTopCovered) {
                         // Covered by a full solid block above: simple flat cap at trough floor
                         emitFarmQuad(
-                            basePos + glm::vec3{0.0f, kTroughY, 1.0f},
-                            basePos + glm::vec3{1.0f, kTroughY, 1.0f},
-                            basePos + glm::vec3{1.0f, kTroughY, 0.0f},
-                            basePos + glm::vec3{0.0f, kTroughY, 0.0f},
+                            farmBase + glm::vec3{0.0f, kTroughY, 1.0f},
+                            farmBase + glm::vec3{1.0f, kTroughY, 1.0f},
+                            farmBase + glm::vec3{1.0f, kTroughY, 0.0f},
+                            farmBase + glm::vec3{0.0f, kTroughY, 0.0f},
                             toTopUv(0.0f, 1.0f), toTopUv(1.0f, 1.0f), toTopUv(1.0f, 0.0f), toTopUv(0.0f, 0.0f),
                             {0.0f, 1.0f, 0.0f},
                             dirtSideTint, dirtSideTint, dirtSideTint, dirtSideTint,
@@ -800,8 +829,8 @@ ChunkMeshData buildChunkMesh(
                     }
 
                     // Border contact AO against taller adjacent blocks (Grass/Sand/Dirt/Stone rim!)
-                    const auto isTallerWall = [](BlockId nb) noexcept -> bool {
-                        return isSolidBlock(nb) && !isLeafBlock(nb) && blockLocalBounds(nb).maxY > 0.96f;
+                    const auto isTallerWall = [farmYOff](BlockId nb) noexcept -> bool {
+                        return isSolidBlock(nb) && !isLeafBlock(nb) && blockLocalBounds(nb).maxY > farmYOff + 0.96f;
                     };
                     const bool wallW = isTallerWall(nbW) || isSolidBlock(sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x - 1, y + 1, z, skipPtr));
                     const bool wallE = isTallerWall(nbE) || isSolidBlock(sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x + 1, y + 1, z, skipPtr));
@@ -829,8 +858,8 @@ ChunkMeshData buildChunkMesh(
                     };
 
                     constexpr std::array<f32, 3> kXs{{0.0f, 0.5f, 1.0f}};
-                    const bool capE = !isOpaqueFull(nbE) && !isTilledFarmland(nbE);
-                    const bool capW = !isOpaqueFull(nbW) && !isTilledFarmland(nbW);
+                    const bool capE = !sideOccluded(nbE);
+                    const bool capW = !sideOccluded(nbW);
 
                     for (i32 r = 0; r < 4; ++r) {
                         const f32 z0 = static_cast<f32>(r) * 0.25f;
@@ -857,10 +886,10 @@ ChunkMeshData buildChunkMesh(
                                 f32 ya0, f32 ya1, f32 yb0, f32 yb1,
                                 const glm::vec3& ca, const glm::vec3& cb,
                                 f32 baseAoA, f32 baseAoB) {
-                                const glm::vec3 p0 = basePos + glm::vec3{x0, yb0, zb};
-                                const glm::vec3 p1 = basePos + glm::vec3{x1, yb1, zb};
-                                const glm::vec3 p2 = basePos + glm::vec3{x1, ya1, za};
-                                const glm::vec3 p3 = basePos + glm::vec3{x0, ya0, za};
+                                const glm::vec3 p0 = farmBase + glm::vec3{x0, yb0, zb};
+                                const glm::vec3 p1 = farmBase + glm::vec3{x1, yb1, zb};
+                                const glm::vec3 p2 = farmBase + glm::vec3{x1, ya1, za};
+                                const glm::vec3 p3 = farmBase + glm::vec3{x0, ya0, za};
                                 const glm::vec3 n1 = glm::cross(p1 - p0, p2 - p0);
                                 const glm::vec3 n2 = glm::cross(p2 - p0, p3 - p0);
                                 const glm::vec3 nSum = n1 + n2;
@@ -892,10 +921,10 @@ ChunkMeshData buildChunkMesh(
                         if (capE) {
                             const f32 yEnd = ys[2];
                             emitFarmQuad(
-                                basePos + glm::vec3{1.0f, kTroughY, z4},
-                                basePos + glm::vec3{1.0f, kTroughY, z1},
-                                basePos + glm::vec3{1.0f, yEnd,     z2},
-                                basePos + glm::vec3{1.0f, yEnd,     z3},
+                                farmBase + glm::vec3{1.0f, kTroughY, z4},
+                                farmBase + glm::vec3{1.0f, kTroughY, z1},
+                                farmBase + glm::vec3{1.0f, yEnd,     z2},
+                                farmBase + glm::vec3{1.0f, yEnd,     z3},
                                 toDirtUv(1.0f - z4, 0.14f), toDirtUv(1.0f - z1, 0.14f),
                                 toDirtUv(1.0f - z2, 0.02f), toDirtUv(1.0f - z3, 0.02f),
                                 {1.0f, 0.0f, 0.0f},
@@ -905,10 +934,10 @@ ChunkMeshData buildChunkMesh(
                         if (capW) {
                             const f32 yEnd = ys[0];
                             emitFarmQuad(
-                                basePos + glm::vec3{0.0f, kTroughY, z1},
-                                basePos + glm::vec3{0.0f, kTroughY, z4},
-                                basePos + glm::vec3{0.0f, yEnd,     z3},
-                                basePos + glm::vec3{0.0f, yEnd,     z2},
+                                farmBase + glm::vec3{0.0f, kTroughY, z1},
+                                farmBase + glm::vec3{0.0f, kTroughY, z4},
+                                farmBase + glm::vec3{0.0f, yEnd,     z3},
+                                farmBase + glm::vec3{0.0f, yEnd,     z2},
                                 toDirtUv(z1, 0.14f), toDirtUv(z4, 0.14f),
                                 toDirtUv(z3, 0.02f), toDirtUv(z2, 0.02f),
                                 {-1.0f, 0.0f, 0.0f},
@@ -942,45 +971,45 @@ ChunkMeshData buildChunkMesh(
 
                         // Clod Top (+Y)
                         emitFarmQuad(
-                            basePos + glm::vec3{cx - tw, yTop, cz + td},
-                            basePos + glm::vec3{cx + tw, yTop, cz + td},
-                            basePos + glm::vec3{cx + tw, yTop, cz - td},
-                            basePos + glm::vec3{cx - tw, yTop, cz - td},
+                            farmBase + glm::vec3{cx - tw, yTop, cz + td},
+                            farmBase + glm::vec3{cx + tw, yTop, cz + td},
+                            farmBase + glm::vec3{cx + tw, yTop, cz - td},
+                            farmBase + glm::vec3{cx - tw, yTop, cz - td},
                             toDirtUv(u0, v1), toDirtUv(u1, v1), toDirtUv(u1, v0), toDirtUv(u0, v0),
                             {0.0f, 1.0f, 0.0f}, ccTop, ccTop, ccTop, ccTop, 1.0f, 1.0f, 1.0f, 1.0f);
                         // Clod +Z sloped side
                         emitFarmQuad(
-                            basePos + glm::vec3{cx - hw, yBase, cz + hd},
-                            basePos + glm::vec3{cx + hw, yBase, cz + hd},
-                            basePos + glm::vec3{cx + tw, yTop,  cz + td},
-                            basePos + glm::vec3{cx - tw, yTop,  cz + td},
+                            farmBase + glm::vec3{cx - hw, yBase, cz + hd},
+                            farmBase + glm::vec3{cx + hw, yBase, cz + hd},
+                            farmBase + glm::vec3{cx + tw, yTop,  cz + td},
+                            farmBase + glm::vec3{cx - tw, yTop,  cz + td},
                             toDirtUv(u0, v1), toDirtUv(u1, v1), toDirtUv(u1, v0), toDirtUv(u0, v0),
                             glm::normalize(glm::vec3{0.0f, 0.35f, 0.94f}),
                             ccSide, ccSide, ccTop, ccTop, 0.80f, 0.80f, 0.96f, 0.96f);
                         // Clod -Z sloped side
                         emitFarmQuad(
-                            basePos + glm::vec3{cx + hw, yBase, cz - hd},
-                            basePos + glm::vec3{cx - hw, yBase, cz - hd},
-                            basePos + glm::vec3{cx - tw, yTop,  cz - td},
-                            basePos + glm::vec3{cx + tw, yTop,  cz - td},
+                            farmBase + glm::vec3{cx + hw, yBase, cz - hd},
+                            farmBase + glm::vec3{cx - hw, yBase, cz - hd},
+                            farmBase + glm::vec3{cx - tw, yTop,  cz - td},
+                            farmBase + glm::vec3{cx + tw, yTop,  cz - td},
                             toDirtUv(u0, v1), toDirtUv(u1, v1), toDirtUv(u1, v0), toDirtUv(u0, v0),
                             glm::normalize(glm::vec3{0.0f, 0.35f, -0.94f}),
                             ccSide, ccSide, ccTop, ccTop, 0.80f, 0.80f, 0.96f, 0.96f);
                         // Clod +X sloped side
                         emitFarmQuad(
-                            basePos + glm::vec3{cx + hw, yBase, cz + hd},
-                            basePos + glm::vec3{cx + hw, yBase, cz - hd},
-                            basePos + glm::vec3{cx + tw, yTop,  cz - td},
-                            basePos + glm::vec3{cx + tw, yTop,  cz + td},
+                            farmBase + glm::vec3{cx + hw, yBase, cz + hd},
+                            farmBase + glm::vec3{cx + hw, yBase, cz - hd},
+                            farmBase + glm::vec3{cx + tw, yTop,  cz - td},
+                            farmBase + glm::vec3{cx + tw, yTop,  cz + td},
                             toDirtUv(u0, v1), toDirtUv(u1, v1), toDirtUv(u1, v0), toDirtUv(u0, v0),
                             glm::normalize(glm::vec3{0.94f, 0.35f, 0.0f}),
                             ccSide, ccSide, ccTop, ccTop, 0.80f, 0.80f, 0.96f, 0.96f);
                         // Clod -X sloped side
                         emitFarmQuad(
-                            basePos + glm::vec3{cx - hw, yBase, cz - hd},
-                            basePos + glm::vec3{cx - hw, yBase, cz + hd},
-                            basePos + glm::vec3{cx - tw, yTop,  cz + td},
-                            basePos + glm::vec3{cx - tw, yTop,  cz - td},
+                            farmBase + glm::vec3{cx - hw, yBase, cz - hd},
+                            farmBase + glm::vec3{cx - hw, yBase, cz + hd},
+                            farmBase + glm::vec3{cx - tw, yTop,  cz + td},
+                            farmBase + glm::vec3{cx - tw, yTop,  cz - td},
                             toDirtUv(u0, v1), toDirtUv(u1, v1), toDirtUv(u1, v0), toDirtUv(u0, v0),
                             glm::normalize(glm::vec3{-0.94f, 0.35f, 0.0f}),
                             ccSide, ccSide, ccTop, ccTop, 0.80f, 0.80f, 0.96f, 0.96f);
@@ -1002,13 +1031,18 @@ ChunkMeshData buildChunkMesh(
                     const BlockId nbD  = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x,     y - 1, z,     skipPtr);
                     const BlockId nbNW = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x - 1, y,     z - 1, skipPtr);
 
-                    const bool hasN  = isScaffold(nbN);
-                    const bool hasS  = isScaffold(nbS);
-                    const bool hasW  = isScaffold(nbW);
-                    const bool hasE  = isScaffold(nbE);
-                    const bool hasU  = isScaffold(nbU);
-                    const bool hasD  = isScaffold(nbD);
-                    const bool hasNW = isScaffold(nbNW);
+                    const f32 scafYOff = blockYOffset(id);
+                    const bool scafShifted = isHalfYShifted(id);
+                    const auto sameScaf = [scafShifted](BlockId nb) noexcept -> bool {
+                        return isScaffold(nb) && (isHalfYShifted(nb) == scafShifted);
+                    };
+                    const bool hasN  = sameScaf(nbN);
+                    const bool hasS  = sameScaf(nbS);
+                    const bool hasW  = sameScaf(nbW);
+                    const bool hasE  = sameScaf(nbE);
+                    const bool hasU  = sameScaf(nbU);
+                    const bool hasD  = sameScaf(nbD);
+                    const bool hasNW = sameScaf(nbNW);
                     const bool anyHoriz = hasN || hasS || hasW || hasE;
                     const bool supportedBelow = hasD || isSolidBlock(nbD);
                     const bool isCantilever = !supportedBelow && anyHoriz;
@@ -1070,7 +1104,7 @@ ChunkMeshData buildChunkMesh(
 
                         auto xformPt = [&](f32 px, f32 py, f32 pz) noexcept -> glm::vec3 {
                             const glm::vec3 p = rotVec(glm::vec3{px, py, pz} - bbOrigin) + bbOrigin;
-                            return basePos + glm::vec3{(p.x + 8.0f) * (1.0f / 16.0f), p.y * (1.0f / 16.0f), (p.z + 8.0f) * (1.0f / 16.0f)};
+                            return basePos + glm::vec3{(p.x + 8.0f) * (1.0f / 16.0f), p.y * (1.0f / 16.0f) + scafYOff, (p.z + 8.0f) * (1.0f / 16.0f)};
                         };
 
                         const glm::vec3 szPx = bbTo - bbFrom;
@@ -1268,7 +1302,7 @@ ChunkMeshData buildChunkMesh(
                         const BlockId bS = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, sx, sy, sz + 1);
                         const BlockId bW = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, sx - 1, sy, sz);
                         const BlockId bE = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, sx + 1, sy, sz);
-                        const BlockBoxList pb = resolvePillarBoxes(bN, bS, bW, bE);
+                        const BlockBoxList pb = resolvePillarBoxes(bid, bN, bS, bW, bE);
                         for (u8 i = 0; i < pb.count; ++i) {
                             list.push(pb.boxes[i]);
                         }
@@ -1279,7 +1313,8 @@ ChunkMeshData buildChunkMesh(
                         const BlockId bE = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, sx + 1, sy, sz);
                         return buildStairMeshBoxes(bid, resolveDirectionalCorner(bid, bN, bS, bW, bE));
                     } else if (isTilledFarmland(bid)) {
-                        list.push(BlockLocalBounds{0.0f, 0.0f, 0.0f, 1.0f, 0.840f, 1.0f});
+                        const f32 fOff = blockYOffset(bid);
+                        list.push(BlockLocalBounds{0.0f, fOff, 0.0f, 1.0f, 0.840f + fOff, 1.0f});
                     } else if (isScaffold(bid)) {
                         // Open-frame medieval scaffolding never occludes neighboring block faces!
                     } else {
@@ -1318,11 +1353,15 @@ ChunkMeshData buildChunkMesh(
                                 culled = isFaceOccludedByNeighbor(sb, BlockLocalBounds{0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f}, f);
                             } else if (isRoof(nb)) {
                                 if (f == 0) {
-                                    culled = isFaceOccludedByNeighbor(sb, BlockLocalBounds{0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f}, 0);
+                                    const f32 nbOff = blockYOffset(nb);
+                                    culled = isFaceOccludedByNeighbor(sb, BlockLocalBounds{0.0f, nbOff, 0.0f, 1.0f, 1.0f + nbOff, 1.0f}, 0);
                                 }
                             } else if (((isWall(id) && (isWall(nb) || isPillar(nb))) ||
-                                        (isPillar(id) && isWall(nb))) && f >= 2) {
-                                culled = isFaceOccludedByNeighbor(sb, BlockLocalBounds{0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f}, f);
+                                        (isPillar(id) && isWall(nb))) &&
+                                       f >= 2 &&
+                                       isHalfYShifted(id) == isHalfYShifted(nb)) {
+                                const f32 nbOff = blockYOffset(nb);
+                                culled = isFaceOccludedByNeighbor(sb, BlockLocalBounds{0.0f, nbOff, 0.0f, 1.0f, 1.0f + nbOff, 1.0f}, f);
                             } else {
                                 const MeshBoxList nbBoxes = resolveBoxesAt(nx, ny, nz, nb);
                                 for (u8 nbi = 0U; nbi < nbBoxes.count; ++nbi) {
@@ -1356,7 +1395,7 @@ ChunkMeshData buildChunkMesh(
                         // Internal faces (recessed inside the voxel) sample AO from same-level neighbors protruding past this plane
                         const bool isBoundaryFace =
                             (f == 0 && sb.maxY >= 0.999f) ||
-                            (f == 1 && sb.minY <= 0.001f) ||
+                            (f == 1 && std::abs(sb.minY) <= 0.001f) ||
                             (f == 2 && sb.maxZ >= 0.999f) ||
                             (f == 3 && sb.minZ <= 0.001f) ||
                             (f == 4 && sb.maxX >= 0.999f) ||

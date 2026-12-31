@@ -15,6 +15,7 @@ enum class GroundPropKind : u8 {
     Cobblestone = 0,
     Stick = 1,
     Flint = 2,
+    CopperBit = 3,
 };
 
 inline constexpr std::size_t kGroundPropVariants = 4U;

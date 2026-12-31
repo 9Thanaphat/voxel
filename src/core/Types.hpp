@@ -66,9 +66,10 @@ enum class BlockId : u16 {
     CypressLog = 41,     // Fluted ashy-tan swamp cypress trunk
     DeadwoodLog = 42,    // Sun-bleached weathered silver-grey deadwood trunk
     Scaffold = 43,       // Modular medieval rope-lashed timber scaffolding (auto-connects 6-way!)
+    CopperOre = 44,      // Native copper ore veins embedded in shallow bedrock strata
 };
 
-inline constexpr u8 kMaxBlockId = 43U;
+inline constexpr u8 kMaxBlockId = 44U;
 
 enum class GameMode : u8 {
     Survival = 0,
@@ -104,10 +105,12 @@ enum class BlockShape : u8 {
     Pillar = 21,        // Centered 0.75m square architectural column; bridges seamlessly into adjacent Walls!
 };
 
-/// Bits 0..7 store Base Material ID (0..255); Bits 8..15 store BlockShape (0..255).
+/// Bits 0..7 store Base Material ID (0..255); Bits 8..14 store BlockShape (0..127);
+/// Bit 15 (0x8000) stores Half-Y Vertical Shift (-0.5m) so ANY block can sit flush on top of a Bottom Slab!
 constexpr u16 kBaseBlockMask = 0x00FFU;
 constexpr u16 kShapeShift = 8U;
-constexpr u16 kShapeMask = 0xFF00U;
+constexpr u16 kShapeMask = 0x7F00U;
+constexpr u16 kHalfYOffsetMask = 0x8000U;
 constexpr i32 kPlacementModeCount = 7;
 
 [[nodiscard]] constexpr const char* blockName(BlockId id) noexcept {
@@ -156,6 +159,7 @@ constexpr i32 kPlacementModeCount = 7;
         case BlockId::CypressLog:        return "CYPRESS LOG";
         case BlockId::DeadwoodLog:       return "DEADWOOD LOG";
         case BlockId::Scaffold:          return "SCAFFOLD";
+        case BlockId::CopperOre:         return "COPPER ORE";
     }
     return "UNKNOWN";
 }
@@ -233,6 +237,25 @@ inline constexpr std::size_t kBiomeCount = 18U;
     }
 }
 
+[[nodiscard]] constexpr bool isHalfYShifted(BlockId id) noexcept {
+    return isSolidBlock(id) && ((static_cast<u16>(id) & kHalfYOffsetMask) != 0U);
+}
+
+[[nodiscard]] constexpr BlockId makeHalfYShifted(BlockId id) noexcept {
+    if (!isSolidBlock(id)) {
+        return BlockId::Air;
+    }
+    return static_cast<BlockId>(static_cast<u16>(id) | kHalfYOffsetMask);
+}
+
+[[nodiscard]] constexpr BlockId clearHalfYShift(BlockId id) noexcept {
+    return static_cast<BlockId>(static_cast<u16>(id) & static_cast<u16>(~kHalfYOffsetMask));
+}
+
+[[nodiscard]] constexpr f32 blockYOffset(BlockId id) noexcept {
+    return isHalfYShifted(id) ? -0.5f : 0.0f;
+}
+
 [[nodiscard]] constexpr BlockShape blockShape(BlockId id) noexcept {
     if (!isSolidBlock(id)) {
         return BlockShape::Full;
@@ -249,7 +272,8 @@ inline constexpr std::size_t kBiomeCount = 18U;
         return BlockId::Air;
     }
     return static_cast<BlockId>(
-        static_cast<u16>(base) | (static_cast<u16>(shape) << kShapeShift));
+        static_cast<u16>(base) |
+        ((static_cast<u16>(shape) << kShapeShift) & kShapeMask));
 }
 
 [[nodiscard]] constexpr bool isSlab(BlockId id) noexcept {
@@ -460,23 +484,24 @@ enum class CornerKind : u8 {
     if (!isSolidBlock(id)) {
         return BlockLocalBounds{0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
     }
+    const f32 yOff = blockYOffset(id);
     if (isTilledFarmland(id)) {
-        return {0.0f, 0.0f, 0.0f, 1.0f, 0.94f, 1.0f};
+        return {0.0f, yOff, 0.0f, 1.0f, 0.94f + yOff, 1.0f};
     }
     if (isScaffold(id) && blockShape(id) == BlockShape::Full) {
-        return {0.0f, 0.0f, 0.0f, 1.0f, 0.96f, 1.0f};
+        return {0.0f, yOff, 0.0f, 1.0f, 0.96f + yOff, 1.0f};
     }
     switch (blockShape(id)) {
-        case BlockShape::Full:          return {0.0f,  0.0f, 0.0f,  1.0f,  1.0f, 1.0f};
-        case BlockShape::SlabBottom:    return {0.0f,  0.0f, 0.0f,  1.0f,  0.5f, 1.0f};
-        case BlockShape::SlabTop:       return {0.0f,  0.5f, 0.0f,  1.0f,  1.0f, 1.0f};
-        case BlockShape::WallX:         return {0.0f,  0.0f, 0.25f, 1.0f,  1.0f, 0.75f};
-        case BlockShape::WallZ:         return {0.25f, 0.0f, 0.0f,  0.75f, 1.0f, 1.0f};
-        case BlockShape::VertSlabNorth: return {0.0f,  0.0f, 0.0f,  1.0f,  1.0f, 0.5f};
-        case BlockShape::VertSlabSouth: return {0.0f,  0.0f, 0.5f,  1.0f,  1.0f, 1.0f};
-        case BlockShape::VertSlabWest:  return {0.0f,  0.0f, 0.0f,  0.5f,  1.0f, 1.0f};
-        case BlockShape::VertSlabEast:  return {0.5f,  0.0f, 0.0f,  1.0f,  1.0f, 1.0f};
-        case BlockShape::Pillar:        return {0.125f, 0.0f, 0.125f, 0.875f, 1.0f, 0.875f};
+        case BlockShape::Full:          return {0.0f,   0.0f + yOff, 0.0f,   1.0f,  1.0f + yOff, 1.0f};
+        case BlockShape::SlabBottom:    return {0.0f,   0.0f + yOff, 0.0f,   1.0f,  0.5f + yOff, 1.0f};
+        case BlockShape::SlabTop:       return {0.0f,   0.5f + yOff, 0.0f,   1.0f,  1.0f + yOff, 1.0f};
+        case BlockShape::WallX:         return {0.0f,   0.0f + yOff, 0.25f,  1.0f,  1.0f + yOff, 0.75f};
+        case BlockShape::WallZ:         return {0.25f,  0.0f + yOff, 0.0f,   0.75f, 1.0f + yOff, 1.0f};
+        case BlockShape::VertSlabNorth: return {0.0f,   0.0f + yOff, 0.0f,   1.0f,  1.0f + yOff, 0.5f};
+        case BlockShape::VertSlabSouth: return {0.0f,   0.0f + yOff, 0.5f,   1.0f,  1.0f + yOff, 1.0f};
+        case BlockShape::VertSlabWest:  return {0.0f,   0.0f + yOff, 0.0f,   0.5f,  1.0f + yOff, 1.0f};
+        case BlockShape::VertSlabEast:  return {0.5f,   0.0f + yOff, 0.0f,   1.0f,  1.0f + yOff, 1.0f};
+        case BlockShape::Pillar:        return {0.125f, 0.0f + yOff, 0.125f, 0.875f, 1.0f + yOff, 0.875f};
         case BlockShape::StairNorth:
         case BlockShape::StairSouth:
         case BlockShape::StairWest:
@@ -489,9 +514,9 @@ enum class CornerKind : u8 {
         case BlockShape::RoofSouth:
         case BlockShape::RoofWest:
         case BlockShape::RoofEast:
-            return {0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f};
+            return {0.0f, yOff, 0.0f, 1.0f, 1.0f + yOff, 1.0f};
     }
-    return {0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f};
+    return {0.0f, yOff, 0.0f, 1.0f, 1.0f + yOff, 1.0f};
 }
 
 /// Returns cardinal horizontal facing (fx, fz) toward the HIGH back side for Stair or Roof shapes.
@@ -519,11 +544,21 @@ constexpr void directionalFacingXZ(BlockShape shape, i32& outFx, i32& outFz) noe
 }
 
 /// Returns true when a Wall should automatically connect its arm to horizontal neighbor `nb` at (dirX, dirZ).
-[[nodiscard]] constexpr bool wallConnectsToNeighbor(BlockId nb, i32 dirX, i32 dirZ) noexcept {
+[[nodiscard]] constexpr bool wallConnectsToNeighbor(
+    BlockId wallId,
+    BlockId nb,
+    i32 dirX,
+    i32 dirZ) noexcept {
     if (!isSolidBlock(nb)) {
         return false;
     }
-    if (isWall(nb) || isPillar(nb) || isFullBlock(nb)) {
+    if (isFullBlock(nb)) {
+        return true;
+    }
+    if (isHalfYShifted(wallId) != isHalfYShifted(nb)) {
+        return false;
+    }
+    if (isWall(nb) || isPillar(nb)) {
         return true;
     }
     if (isVertSlab(nb)) {
@@ -536,6 +571,10 @@ constexpr void directionalFacingXZ(BlockShape shape, i32& outFx, i32& outFz) noe
     return false;
 }
 
+[[nodiscard]] constexpr bool wallConnectsToNeighbor(BlockId nb, i32 dirX, i32 dirZ) noexcept {
+    return wallConnectsToNeighbor(makeWall(BlockId::Stone, false), nb, dirX, dirZ);
+}
+
 /// Resolves exact non-overlapping sub-boxes for a Wall block with automatic L-corner, T-junction, and +-cross joining!
 [[nodiscard]] constexpr BlockBoxList resolveWallBoxes(
     BlockId wallId,
@@ -544,10 +583,12 @@ constexpr void directionalFacingXZ(BlockShape shape, i32& outFx, i32& outFz) noe
     BlockId nbW,
     BlockId nbE) noexcept {
     BlockBoxList out{};
-    const bool cN = wallConnectsToNeighbor(nbN, 0, -1);
-    const bool cS = wallConnectsToNeighbor(nbS, 0,  1);
-    const bool cW = wallConnectsToNeighbor(nbW, -1, 0);
-    const bool cE = wallConnectsToNeighbor(nbE,  1, 0);
+    const f32 y0 = blockYOffset(wallId);
+    const f32 y1 = 1.0f + y0;
+    const bool cN = wallConnectsToNeighbor(wallId, nbN, 0, -1);
+    const bool cS = wallConnectsToNeighbor(wallId, nbS, 0,  1);
+    const bool cW = wallConnectsToNeighbor(wallId, nbW, -1, 0);
+    const bool cE = wallConnectsToNeighbor(wallId, nbE,  1, 0);
     const bool hasX = cW || cE;
     const bool hasZ = cN || cS;
 
@@ -558,37 +599,52 @@ constexpr void directionalFacingXZ(BlockShape shape, i32& outFx, i32& outFz) noe
     }
     if (hasX && !hasZ) {
         // Pure X run (straight or end-cap)
-        out.push(BlockLocalBounds{0.0f, 0.0f, 0.25f, 1.0f, 1.0f, 0.75f});
+        out.push(BlockLocalBounds{0.0f, y0, 0.25f, 1.0f, y1, 0.75f});
         return out;
     }
     if (!hasX && hasZ) {
         // Pure Z run (straight or end-cap)
-        out.push(BlockLocalBounds{0.25f, 0.0f, 0.0f, 0.75f, 1.0f, 1.0f});
+        out.push(BlockLocalBounds{0.25f, y0, 0.0f, 0.75f, y1, 1.0f});
         return out;
     }
 
     // L-corner, T-junction, or +-cross: center core + ONLY connected arms (zero overhang!)
-    out.push(BlockLocalBounds{0.25f, 0.0f, 0.25f, 0.75f, 1.0f, 0.75f});
-    if (cN) out.push(BlockLocalBounds{0.25f, 0.0f, 0.00f, 0.75f, 1.0f, 0.25f});
-    if (cS) out.push(BlockLocalBounds{0.25f, 0.0f, 0.75f, 0.75f, 1.0f, 1.00f});
-    if (cW) out.push(BlockLocalBounds{0.00f, 0.0f, 0.25f, 0.25f, 1.0f, 0.75f});
-    if (cE) out.push(BlockLocalBounds{0.75f, 0.0f, 0.25f, 1.00f, 1.0f, 0.75f});
+    out.push(BlockLocalBounds{0.25f, y0, 0.25f, 0.75f, y1, 0.75f});
+    if (cN) out.push(BlockLocalBounds{0.25f, y0, 0.00f, 0.75f, y1, 0.25f});
+    if (cS) out.push(BlockLocalBounds{0.25f, y0, 0.75f, 0.75f, y1, 1.00f});
+    if (cW) out.push(BlockLocalBounds{0.00f, y0, 0.25f, 0.25f, y1, 0.75f});
+    if (cE) out.push(BlockLocalBounds{0.75f, y0, 0.25f, 1.00f, y1, 0.75f});
     return out;
 }
 
 /// Resolves sub-boxes for a Pillar (0.75m square column) + automatic 0.5m bridge arms into any adjacent Wall!
 [[nodiscard]] constexpr BlockBoxList resolvePillarBoxes(
+    BlockId pillarId,
     BlockId nbN,
     BlockId nbS,
     BlockId nbW,
     BlockId nbE) noexcept {
     BlockBoxList out{};
-    out.push(BlockLocalBounds{0.125f, 0.0f, 0.125f, 0.875f, 1.0f, 0.875f});
-    if (isWall(nbN)) out.push(BlockLocalBounds{0.25f, 0.0f, 0.000f, 0.75f, 1.0f, 0.125f});
-    if (isWall(nbS)) out.push(BlockLocalBounds{0.25f, 0.0f, 0.875f, 0.75f, 1.0f, 1.000f});
-    if (isWall(nbW)) out.push(BlockLocalBounds{0.000f, 0.0f, 0.25f, 0.125f, 1.0f, 0.75f});
-    if (isWall(nbE)) out.push(BlockLocalBounds{0.875f, 0.0f, 0.25f, 1.000f, 1.0f, 0.75f});
+    const f32 y0 = blockYOffset(pillarId);
+    const f32 y1 = 1.0f + y0;
+    const bool shifted = isHalfYShifted(pillarId);
+    auto wallMatch = [shifted](BlockId nb) noexcept -> bool {
+        return isWall(nb) && (isHalfYShifted(nb) == shifted);
+    };
+    out.push(BlockLocalBounds{0.125f, y0, 0.125f, 0.875f, y1, 0.875f});
+    if (wallMatch(nbN)) out.push(BlockLocalBounds{0.25f, y0, 0.000f, 0.75f, y1, 0.125f});
+    if (wallMatch(nbS)) out.push(BlockLocalBounds{0.25f, y0, 0.875f, 0.75f, y1, 1.000f});
+    if (wallMatch(nbW)) out.push(BlockLocalBounds{0.000f, y0, 0.25f, 0.125f, y1, 0.75f});
+    if (wallMatch(nbE)) out.push(BlockLocalBounds{0.875f, y0, 0.25f, 1.000f, y1, 0.75f});
     return out;
+}
+
+[[nodiscard]] constexpr BlockBoxList resolvePillarBoxes(
+    BlockId nbN,
+    BlockId nbS,
+    BlockId nbW,
+    BlockId nbE) noexcept {
+    return resolvePillarBoxes(makePillar(BlockId::Stone), nbN, nbS, nbW, nbE);
 }
 
 /// Resolves Outer/Inner corner joining for Stairs (matching top/bottom) and Pitched Roofs!
@@ -604,7 +660,9 @@ constexpr void directionalFacingXZ(BlockShape shape, i32& outFx, i32& outFz) noe
         return CornerKind::Straight;
     }
     const bool topStair = isTopStair(id);
+    const bool shifted = isHalfYShifted(id);
     auto sameFamily = [&](BlockId nb) noexcept -> bool {
+        if (isHalfYShifted(nb) != shifted) return false;
         if (roofMode) return isRoof(nb);
         return topStair ? isTopStair(nb) : isBottomStair(nb);
     };
@@ -729,10 +787,11 @@ constexpr void localXZToDirectionalUv(BlockShape shape, f32 lx, f32 lz, f32& out
     BlockBoxList out{};
     const BlockShape sh = blockShape(id);
     const bool inv = isTopStair(id);
-    const f32 baseY0 = inv ? 0.5f : 0.0f;
-    const f32 baseY1 = inv ? 1.0f : 0.5f;
-    const f32 stepY0 = inv ? 0.0f : 0.5f;
-    const f32 stepY1 = inv ? 0.5f : 1.0f;
+    const f32 yOff = blockYOffset(id);
+    const f32 baseY0 = (inv ? 0.5f : 0.0f) + yOff;
+    const f32 baseY1 = (inv ? 1.0f : 0.5f) + yOff;
+    const f32 stepY0 = (inv ? 0.0f : 0.5f) + yOff;
+    const f32 stepY1 = (inv ? 0.5f : 1.0f) + yOff;
 
     out.push(BlockLocalBounds{0.0f, baseY0, 0.0f, 1.0f, baseY1, 1.0f});
     switch (corner) {

@@ -72,11 +72,12 @@ struct SkeletonBuilder {
 
         const glm::vec3 end = start + (fullEnd - start) * progress;
         const f32 girthScale = 0.32f + 0.68f * progress;
+        const f32 thickMul = (depth == 0U) ? 1.62f : ((depth == 1U) ? 1.48f : 1.32f);
         skeleton.branches.push_back(TreeBranchSegment{
             start,
             end,
-            radiusStart * girthScale * scale,
-            radiusEnd * (0.25f + 0.75f * progress) * scale,
+            radiusStart * girthScale * thickMul * scale,
+            radiusEnd * (0.25f + 0.75f * progress) * thickMul * scale,
             depth,
             phase,
         });
@@ -101,7 +102,7 @@ struct SkeletonBuilder {
         skeleton.foliage.push_back(TreeFoliageCluster{
             center,
             glm::vec3{0.0f},
-            radius * sizeProgress * scale,
+            radius * sizeProgress * 1.15f * scale,
             rotationRad,
             shade,
             variant,
@@ -165,28 +166,28 @@ struct SkeletonBuilder {
 
     u64 rng = splitMix64(static_cast<u64>(treeSeed));
     const f32 leanYaw = nextRange(rng, 0.0f, kTwoPi);
-    const f32 leanMag = nextRange(rng, 0.14f, 0.36f);
-    const f32 trunkHeight = nextRange(rng, 3.15f, 3.85f);
+    const f32 leanMag = nextRange(rng, 0.16f, 0.42f);
+    const f32 trunkHeight = nextRange(rng, 5.20f, 6.70f); // Tall realistic forest Oak trunk before crown fork
 
     const glm::vec3 leanDir = radialDir(leanYaw, 0.0f);
     const glm::vec3 perpDir{-leanDir.z, 0.0f, leanDir.x};
     const f32 swaySign = (nextFloat(rng) < 0.5f) ? -1.0f : 1.0f;
 
-    // 1. Grounded root flare + graceful subtle S-curve trunk
+    // 1. Grounded root flare + graceful slender S-curve forest trunk
     const glm::vec3 p0{0.0f, -0.06f * overallScale, 0.0f};
-    const glm::vec3 pRoot = b.scaled(leanDir * (leanMag * 0.18f) + glm::vec3{0.0f, 0.58f, 0.0f});
+    const glm::vec3 pRoot = b.scaled(leanDir * (leanMag * 0.18f) + glm::vec3{0.0f, 0.85f, 0.0f});
     const glm::vec3 pMid = b.scaled(
         leanDir * (leanMag * 0.72f) +
         perpDir * (swaySign * leanMag * 0.28f) +
-        glm::vec3{0.0f, trunkHeight * 0.54f, 0.0f});
+        glm::vec3{0.0f, trunkHeight * 0.56f, 0.0f});
     const glm::vec3 pCrownFork = b.scaled(
         leanDir * (leanMag * 0.95f) -
         perpDir * (swaySign * leanMag * 0.14f) +
         glm::vec3{0.0f, trunkHeight, 0.0f});
 
-    const glm::vec3 tRoot = b.addSegment(p0, pRoot, 0.38f, 0.27f, 0, 0, 0.0f, 0.22f, growth);
-    const glm::vec3 tMid = b.addSegment(tRoot, pMid, 0.27f, 0.22f, 0, 1, 0.06f, 0.34f, growth);
-    const glm::vec3 tTop = b.addSegment(tMid, pCrownFork, 0.22f, 0.16f, 0, 2, 0.14f, 0.46f, growth);
+    const glm::vec3 tRoot = b.addSegment(p0, pRoot, 0.30f, 0.21f, 0, 0, 0.0f, 0.22f, growth);
+    const glm::vec3 tMid = b.addSegment(tRoot, pMid, 0.21f, 0.165f, 0, 1, 0.06f, 0.34f, growth);
+    const glm::vec3 tTop = b.addSegment(tMid, pCrownFork, 0.165f, 0.12f, 0, 2, 0.14f, 0.46f, growth);
 
     const f32 mainTrunkRadius = b.skeleton.branches.empty()
         ? (0.26f * overallScale)
@@ -213,29 +214,29 @@ struct SkeletonBuilder {
         const f32 forkU = 0.68f + 0.30f * (fi / static_cast<f32>(std::max(limbCount - 1, 1)));
         const glm::vec3 forkOrigin = liveTrunkAt(forkU);
 
-        // Two-segment arching bough: rises steeply from fork, then arches outward
-        const f32 innerPitch = nextRange(rng, 0.52f, 0.84f);
-        const f32 innerLen = nextRange(rng, 0.92f, 1.32f);
-        const f32 outerPitch = std::max(0.14f, innerPitch - nextRange(rng, 0.24f, 0.42f));
+        // Two-segment reaching bough: rises gracefully from high fork, then arches wide
+        const f32 innerPitch = nextRange(rng, 0.56f, 0.88f);
+        const f32 innerLen = nextRange(rng, 1.18f, 1.65f);
+        const f32 outerPitch = std::max(0.18f, innerPitch - nextRange(rng, 0.24f, 0.42f));
         const f32 outerAzimuth = azimuth + nextRange(rng, -0.28f, 0.28f);
-        const f32 outerLen = nextRange(rng, 0.82f, 1.22f);
+        const f32 outerLen = nextRange(rng, 0.96f, 1.42f);
         const u8 phase = static_cast<u8>((i * 3 + static_cast<i32>(rng & 7U)) & 15);
 
         const f32 unlock1 = 0.20f + 0.03f * fi;
         const f32 mature1 = 0.58f + 0.04f * fi;
         const glm::vec3 elbowFull = forkOrigin + b.scaled(radialDir(azimuth, innerPitch) * innerLen);
         const glm::vec3 elbow = b.addSegment(
-            forkOrigin, elbowFull, 0.145f, 0.095f, 1, phase, unlock1, mature1, growth);
+            forkOrigin, elbowFull, 0.115f, 0.072f, 1, phase, unlock1, mature1, growth);
 
         const f32 unlock2 = 0.40f + 0.03f * fi;
         const f32 mature2 = 0.82f + 0.04f * fi;
         const glm::vec3 tipFull = elbow + b.scaled(radialDir(outerAzimuth, outerPitch) * outerLen);
         const glm::vec3 boughTip = b.addSegment(
-            elbow, tipFull, 0.095f, 0.045f, 1, phase, unlock2, mature2, growth);
+            elbow, tipFull, 0.072f, 0.034f, 1, phase, unlock2, mature2, growth);
 
-        // Cohesive billowing lobe mass over this bough (core volume + overlapping side puffs)
-        const glm::vec3 lobeCenter = glm::mix(elbow, boughTip, 0.72f) + b.scaled(glm::vec3{0.0f, 0.22f, 0.0f});
-        const f32 coreRadius = nextRange(rng, 1.05f, 1.30f);
+        // Cohesive billowing lobe mass over this bough (delicate multi-layered crown leaves)
+        const glm::vec3 lobeCenter = glm::mix(elbow, boughTip, 0.72f) + b.scaled(glm::vec3{0.0f, 0.26f, 0.0f});
+        const f32 coreRadius = nextRange(rng, 0.92f, 1.15f);
         b.addFoliage(
             lobeCenter,
             coreRadius,
@@ -296,15 +297,15 @@ struct SkeletonBuilder {
         }
     }
 
-    // 3. Central upper leader & crown dome so the top silhouette is full and organic
+    // 3. Central upper leader & towering crown dome so the silhouette is tall and organic
     const f32 leaderYaw = baseAzimuth + kGoldenAngle * 3.5f;
-    const glm::vec3 leaderFull = tTop + b.scaled(radialDir(leaderYaw, 1.08f) * nextRange(rng, 1.15f, 1.55f));
+    const glm::vec3 leaderFull = tTop + b.scaled(radialDir(leaderYaw, 1.16f) * nextRange(rng, 1.75f, 2.35f));
     const glm::vec3 leaderTip = b.addSegment(
-        tTop, leaderFull, 0.125f, 0.045f, 1, 5, 0.26f, 0.70f, growth);
+        tTop, leaderFull, 0.105f, 0.036f, 1, 5, 0.26f, 0.70f, growth);
 
     b.addFoliage(
-        glm::mix(tTop, leaderTip, 0.85f) + b.scaled(glm::vec3{0.0f, 0.24f, 0.0f}),
-        nextRange(rng, 1.15f, 1.38f),
+        glm::mix(tTop, leaderTip, 0.85f) + b.scaled(glm::vec3{0.0f, 0.28f, 0.0f}),
+        nextRange(rng, 1.02f, 1.24f),
         nextRange(rng, 0.0f, kTwoPi),
         1.03f,
         1,
@@ -315,10 +316,10 @@ struct SkeletonBuilder {
 
     for (i32 k = 0; k < 2; ++k) {
         const f32 crownAz = leaderYaw + static_cast<f32>(k) * 2.45f + 0.8f;
-        const glm::vec3 offset = b.scaled(radialDir(crownAz, 0.42f) * nextRange(rng, 0.55f, 0.85f));
+        const glm::vec3 offset = b.scaled(radialDir(crownAz, 0.48f) * nextRange(rng, 0.65f, 1.00f));
         b.addFoliage(
             leaderTip + offset,
-            nextRange(rng, 0.92f, 1.14f),
+            nextRange(rng, 0.84f, 1.04f),
             nextRange(rng, 0.0f, kTwoPi),
             nextRange(rng, 0.95f, 1.05f),
             static_cast<u8>((k + 2) & 3),
@@ -345,44 +346,44 @@ struct SkeletonBuilder {
 
     u64 rng = splitMix64(static_cast<u64>(treeSeed) ^ 0x9E3779B97F4A7C15ULL);
     const f32 leanYaw = nextRange(rng, 0.0f, kTwoPi);
-    const f32 leanMag = nextRange(rng, 0.06f, 0.22f);
-    const f32 totalHeight = nextRange(rng, 7.60f, 9.40f);
+    const f32 leanMag = nextRange(rng, 0.08f, 0.26f);
+    const f32 totalHeight = nextRange(rng, 11.40f, 14.40f); // Soaring realistic Pacific-NW Spruce/Pine height!
 
     const glm::vec3 leanDir = radialDir(leanYaw, 0.0f);
     const glm::vec3 p0{0.0f, -0.06f * ageScale, 0.0f};
-    const glm::vec3 p1 = b.scaled(leanDir * (leanMag * 0.15f) + glm::vec3{0.0f, totalHeight * 0.22f, 0.0f});
-    const glm::vec3 p2 = b.scaled(leanDir * (leanMag * 0.42f) + glm::vec3{0.0f, totalHeight * 0.50f, 0.0f});
-    const glm::vec3 p3 = b.scaled(leanDir * (leanMag * 0.74f) + glm::vec3{0.0f, totalHeight * 0.78f, 0.0f});
+    const glm::vec3 p1 = b.scaled(leanDir * (leanMag * 0.15f) + glm::vec3{0.0f, totalHeight * 0.24f, 0.0f});
+    const glm::vec3 p2 = b.scaled(leanDir * (leanMag * 0.42f) + glm::vec3{0.0f, totalHeight * 0.52f, 0.0f});
+    const glm::vec3 p3 = b.scaled(leanDir * (leanMag * 0.74f) + glm::vec3{0.0f, totalHeight * 0.80f, 0.0f});
     const glm::vec3 p4 = b.scaled(leanDir * leanMag + glm::vec3{0.0f, totalHeight, 0.0f});
 
-    const glm::vec3 t1 = b.addSegment(p0, p1, 0.30f, 0.23f, 0, 0, 0.0f, 0.18f, growth);
-    const glm::vec3 t2 = b.addSegment(t1, p2, 0.23f, 0.17f, 0, 1, 0.04f, 0.22f, growth);
-    const glm::vec3 t3 = b.addSegment(t2, p3, 0.17f, 0.10f, 0, 2, 0.08f, 0.26f, growth);
-    const glm::vec3 t4 = b.addSegment(t3, p4, 0.10f, 0.035f, 0, 3, 0.12f, 0.30f, growth);
+    const glm::vec3 t1 = b.addSegment(p0, p1, 0.24f, 0.18f, 0, 0, 0.0f, 0.18f, growth);
+    const glm::vec3 t2 = b.addSegment(t1, p2, 0.18f, 0.13f, 0, 1, 0.04f, 0.22f, growth);
+    const glm::vec3 t3 = b.addSegment(t2, p3, 0.13f, 0.075f, 0, 2, 0.08f, 0.26f, growth);
+    const glm::vec3 t4 = b.addSegment(t3, p4, 0.075f, 0.025f, 0, 3, 0.12f, 0.30f, growth);
 
     const f32 mainTrunkRadius = b.skeleton.branches.empty()
-        ? (0.24f * ageScale)
+        ? (0.20f * ageScale)
         : b.skeleton.branches.front().radiusEnd;
 
     auto liveTrunkAt = [&](f32 u) noexcept -> glm::vec3 {
-        if (u <= 0.22f) return glm::mix(p0, t1, u / 0.22f);
-        if (u <= 0.50f) return glm::mix(t1, t2, (u - 0.22f) / 0.28f);
-        if (u <= 0.78f) return glm::mix(t2, t3, (u - 0.50f) / 0.28f);
-        return glm::mix(t3, t4, std::clamp((u - 0.78f) / 0.22f, 0.0f, 1.0f));
+        if (u <= 0.24f) return glm::mix(p0, t1, u / 0.24f);
+        if (u <= 0.52f) return glm::mix(t1, t2, (u - 0.24f) / 0.28f);
+        if (u <= 0.80f) return glm::mix(t2, t3, (u - 0.52f) / 0.28f);
+        return glm::mix(t3, t4, std::clamp((u - 0.80f) / 0.20f, 0.0f, 1.0f));
     };
 
-    // 7 staggered conical tiers of drooping spruce boughs from 28% height up to 94%
-    constexpr i32 kTiers = 7;
+    // 10 staggered conical tiers from 33% height up to 96% -> cathedral bare lower trunks + crisp layered spires!
+    constexpr i32 kTiers = 10;
     const f32 baseYaw = nextRange(rng, 0.0f, kTwoPi);
 
     for (i32 tier = 0; tier < kTiers; ++tier) {
         const f32 tf = static_cast<f32>(tier) / static_cast<f32>(kTiers - 1); // 0 (bottom) .. 1 (top)
-        const f32 trunkU = 0.28f + tf * 0.66f + nextRange(rng, -0.015f, 0.015f);
+        const f32 trunkU = 0.33f + tf * 0.63f + nextRange(rng, -0.012f, 0.012f);
         const glm::vec3 anchor = liveTrunkAt(trunkU);
 
-        // Conical envelope with natural irregularity so it never looks like a geometric cone
-        const f32 coneEnvelope = std::pow(1.0f - tf * 0.78f, 1.05f);
-        const i32 boughsInTier = (tier < 3) ? 4 : 3;
+        // Slender tall conifer envelope with natural organic asymmetry
+        const f32 coneEnvelope = std::pow(1.0f - tf * 0.82f, 1.08f);
+        const i32 boughsInTier = (tier < 5) ? 4 : 3;
         const f32 tierYawOffset = baseYaw + static_cast<f32>(tier) * kGoldenAngle;
 
         // Unlock ALL tiers early (<= 0.22) so even young saplings have complete foliage to the top!
@@ -393,25 +394,25 @@ struct SkeletonBuilder {
             const f32 yaw = tierYawOffset +
                             (kTwoPi * static_cast<f32>(j)) / static_cast<f32>(boughsInTier) +
                             nextRange(rng, -0.28f, 0.28f);
-            // Real spruce/pine branches sweep outward and DROOP slightly downward!
-            const f32 droopPitch = -0.26f + tf * 0.22f + nextRange(rng, -0.07f, 0.07f);
-            const f32 boughLen = (1.82f * coneEnvelope + 0.22f) * nextRange(rng, 0.80f, 1.18f);
+            // Real spruce/pine branches sweep outward and droop gently downward
+            const f32 droopPitch = -0.24f + tf * 0.22f + nextRange(rng, -0.06f, 0.06f);
+            const f32 boughLen = (1.72f * coneEnvelope + 0.20f) * nextRange(rng, 0.82f, 1.18f);
             const u8 phase = static_cast<u8>((tier * 3 + j * 5) & 15);
 
             const glm::vec3 fullEnd = anchor + b.scaled(radialDir(yaw, droopPitch) * boughLen);
             const glm::vec3 tip = b.addSegment(
                 anchor,
                 fullEnd,
-                0.095f * coneEnvelope + 0.025f,
-                0.028f,
-                (tier >= 4) ? 2U : 1U,
+                0.075f * coneEnvelope + 0.020f,
+                0.022f,
+                (tier >= 6) ? 2U : 1U,
                 phase,
                 unlock,
                 mature,
                 growth);
 
             const f32 tierShade = 0.68f + 0.34f * tf;
-            const f32 clusterRadius = (0.98f * coneEnvelope + 0.36f) * nextRange(rng, 0.88f, 1.12f);
+            const f32 clusterRadius = (0.86f * coneEnvelope + 0.32f) * nextRange(rng, 0.88f, 1.12f);
 
             // Inner bough skirt hugging close to the trunk so the core is lush and never hollow
             if (tier < kTiers - 1) {
@@ -686,8 +687,8 @@ struct ColonizationNode {
     const f32 infDist = p.influenceDist * s;
     const f32 infDistSq = infDist * infDist;
     const f32 killDistSq = (p.killDist * s) * (p.killDist * s);
-    constexpr i32 kMaxIters = 26;
-    constexpr std::size_t kMaxNodes = 220U;
+    constexpr i32 kMaxIters = 34;
+    constexpr std::size_t kMaxNodes = 260U;
 
     for (i32 iter = 0; iter < kMaxIters && !attractors.empty() && nodes.size() < kMaxNodes; ++iter) {
         for (auto& n : nodes) {
@@ -762,15 +763,19 @@ struct ColonizationNode {
         const f32 selfArea = (nodes[i].childCount == 0) ? baseTip : pipeSum[i];
         nodes[i].radius = std::pow(std::max(selfArea, baseTip), 1.0f / p.pipeExponent);
         if (nodes[i].depth == 0U) {
-            // Give main trunks slightly fuller low-poly girth so trunks & stumps feel sturdy and matched
-            nodes[i].radius *= 1.16f;
+            // Substantial, sturdy woodland trunks & root collars
+            nodes[i].radius *= 1.68f;
+        } else if (nodes[i].depth == 1U) {
+            nodes[i].radius *= 1.45f;
+        } else {
+            nodes[i].radius *= 1.28f;
         }
         if (nodes[i].parent >= 0) {
             pipeSum[static_cast<std::size_t>(nodes[i].parent)] += selfArea;
         }
     }
 
-    const f32 baseR = std::max(nodes[0].radius, 0.16f * s);
+    const f32 baseR = std::max(nodes[0].radius, 0.28f * s);
     glm::vec3 bMin{-1.5f * s, -0.14f * s, -1.5f * s};
     glm::vec3 bMax{ 1.5f * s, 2.5f * s, 1.5f * s};
     for (std::size_t i = 1; i < nodes.size(); ++i) {
@@ -790,7 +795,7 @@ struct ColonizationNode {
                                          std::max(2.0f * p.crownRadiusY * s, 0.5f), 0.0f, 1.0f);
             const f32 shade = std::clamp(0.76f + 0.30f * hNorm + 0.08f * (rand01() - 0.5f), 0.70f, 1.12f);
             const f32 rBase = p.leafRadiusMin + (p.leafRadiusMax - p.leafRadiusMin) * rand01();
-            const f32 leafR = rBase * s * (child.childCount == 0 ? 1.0f : 0.85f);
+            const f32 leafR = rBase * 1.15f * s * (child.childCount == 0 ? 1.0f : 0.85f);
             const glm::vec3 cPos = child.pos + glm::vec3{randSigned() * 0.14f * s, randSigned() * 0.10f * s, randSigned() * 0.14f * s};
             skel.foliage.push_back(TreeFoliageCluster{
                 cPos, crownCenter, leafR, rand01() * kTwoPi, shade,
@@ -821,7 +826,7 @@ struct ColonizationNode {
         skel.branches.push_back(TreeBranchSegment{rootTip, rootTop, baseR * 0.50f, baseR * 0.36f, 0, static_cast<u8>(r)});
     }
 
-    skel.trunkColliderRadius = std::max(baseR, 0.18f * s);
+    skel.trunkColliderRadius = std::max(baseR, 0.28f * s);
     skel.trunkColliderHeight = std::max(1.8f * s, p.trunkStartY * s);
     skel.localBoundsMin = bMin - glm::vec3{p.leafRadiusMax * s};
     skel.localBoundsMax = bMax + glm::vec3{p.leafRadiusMax * s};
@@ -831,116 +836,116 @@ struct ColonizationNode {
 [[nodiscard]] TreeSkeleton buildBirchSkeleton(u32 treeSeed, f32 growth, f32 scale) {
     ColonizationParams p{};
     p.shape = CrownShape::TallOval;
-    p.attractorCount = 72;
-    p.crownHeight = 4.6f;
-    p.crownRadiusXZ = 1.95f;
-    p.crownRadiusY = 2.0f;
-    p.trunkStartY = 2.8f;
-    p.stepLen = 0.54f;
-    p.influenceDist = 2.95f;
-    p.killDist = 0.74f;
-    p.gnarl = 0.16f;
-    p.tropismY = 0.26f;
-    p.tipRadius = 0.056f;
-    p.leafRadiusMin = 0.76f;
-    p.leafRadiusMax = 1.12f;
+    p.attractorCount = 80;
+    p.crownHeight = 7.4f;
+    p.crownRadiusXZ = 2.25f;
+    p.crownRadiusY = 3.05f;
+    p.trunkStartY = 4.6f;
+    p.stepLen = 0.58f;
+    p.influenceDist = 3.65f;
+    p.killDist = 0.80f;
+    p.gnarl = 0.14f;
+    p.tropismY = 0.30f;
+    p.tipRadius = 0.042f;
+    p.leafRadiusMin = 0.68f;
+    p.leafRadiusMax = 0.98f;
     return buildSpaceColonizationTree(p, treeSeed, growth, scale);
 }
 
 [[nodiscard]] TreeSkeleton buildMapleSkeleton(u32 treeSeed, f32 growth, f32 scale) {
     ColonizationParams p{};
     p.shape = CrownShape::BroadRound;
-    p.attractorCount = 86;
-    p.crownHeight = 3.9f;
-    p.crownRadiusXZ = 2.65f;
-    p.crownRadiusY = 1.95f;
-    p.trunkStartY = 2.0f;
-    p.stepLen = 0.50f;
-    p.influenceDist = 2.75f;
-    p.killDist = 0.70f;
-    p.gnarl = 0.26f;
-    p.tropismY = 0.12f;
-    p.tipRadius = 0.056f;
-    p.leafRadiusMin = 0.90f;
-    p.leafRadiusMax = 1.38f;
+    p.attractorCount = 96;
+    p.crownHeight = 6.5f;
+    p.crownRadiusXZ = 3.10f;
+    p.crownRadiusY = 2.65f;
+    p.trunkStartY = 3.8f;
+    p.stepLen = 0.56f;
+    p.influenceDist = 3.55f;
+    p.killDist = 0.78f;
+    p.gnarl = 0.24f;
+    p.tropismY = 0.16f;
+    p.tipRadius = 0.046f;
+    p.leafRadiusMin = 0.78f;
+    p.leafRadiusMax = 1.18f;
     return buildSpaceColonizationTree(p, treeSeed ^ 0x3C6EF372U, growth, scale);
 }
 
 [[nodiscard]] TreeSkeleton buildSakuraSkeleton(u32 treeSeed, f32 growth, f32 scale) {
     ColonizationParams p{};
     p.shape = CrownShape::AsymmetricCloud;
-    p.attractorCount = 80;
-    p.crownHeight = 3.55f;
-    p.crownRadiusXZ = 2.95f;
-    p.crownRadiusY = 1.40f;
-    p.leanX = 0.85f;
-    p.trunkStartY = 2.1f;
-    p.stepLen = 0.48f;
-    p.influenceDist = 3.0f;
-    p.killDist = 0.72f;
-    p.gnarl = 0.34f;
-    p.tropismY = 0.04f;
-    p.tipRadius = 0.050f;
-    p.leafRadiusMin = 0.86f;
-    p.leafRadiusMax = 1.30f;
+    p.attractorCount = 88;
+    p.crownHeight = 5.4f;
+    p.crownRadiusXZ = 3.40f;
+    p.crownRadiusY = 1.85f;
+    p.leanX = 0.95f;
+    p.trunkStartY = 3.2f;
+    p.stepLen = 0.54f;
+    p.influenceDist = 3.50f;
+    p.killDist = 0.78f;
+    p.gnarl = 0.32f;
+    p.tropismY = 0.06f;
+    p.tipRadius = 0.042f;
+    p.leafRadiusMin = 0.74f;
+    p.leafRadiusMax = 1.10f;
     return buildSpaceColonizationTree(p, treeSeed ^ 0x9E3779B9U, growth, scale);
 }
 
 [[nodiscard]] TreeSkeleton buildAcaciaSkeleton(u32 treeSeed, f32 growth, f32 scale) {
     ColonizationParams p{};
     p.shape = CrownShape::FlatUmbrella;
-    p.attractorCount = 72;
-    p.crownHeight = 4.4f;
-    p.crownRadiusXZ = 3.25f;
-    p.crownRadiusY = 0.95f;
-    p.leanX = 0.45f;
-    p.trunkStartY = 2.8f;
-    p.stepLen = 0.54f;
-    p.influenceDist = 3.3f;
-    p.killDist = 0.78f;
-    p.gnarl = 0.30f;
-    p.tropismY = 0.02f;
-    p.tipRadius = 0.046f;
-    p.leafRadiusMin = 0.88f;
-    p.leafRadiusMax = 1.34f;
+    p.attractorCount = 80;
+    p.crownHeight = 6.8f;
+    p.crownRadiusXZ = 3.95f;
+    p.crownRadiusY = 1.15f;
+    p.leanX = 0.55f;
+    p.trunkStartY = 4.6f;
+    p.stepLen = 0.60f;
+    p.influenceDist = 4.00f;
+    p.killDist = 0.84f;
+    p.gnarl = 0.28f;
+    p.tropismY = 0.04f;
+    p.tipRadius = 0.040f;
+    p.leafRadiusMin = 0.76f;
+    p.leafRadiusMax = 1.16f;
     return buildSpaceColonizationTree(p, treeSeed ^ 0x517CC1B7U, growth, scale);
 }
 
 [[nodiscard]] TreeSkeleton buildWillowSkeleton(u32 treeSeed, f32 growth, f32 scale) {
     ColonizationParams p{};
     p.shape = CrownShape::WeepingDome;
-    p.attractorCount = 76;
-    p.crownHeight = 4.1f;
-    p.crownRadiusXZ = 2.75f;
-    p.crownRadiusY = 1.55f;
-    p.leanX = 0.35f;
-    p.trunkStartY = 2.5f;
-    p.stepLen = 0.50f;
-    p.influenceDist = 3.0f;
-    p.killDist = 0.74f;
-    p.gnarl = 0.28f;
-    p.tropismY = -0.18f;
-    p.tipRadius = 0.052f;
-    p.leafRadiusMin = 0.82f;
-    p.leafRadiusMax = 1.24f;
+    p.attractorCount = 86;
+    p.crownHeight = 6.2f;
+    p.crownRadiusXZ = 3.25f;
+    p.crownRadiusY = 2.05f;
+    p.leanX = 0.42f;
+    p.trunkStartY = 3.8f;
+    p.stepLen = 0.56f;
+    p.influenceDist = 3.60f;
+    p.killDist = 0.80f;
+    p.gnarl = 0.26f;
+    p.tropismY = -0.16f;
+    p.tipRadius = 0.044f;
+    p.leafRadiusMin = 0.74f;
+    p.leafRadiusMax = 1.10f;
     p.weepingCurtain = true;
     return buildSpaceColonizationTree(p, treeSeed ^ 0xD1B54A32U, growth, scale);
 }
 
 [[nodiscard]] TreeSkeleton buildRedwoodSkeleton(u32 treeSeed, f32 growth, f32 scale) {
-    TreeSkeleton skel = buildPineSkeleton(treeSeed ^ 0x6A09E667U, growth, scale * 1.48f);
+    TreeSkeleton skel = buildPineSkeleton(treeSeed ^ 0x6A09E667U, growth, scale * 1.54f);
     for (auto& b : skel.branches) {
         if (b.depth == 0U) {
-            b.radiusStart *= 1.34f;
-            b.radiusEnd *= 1.26f;
+            b.radiusStart *= 1.38f;
+            b.radiusEnd *= 1.28f;
         }
     }
-    skel.trunkColliderRadius *= 1.32f;
+    skel.trunkColliderRadius *= 1.34f;
     return skel;
 }
 
 [[nodiscard]] TreeSkeleton buildCypressSkeleton(u32 treeSeed, f32 growth, f32 scale) {
-    TreeSkeleton skel = buildPineSkeleton(treeSeed ^ 0xBB67AE85U, growth, scale * 1.16f);
+    TreeSkeleton skel = buildPineSkeleton(treeSeed ^ 0xBB67AE85U, growth, scale * 1.18f);
     u64 rng = splitMix64(static_cast<u64>(treeSeed) ^ 0x12345678ULL);
     for (auto& b : skel.branches) {
         if (b.depth >= 1U) {
@@ -955,25 +960,25 @@ struct ColonizationNode {
         f.center.z *= 0.44f;
         f.radius *= 0.72f;
     }
-    skel.trunkColliderRadius *= 0.80f;
+    skel.trunkColliderRadius *= 0.90f;
     return skel;
 }
 
 [[nodiscard]] TreeSkeleton buildDeadwoodSkeleton(u32 treeSeed, f32 growth, f32 scale) {
     ColonizationParams p{};
     p.shape = CrownShape::AsymmetricCloud;
-    p.attractorCount = 46;
-    p.crownHeight = 3.5f;
-    p.crownRadiusXZ = 2.15f;
-    p.crownRadiusY = 1.65f;
-    p.leanX = 0.55f;
-    p.trunkStartY = 1.8f;
-    p.stepLen = 0.52f;
-    p.influenceDist = 2.9f;
-    p.killDist = 0.76f;
-    p.gnarl = 0.42f;
-    p.tropismY = 0.08f;
-    p.tipRadius = 0.048f;
+    p.attractorCount = 52;
+    p.crownHeight = 5.4f;
+    p.crownRadiusXZ = 2.45f;
+    p.crownRadiusY = 2.20f;
+    p.leanX = 0.65f;
+    p.trunkStartY = 3.0f;
+    p.stepLen = 0.58f;
+    p.influenceDist = 3.50f;
+    p.killDist = 0.82f;
+    p.gnarl = 0.40f;
+    p.tropismY = 0.10f;
+    p.tipRadius = 0.042f;
     p.leavesEnabled = false;
     return buildSpaceColonizationTree(p, treeSeed ^ 0x7F4A7C15U, growth, scale);
 }
@@ -986,7 +991,7 @@ TreeSkeleton buildDynamicTreeSkeleton(
     f32 growth,
     f32 overallScale) {
     const f32 g = clampTreeGrowth(growth);
-    const f32 scale = std::max(0.2f, overallScale) * 1.45f; // Grand majestic tree scale across all species
+    const f32 scale = std::max(0.2f, overallScale) * 1.55f; // Tall realistic forest scale paired with slender proportions
     switch (species) {
         case TreeSpecies::Oak:      return buildOakSkeleton(treeSeed, g, scale);
         case TreeSpecies::Pine:     return buildPineSkeleton(treeSeed, g, scale);
@@ -1262,7 +1267,7 @@ std::vector<TreePlacement> generateColumnTrees(
                     break;
             }
 
-            if (hashToUnitFloat(rng) >= baseDensity) {
+            if (hashToUnitFloat(rng) >= baseDensity * 0.78f) {
                 continue;
             }
             rng = splitMix64(rng);

@@ -11,7 +11,7 @@ namespace voxel {
 
 namespace {
 
-constexpr f32 kAtlasMaterials = 44.0f;
+constexpr f32 kAtlasMaterials = 45.0f;
 constexpr i32 kVariantGrid = 3;
 constexpr f32 kVariantU = 1.0f / (kAtlasMaterials * static_cast<f32>(kVariantGrid));
 constexpr f32 kVariantV = 1.0f / static_cast<f32>(kVariantGrid);
@@ -75,6 +75,7 @@ constexpr std::size_t kMaxActiveShards = 360U;
         case BlockId::CypressLog:        return 42;
         case BlockId::DeadwoodLog:       return 43;
         case BlockId::Scaffold:          return 35;
+        case BlockId::CopperOre:         return 44;
         case BlockId::Air:               break;
     }
     return 7;

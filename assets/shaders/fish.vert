@@ -1,0 +1,79 @@
+#version 460 core
+
+layout(location = 0) in vec3 a_Pos;
+layout(location = 1) in vec3 a_Normal;
+layout(location = 2) in vec2 a_Uv;
+
+// Per-instance attributes (48 bytes = FishRenderInstance)
+layout(location = 3) in vec4 a_WorldPosScale;      // xyz = world pos, w = uniform scale
+layout(location = 4) in vec4 a_YawPitchPhaseSpeed; // x = yawRad, y = pitchRad, z = wagPhase, w = wagSpeedMul
+layout(location = 5) in vec4 a_SpeciesWagFlags;    // x = texLayer (0..11), y = wagAmp, z = flatVertMode, w = halfLen
+
+uniform mat4 u_ViewProj;
+
+out vec3 v_WorldPos;
+out vec3 v_Normal;
+out vec2 v_Uv;
+out float v_Layer;
+
+void main() {
+    vec3 worldCenter = a_WorldPosScale.xyz;
+    float scale = a_WorldPosScale.w;
+    float yaw = a_YawPitchPhaseSpeed.x;
+    float pitch = a_YawPitchPhaseSpeed.y;
+    float wagPhase = a_YawPitchPhaseSpeed.z;
+    float texLayer = a_SpeciesWagFlags.x;
+    float wagAmp = a_SpeciesWagFlags.y;
+    float flatVertMode = a_SpeciesWagFlags.z;
+    float halfLen = max(a_SpeciesWagFlags.w, 0.10);
+
+    vec3 local = a_Pos * scale;
+    float scaledHalf = halfLen * scale;
+
+    // Sinusoidal spine-wag anchored at nose (+Z) and sweeping smoothly through tail (-Z)!
+    float tailT = clamp((scaledHalf - local.z) / max(scaledHalf * 2.0, 0.08), 0.0, 1.0);
+    float bendW = tailT * tailT;
+    float waveK = 4.6 / max(scaledHalf, 0.10);
+    float wag = sin(wagPhase - local.z * waveK) * (wagAmp * scale) * bendW;
+
+    if (flatVertMode > 0.5) {
+        // Sand Flounder vertical undulating glide!
+        local.y += wag * 0.85;
+    } else {
+        // Classic lateral fish tail-swish + tiny subtle nose yaw counter-balance
+        local.x += wag;
+    }
+
+    // Apply pitch around X, then yaw around Y (matching FishSystem yaw = atan2(vx, vz) where +Z is forward!)
+    float cp = cos(pitch);
+    float sp = sin(pitch);
+    vec3 pitched = vec3(
+        local.x,
+        local.y * cp - local.z * sp,
+        local.y * sp + local.z * cp);
+
+    vec3 nPitched = vec3(
+        a_Normal.x,
+        a_Normal.y * cp - a_Normal.z * sp,
+        a_Normal.y * sp + a_Normal.z * cp);
+
+    float cy = cos(yaw);
+    float sy = sin(yaw);
+    vec3 worldOffset = vec3(
+        pitched.x * cy + pitched.z * sy,
+        pitched.y,
+        -pitched.x * sy + pitched.z * cy);
+
+    vec3 worldNormal = normalize(vec3(
+        nPitched.x * cy + nPitched.z * sy,
+        nPitched.y,
+        -nPitched.x * sy + nPitched.z * cy));
+
+    vec3 worldPos = worldCenter + worldOffset;
+    v_WorldPos = worldPos;
+    v_Normal = worldNormal;
+    v_Uv = a_Uv;
+    v_Layer = texLayer;
+
+    gl_Position = u_ViewProj * vec4(worldPos, 1.0);
+}

@@ -763,6 +763,11 @@ void evaluateBbPose(
     const BbAnimationClip* crouchWalkClip = model.findAnimation("crouch_walk");
     const BbAnimationClip* proneIdleClip = model.findAnimation("prone_idle");
     const BbAnimationClip* proneCrawlClip = model.findAnimation("prone_crawl");
+    const BbAnimationClip* swimTreadClip = model.findAnimation("swim_tread");
+    const BbAnimationClip* swimSurfaceClip = model.findAnimation("swim_surface");
+    const BbAnimationClip* swimDiveIdleClip = model.findAnimation("swim_dive_idle");
+    const BbAnimationClip* swimDiveClip = model.findAnimation("swim_dive");
+    const BbAnimationClip* climbMantleClip = model.findAnimation("climb_mantle");
     const BbAnimationClip* swingClip = model.findAnimation("swing");
     const BbAnimationClip* axeAttackClip = model.findAnimation("axe_attack");
     const BbAnimationClip* axeChopClip = model.findAnimation("axe_chop");
@@ -772,15 +777,23 @@ void evaluateBbPose(
     const BbAnimationClip* knifeCutClip = model.findAnimation("knife_cut");
 
     const f32 speed = std::clamp(input.locomotionSpeed01, 0.0f, 1.0f);
+    const f32 climbW = (climbMantleClip != nullptr) ? std::clamp(input.climbBlend, 0.0f, 1.0f) : 0.0f;
+    const f32 nonClimbScale = 1.0f - climbW;
+    const f32 swimW = std::clamp(input.swimBlend, 0.0f, 1.0f) * nonClimbScale;
+    const f32 diveFrac = std::clamp(input.diveBlend, 0.0f, 1.0f);
+    const f32 landScale = std::max(0.0f, nonClimbScale - swimW);
+
     const f32 sneakW = std::clamp(input.sneakBlend, 0.0f, 1.0f);
     const f32 crouchW = std::clamp(input.crouchBlend, 0.0f, 1.0f);
     const f32 proneW = std::clamp(input.proneBlend, 0.0f, 1.0f);
     const f32 nonStandSum = sneakW + crouchW + proneW;
     const f32 normScale = (nonStandSum > 1.0f) ? (1.0f / nonStandSum) : 1.0f;
-    const f32 wSneak = sneakW * normScale;
-    const f32 wCrouch = crouchW * normScale;
-    const f32 wProne = proneW * normScale;
-    const f32 wStand = std::max(0.0f, 1.0f - (wSneak + wCrouch + wProne));
+    const f32 wSneak = sneakW * normScale * landScale;
+    const f32 wCrouch = crouchW * normScale * landScale;
+    const f32 wProne = proneW * normScale * landScale;
+    const f32 wStand = std::max(0.0f, 1.0f - (sneakW + crouchW + proneW) * normScale) * landScale;
+    const f32 wSurfaceSwim = swimW * (1.0f - diveFrac);
+    const f32 wDiveSwim = swimW * diveFrac;
 
     if (input.isFlying) {
         // Gentle hover pose in fly mode
@@ -815,6 +828,23 @@ void evaluateBbPose(
         if (wProne > 1e-4f) {
             accumulateClip(proneIdleClip ? proneIdleClip : idleClip, input.animTimeSec, wProne * idleW, rotDeg, posPx);
             accumulateClip(proneCrawlClip ? proneCrawlClip : walkClip, input.animTimeSec, wProne * speed, rotDeg, posPx);
+        }
+        if (wSurfaceSwim > 1e-4f) {
+            accumulateClip(swimTreadClip ? swimTreadClip : idleClip, input.animTimeSec, wSurfaceSwim * idleW, rotDeg, posPx);
+            accumulateClip(swimSurfaceClip ? swimSurfaceClip : walkClip, input.animTimeSec, wSurfaceSwim * speed, rotDeg, posPx);
+        }
+        if (wDiveSwim > 1e-4f) {
+            accumulateClip(swimDiveIdleClip ? swimDiveIdleClip : idleClip, input.animTimeSec, wDiveSwim * idleW, rotDeg, posPx);
+            accumulateClip(swimDiveClip ? swimDiveClip : walkClip, input.animTimeSec, wDiveSwim * speed, rotDeg, posPx);
+        }
+        if (swimW > 1e-3f && std::abs(input.swimPitchDeg) > 1e-3f) {
+            if (const i32 pelvIdx = model.findBone("pelvis"); pelvIdx >= 0) {
+                rotDeg[static_cast<std::size_t>(pelvIdx)].x += input.swimPitchDeg * swimW * (0.25f + 0.75f * diveFrac);
+            }
+        }
+        if (climbW > 1e-4f && climbMantleClip) {
+            const f32 climbT = std::clamp(input.climbProgress01, 0.0f, 1.0f) * climbMantleClip->length;
+            accumulateClip(climbMantleClip, climbT, climbW, rotDeg, posPx);
         }
     }
 

@@ -131,7 +131,7 @@ void ChunkWorld::workerLoop(std::stop_token stoken) {
             deco.trees.reserve(placements.size());
             for (const TreePlacement& tp : placements) {
                 const u32 tSeed = static_cast<u32>(tp.treeSeed);
-                const f32 tScale = tp.scale * 0.86f;
+                const f32 tScale = tp.scale * 1.05f;
                 const glm::vec3 basePos = tp.basePos - glm::vec3{0.0f, 0.08f, 0.0f};
                 const TreeSkeleton skel = buildDynamicTreeSkeleton(tp.species, tSeed, tp.initialGrowth, tScale);
                 if (skel.branches.empty() && skel.foliage.empty()) {
@@ -895,8 +895,9 @@ std::optional<BlockHit> ChunkWorld::raycastBlock(
 
         // 1) 45-degree Pitched Roof exact analytical ray-slope intersection
         if (isRoof(id)) {
-            const glm::vec3 bMin = voxelBase;
-            const glm::vec3 bMax = voxelBase + glm::vec3{1.0f};
+            const glm::vec3 roofBase = voxelBase + glm::vec3{0.0f, blockYOffset(id), 0.0f};
+            const glm::vec3 bMin = roofBase;
+            const glm::vec3 bMax = roofBase + glm::vec3{1.0f};
             f32 tEnter = 0.0f, tExit = 0.0f;
             glm::ivec3 boxNormal{0, 1, 0};
             if (!intersectBox(bMin, bMax, tEnter, tExit, boxNormal)) {
@@ -909,7 +910,7 @@ std::optional<BlockHit> ChunkWorld::raycastBlock(
             const CornerKind ck = resolveDirectionalCorner(id, nbN, nbS, nbW, nbE);
             const BlockShape rShape = blockShape(id);
 
-            const glm::vec3 lo = origin - voxelBase;
+            const glm::vec3 lo = origin - roofBase;
             f32 ou = 0.0f, ov = 0.0f, du = 0.0f, dv = 0.0f;
             localXZToDirectionalUv(rShape, lo.x, lo.z, ou, ov);
             // Direction transforms linearly (difference from origin transform at 0,0)
@@ -971,7 +972,7 @@ std::optional<BlockHit> ChunkWorld::raycastBlock(
             }
             glm::ivec3 hitNormal = boxNormal;
             if (bestHitSlope) {
-                const glm::vec3 hp = (origin + d * bestT) - voxelBase;
+                const glm::vec3 hp = (origin + d * bestT) - roofBase;
                 i32 fx = 0, fz = -1;
                 directionalFacingXZ(rShape, fx, fz);
                 hitNormal = (hp.y >= 0.48f) ? glm::ivec3{0, 1, 0} : glm::ivec3{-fx, 0, -fz};
@@ -990,6 +991,7 @@ std::optional<BlockHit> ChunkWorld::raycastBlock(
                 getBlock(bx + 1, by, bz));
         } else if (isPillar(id)) {
             boxes = resolvePillarBoxes(
+                id,
                 getBlock(bx, by, bz - 1),
                 getBlock(bx, by, bz + 1),
                 getBlock(bx - 1, by, bz),
@@ -1036,13 +1038,28 @@ std::optional<BlockHit> ChunkWorld::raycastBlock(
         };
     };
 
+    std::optional<BlockHit> bestHit;
     f32 tCurrent = 0.0f;
     constexpr i32 kMaxSteps = 128;
     for (i32 step = 0; step < kMaxSteps && tCurrent <= maxDistance; ++step) {
+        if (bestHit.has_value() && tCurrent > bestHit->distance + 1e-4f) {
+            return bestHit;
+        }
         const BlockId id = getBlock(vx, vy, vz);
         if (isSolidBlock(id)) {
             if (auto hit = testShapeAabb(vx, vy, vz, id); hit.has_value()) {
-                return hit;
+                if (!bestHit.has_value() || hit->distance < bestHit->distance) {
+                    bestHit = hit;
+                }
+            }
+        }
+        // Half-Y-shifted blocks stored at (vx, vy + 1, vz) protrude -0.5m down into [vy + 0.5 .. vy + 1.0]
+        const BlockId aboveId = getBlock(vx, vy + 1, vz);
+        if (isHalfYShifted(aboveId)) {
+            if (auto hit = testShapeAabb(vx, vy + 1, vz, aboveId); hit.has_value()) {
+                if (!bestHit.has_value() || hit->distance < bestHit->distance) {
+                    bestHit = hit;
+                }
             }
         }
         if (tMaxX < tMaxY) {
@@ -1067,7 +1084,7 @@ std::optional<BlockHit> ChunkWorld::raycastBlock(
             }
         }
     }
-    return std::nullopt;
+    return bestHit;
 }
 
 [[nodiscard]] f32 directionalPriorityScore(

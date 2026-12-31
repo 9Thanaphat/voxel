@@ -9,3 +9,6 @@ smoke_err.txt
 *.suo
 *.log
 compile_commands.json
+wiki/node_modules/
+wiki/dist/
+wiki/raw_*/

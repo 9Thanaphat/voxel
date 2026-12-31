@@ -1,4 +1,5 @@
 #include "world/GroundPropSystem.hpp"
+#include "world/OreDepositSystem.hpp"
 
 #include <glm/common.hpp>
 
@@ -200,6 +201,73 @@ ColumnGroundPropResult generateColumnGroundProps(
                 glm::vec3{lenScale, thickScale, thickScale},
                 stickTintFromBark(tree.barkColor, shadeJitter),
                 GroundPropKind::Stick,
+                variant,
+            });
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 1.5) Surface Copper Indicator Bits directly above deterministic underground Copper Ore veins!
+    //      Shares exact coordinates with TerrainGenerator via OreDepositSystem (zero seam clipping!).
+    // -------------------------------------------------------------------------
+    const auto oreDeposits = querySurfaceOreDeposits(
+        static_cast<i32>(worldSeed),
+        originX,
+        originX + kChunkSize - 1,
+        originZ,
+        originZ + kChunkSize - 1);
+    for (const SurfaceOreDeposit& dep : oreDeposits) {
+        const f32 cxF = static_cast<f32>(dep.centerX) + 0.5f;
+        const f32 czF = static_cast<f32>(dep.centerZ) + 0.5f;
+        const f32 maxBitR = dep.discRadiusXZ + 0.90f;
+        u64 rng = splitMix64(dep.seed ^ 0xC099E7B175000001ULL);
+
+        for (u8 bi = 0U; bi < dep.surfaceBitCount; ++bi) {
+            rng = splitMix64(rng + static_cast<u64>(bi + 1U) * 0x9E3779B97F4A7C15ULL);
+            // First bit sits close to center (< 1.1m) so digging straight under it ALWAYS hits the core vein!
+            const f32 angle = hashTo01(rng) * kTwoPi;
+            rng = splitMix64(rng);
+            const f32 radFrac = (bi == 0U)
+                ? (0.15f + 0.25f * hashTo01(rng))
+                : (0.28f + 0.72f * std::sqrt(hashTo01(rng)));
+            const f32 radius = maxBitR * radFrac;
+
+            const f32 wx = cxF + std::cos(angle) * radius;
+            const f32 wz = czF + std::sin(angle) * radius;
+            const i32 lx = static_cast<i32>(std::floor(wx)) - originX;
+            const i32 lz = static_cast<i32>(std::floor(wz)) - originZ;
+            if (lx < 0 || lx >= kChunkSize || lz < 0 || lz >= kChunkSize) {
+                continue;
+            }
+            const std::size_t idx = SurfaceColumn::indexOf(lx, lz);
+            if (column.hasWater[idx] != 0U || column.surfaceY[idx] < seaLevelY || column.slope[idx] > 1.55f) {
+                continue;
+            }
+            if (isTooCloseToTreeTrunk(wx, wz) || isTooCloseToExisting(wx, wz, 0.55f)) {
+                continue;
+            }
+
+            const f32 topY = static_cast<f32>(column.surfaceY[idx]) + (column.surfaceIsSlab[idx] != 0U ? 0.5f : 1.0f);
+            const u64 h2 = splitMix64(rng + 41ULL);
+            const u64 h3 = splitMix64(h2 + 83ULL);
+            const u8 variant = static_cast<u8>(h2 % kGroundPropVariants);
+            const f32 yaw = hashTo01(h2 >> 8U) * kTwoPi;
+            const f32 baseSc = 0.86f + hashTo01(h2 >> 28U) * 0.34f;
+            const glm::vec3 nonUniformScale{
+                baseSc * (0.88f + hashTo01(h3) * 0.26f),
+                baseSc * (0.84f + hashTo01(h3 >> 20U) * 0.30f),
+                baseSc * (0.88f + hashTo01(h3 >> 40U) * 0.26f),
+            };
+            const f32 shade = 0.92f + hashTo01(splitMix64(h3)) * 0.16f;
+            const u64 propKey = splitMix64(dep.key ^ (static_cast<u64>(bi + 1U) * 0xBF58476D1CE4E5B9ULL));
+
+            out.props.push_back(GroundPropData{
+                propKey,
+                glm::vec3{wx, topY, wz},
+                yaw,
+                nonUniformScale,
+                glm::vec3{shade, shade, shade},
+                GroundPropKind::CopperBit,
                 variant,
             });
         }

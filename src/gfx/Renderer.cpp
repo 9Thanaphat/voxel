@@ -568,6 +568,7 @@ struct BlockIconTiles {
         case BlockId::CypressLog:        return {42, 42, {1.0f, 1.0f, 1.0f}, {}, false};
         case BlockId::DeadwoodLog:       return {43, 43, {1.0f, 1.0f, 1.0f}, {}, false};
         case BlockId::Scaffold:          return {35, 22, {1.0f, 1.0f, 1.0f}, {}, false};
+        case BlockId::CopperOre:         return {44, 44, {1.0f, 1.0f, 1.0f}, {}, false};
         case BlockId::Air:             break;
     }
     return {3, 3, {1.0f, 1.0f, 1.0f}, {}, false};
@@ -690,7 +691,7 @@ void pushUiIsometricBlockIcon(
     if (!isSolidBlock(rawId)) {
         return;
     }
-    constexpr f32 kAtlasMaterials = 44.0f;
+    constexpr f32 kAtlasMaterials = 45.0f;
     constexpr f32 kVariantGrid = 3.0f;
     constexpr f32 kTileU = 1.0f / (kAtlasMaterials * kVariantGrid);
     constexpr f32 kTileV = 1.0f / kVariantGrid;
@@ -1150,6 +1151,10 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
         glEnableVertexArrayAttrib(lilyMesh_.vao.id(), 4);
         glVertexArrayAttribFormat(lilyMesh_.vao.id(), 4, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(GrassInstanceData, tintAndShade)));
         glVertexArrayAttribBinding(lilyMesh_.vao.id(), 4, 1);
+
+        glEnableVertexArrayAttrib(lilyMesh_.vao.id(), 5);
+        glVertexArrayAttribFormat(lilyMesh_.vao.id(), 5, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(GrassInstanceData, waterFlow)));
+        glVertexArrayAttribBinding(lilyMesh_.vao.id(), 5, 1);
     }
 
     {
@@ -1189,6 +1194,91 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
         glEnableVertexArrayAttrib(grassMesh_.vao.id(), 4);
         glVertexArrayAttribFormat(grassMesh_.vao.id(), 4, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(GrassInstanceData, tintAndShade)));
         glVertexArrayAttribBinding(grassMesh_.vao.id(), 4, 1);
+
+        glEnableVertexArrayAttrib(grassMesh_.vao.id(), 5);
+        glVertexArrayAttribFormat(grassMesh_.vao.id(), 5, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(GrassInstanceData, waterFlow)));
+        glVertexArrayAttribBinding(grassMesh_.vao.id(), 5, 1);
+    }
+
+    // 12-Species Freshwater & Saltwater Fish (7 Low-Poly Blockbench Archetypes + GPU Spine-Wag Instancing!)
+    fishProgram_ = gl::loadShaderProgram(
+        assetsDir / "shaders" / "fish.vert",
+        assetsDir / "shaders" / "fish.frag");
+    locFishViewProj_ = glGetUniformLocation(fishProgram_.id(), "u_ViewProj");
+    locFishLightViewProj_ = glGetUniformLocation(fishProgram_.id(), "u_LightViewProj");
+    locFishCameraPos_ = glGetUniformLocation(fishProgram_.id(), "u_CameraPos");
+    locFishSunDir_ = glGetUniformLocation(fishProgram_.id(), "u_SunDir");
+    locFishTimeSec_ = glGetUniformLocation(fishProgram_.id(), "u_TimeSec");
+    locFishFogStart_ = glGetUniformLocation(fishProgram_.id(), "u_FogStart");
+    locFishFogEnd_ = glGetUniformLocation(fishProgram_.id(), "u_FogEnd");
+    fishSkyLocs_ = querySkyUniformLocs(fishProgram_.id());
+
+    {
+        std::vector<std::filesystem::path> fishTexPaths;
+        fishTexPaths.reserve(kFishSpeciesCount);
+        for (std::size_t si = 0U; si < kFishSpeciesCount; ++si) {
+            const FishSpeciesDef& def = fishSpeciesDef(static_cast<FishSpecies>(si));
+            fishTexPaths.push_back(assetsDir / "models" / "fish" / def.textureFile);
+        }
+        fishArrayTex_ = loadRgbaTexture2DArray(fishTexPaths, true);
+
+        for (std::size_t ai = 0U; ai < kFishArchetypeCount; ++ai) {
+            const std::filesystem::path modelPath =
+                assetsDir / "models" / "fish" / fishArchetypeModelFile(static_cast<FishArchetype>(ai));
+            const BbModelData bb = loadBbModel(modelPath);
+            std::vector<BbVertex> verts;
+            std::vector<u32> indices;
+            for (const BbBone& bone : bb.bones) {
+                const u32 baseVert = static_cast<u32>(verts.size());
+                verts.insert(verts.end(), bone.vertices.begin(), bone.vertices.end());
+                for (const u32 idx : bone.indices) {
+                    indices.push_back(baseVert + idx);
+                }
+            }
+            if (verts.empty() || indices.empty()) {
+                continue;
+            }
+            InstancedTreeMesh& fm = fishArchetypeMeshes_[ai];
+            fm.vao = gl::createVertexArray();
+            fm.vbo = gl::createBuffer();
+            fm.ebo = gl::createBuffer();
+            fm.instanceVbo = gl::createBuffer();
+            fm.instanceCapacity = 256U;
+            fm.indexCount = static_cast<u32>(indices.size());
+
+            glNamedBufferStorage(fm.vbo.id(), static_cast<GLsizeiptr>(verts.size() * sizeof(BbVertex)), verts.data(), 0);
+            glNamedBufferStorage(fm.ebo.id(), static_cast<GLsizeiptr>(indices.size() * sizeof(u32)), indices.data(), 0);
+            glNamedBufferStorage(fm.instanceVbo.id(), static_cast<GLsizeiptr>(fm.instanceCapacity * sizeof(FishRenderInstance)), nullptr, GL_DYNAMIC_STORAGE_BIT);
+
+            glVertexArrayVertexBuffer(fm.vao.id(), 0, fm.vbo.id(), 0, static_cast<GLsizei>(sizeof(BbVertex)));
+            glVertexArrayVertexBuffer(fm.vao.id(), 1, fm.instanceVbo.id(), 0, static_cast<GLsizei>(sizeof(FishRenderInstance)));
+            glVertexArrayElementBuffer(fm.vao.id(), fm.ebo.id());
+
+            glEnableVertexArrayAttrib(fm.vao.id(), 0);
+            glVertexArrayAttribFormat(fm.vao.id(), 0, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BbVertex, pos)));
+            glVertexArrayAttribBinding(fm.vao.id(), 0, 0);
+
+            glEnableVertexArrayAttrib(fm.vao.id(), 1);
+            glVertexArrayAttribFormat(fm.vao.id(), 1, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BbVertex, normal)));
+            glVertexArrayAttribBinding(fm.vao.id(), 1, 0);
+
+            glEnableVertexArrayAttrib(fm.vao.id(), 2);
+            glVertexArrayAttribFormat(fm.vao.id(), 2, 2, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BbVertex, uv)));
+            glVertexArrayAttribBinding(fm.vao.id(), 2, 0);
+
+            glVertexArrayBindingDivisor(fm.vao.id(), 1, 1);
+            glEnableVertexArrayAttrib(fm.vao.id(), 3);
+            glVertexArrayAttribFormat(fm.vao.id(), 3, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(FishRenderInstance, worldPosScale)));
+            glVertexArrayAttribBinding(fm.vao.id(), 3, 1);
+
+            glEnableVertexArrayAttrib(fm.vao.id(), 4);
+            glVertexArrayAttribFormat(fm.vao.id(), 4, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(FishRenderInstance, yawPitchPhaseSpeed)));
+            glVertexArrayAttribBinding(fm.vao.id(), 4, 1);
+
+            glEnableVertexArrayAttrib(fm.vao.id(), 5);
+            glVertexArrayAttribFormat(fm.vao.id(), 5, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(FishRenderInstance, speciesWagFlags)));
+            glVertexArrayAttribBinding(fm.vao.id(), 5, 1);
+        }
     }
 
     waterProgram_ = gl::loadShaderProgram(
@@ -1203,6 +1293,9 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
     locWaterFogStart_ = glGetUniformLocation(waterProgram_.id(), "u_FogStart");
     locWaterFogEnd_ = glGetUniformLocation(waterProgram_.id(), "u_FogEnd");
     locWaterWind_ = glGetUniformLocation(waterProgram_.id(), "u_WindDirAndSpeed");
+    locWaterPlayerRing_ = glGetUniformLocation(waterProgram_.id(), "u_PlayerWaterRing");
+    locWaterRippleCount_ = glGetUniformLocation(waterProgram_.id(), "u_WaterRippleCount");
+    locWaterRipples_ = glGetUniformLocation(waterProgram_.id(), "u_WaterRipples[0]");
     waterSkyLocs_ = querySkyUniformLocs(waterProgram_.id());
 
     // 2048x2048 OpenGL 4.6 DSA Directional Sun Shadow Map + Hardware PCF (pure depth-only opaque pass!)
@@ -1774,14 +1867,19 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
             return m;
         };
 
-        const std::array<std::pair<ToolKind, const char*>, 7> kToolFiles{{
-            {ToolKind::FlintKnife,   "flint_knife.bbmodel"},
-            {ToolKind::FlintAxe,     "flint_axe.bbmodel"},
-            {ToolKind::MetalAxe,     "metal_axe.bbmodel"},
-            {ToolKind::MetalPickaxe, "metal_pickaxe.bbmodel"},
-            {ToolKind::MetalShovel,  "metal_shovel.bbmodel"},
-            {ToolKind::MetalHoe,     "metal_hoe.bbmodel"},
-            {ToolKind::MetalSword,   "metal_sword.bbmodel"},
+        const std::array<std::pair<ToolKind, const char*>, 12> kToolFiles{{
+            {ToolKind::FlintKnife,    "flint_knife.bbmodel"},
+            {ToolKind::FlintAxe,      "flint_axe.bbmodel"},
+            {ToolKind::MetalAxe,      "metal_axe.bbmodel"},
+            {ToolKind::MetalPickaxe,  "metal_pickaxe.bbmodel"},
+            {ToolKind::MetalShovel,   "metal_shovel.bbmodel"},
+            {ToolKind::MetalHoe,      "metal_hoe.bbmodel"},
+            {ToolKind::MetalSword,    "metal_sword.bbmodel"},
+            {ToolKind::Firestarter,   "firestarter.bbmodel"},
+            {ToolKind::FlintAndSteel, "flint_and_steel.bbmodel"},
+            {ToolKind::TorchUnlit,    "torch.bbmodel"},
+            {ToolKind::TorchLit,      "torch.bbmodel"},
+            {ToolKind::RawFish,       "raw_fish.bbmodel"},
         }};
 
         const std::filesystem::path toolsDir = assetsDir / "models" / "tools";
@@ -1818,6 +1916,67 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
             texPath.replace_extension(".png");
             if (std::filesystem::exists(texPath)) {
                 toolModels_[idx].texture = loadRgbaTexture2D(texPath, true);
+            }
+        }
+
+        // Load 4-segment flexible reel-less wooden Fishing Rod (flexes dynamically under tension!)
+        // plus merged static mesh for Hotbar / Creative Catalog 3D icon & Back Holster!
+        {
+            const std::filesystem::path rodPath = toolsDir / "fishing_rod.bbmodel";
+            if (std::filesystem::exists(rodPath)) {
+                const BbModelData mdl = loadBbModel(rodPath);
+                constexpr std::array<const char*, 4> kSegNames{{"rod_base", "rod_mid1", "rod_mid2", "rod_tip"}};
+                std::vector<BbVertex> mergedVerts;
+                std::vector<u32> mergedIndices;
+                glm::vec3 bMin{1e9f};
+                glm::vec3 bMax{-1e9f};
+                bool anyVert = false;
+                for (std::size_t si = 0U; si < 4U; ++si) {
+                    const i32 bi = mdl.findBone(kSegNames[si]);
+                    if (bi < 0) {
+                        continue;
+                    }
+                    const BbBone& bone = mdl.bones[static_cast<std::size_t>(bi)];
+                    fishingRodSegMeshes_[si] = uploadBoneMesh(bone.vertices, bone.indices);
+                    fishingRodSegPivots_[si] = bone.pivot;
+                    const u32 baseV = static_cast<u32>(mergedVerts.size());
+                    for (const BbVertex& v : bone.vertices) {
+                        BbVertex mv = v;
+                        mv.pos += bone.pivot;
+                        bMin = glm::min(bMin, mv.pos);
+                        bMax = glm::max(bMax, mv.pos);
+                        mergedVerts.push_back(mv);
+                        anyVert = true;
+                    }
+                    for (const u32 ix : bone.indices) {
+                        mergedIndices.push_back(baseV + ix);
+                    }
+                }
+                const std::size_t rodIdx = static_cast<std::size_t>(ToolKind::FishingRod);
+                if (rodIdx < toolModels_.size() && !mergedVerts.empty()) {
+                    toolModels_[rodIdx].handleMesh = uploadBoneMesh(mergedVerts, mergedIndices);
+                    if (anyVert) {
+                        toolModels_[rodIdx].boundsMin = bMin;
+                        toolModels_[rodIdx].boundsMax = bMax;
+                        fishingRodTipLenMeters_ = std::max(0.20f, bMax.y - fishingRodSegPivots_[3].y);
+                    }
+                    const std::filesystem::path rodTex = toolsDir / "fishing_rod.png";
+                    if (std::filesystem::exists(rodTex)) {
+                        toolModels_[rodIdx].texture = loadRgbaTexture2D(rodTex, true);
+                    }
+                }
+            }
+
+            const std::filesystem::path bobPath = toolsDir / "fishing_bobber.bbmodel";
+            if (std::filesystem::exists(bobPath)) {
+                const BbModelData mdl = loadBbModel(bobPath);
+                if (!mdl.bones.empty()) {
+                    fishingBobberMesh_ = uploadBoneMesh(mdl.bones[0].vertices, mdl.bones[0].indices);
+                }
+                const std::filesystem::path bobTex = toolsDir / "fishing_bobber.png";
+                if (std::filesystem::exists(bobTex)) {
+                    fishingBobberTex_ = loadRgbaTexture2D(bobTex, true);
+                }
             }
         }
 
@@ -1980,6 +2139,13 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
             flintVariantMeshes_,
             flintPropTex_,
             ToolKind::Flint);
+        loadVariantPropSet(
+            propsDir / "ground_copper.bbmodel",
+            propsDir / "ground_copper.png",
+            "copper_",
+            copperBitVariantMeshes_,
+            copperBitPropTex_,
+            ToolKind::CopperNugget);
         loadVariantPropSet(
             propsDir / "ground_stick.bbmodel",
             propsDir / "ground_stick.png",
@@ -2316,7 +2482,9 @@ RenderStats Renderer::renderFrame(
     const std::vector<ShardVertex>& crackOverlayVerts,
     std::span<const SkeletonRenderInstance> skeletons,
     std::span<const SkeletonBoneDebrisRenderInstance> skeletonDebris,
-    std::span<const FloatingCombatTextRender> floatingCombatTexts) {
+    std::span<const FloatingCombatTextRender> floatingCombatTexts,
+    std::span<const PlacedTorchRenderInstance> placedTorches,
+    const std::array<std::vector<FishRenderInstance>, kFishArchetypeCount>* fishBuckets) {
     RenderStats stats{};
 
     // Non-stalling readback of GPU timer from 2 frames ago + start timing current frame
@@ -2377,55 +2545,115 @@ RenderStats Renderer::renderFrame(
     const glm::mat4 lightViewProj = lightProj * lightView;
     const Frustum lightFrustum = Frustum::fromViewProj(lightViewProj);
 
-    // Build dynamic flickering warm point-light batch from nearest lit campfires (up to 8 lights)
+    // Build dynamic flickering warm point-light batch (up to 8 lights):
+    // Priority 1: Handheld Lit Torch + Active Fire-Starting ember/spark glow
+    // Priority 2: Nearest lit Campfires & Placed Torches sorted by distance
     PointLightBatch pointLights{};
-    if (!campfires.empty()) {
+    if (playerState.visible && playerState.heldItem.isTool() && playerState.heldItem.tool == ToolKind::TorchLit) {
+        const f32 flicker =
+            0.91f +
+            0.05f * std::sin(timeSec * 9.7f) +
+            0.04f * std::cos(timeSec * 17.3f);
+        const glm::vec3 rightVec = glm::normalize(glm::cross(camFwd, glm::vec3{0.0f, 1.0f, 0.0f}));
+        const glm::vec3 torchPos = playerState.hideHead
+            ? (camTransform.position + camFwd * 0.55f + rightVec * 0.28f - glm::vec3{0.0f, 0.06f, 0.0f})
+            : (playerState.worldPos + glm::vec3{0.0f, 1.42f, 0.0f} + camFwd * 0.42f + rightVec * 0.30f);
+        const std::size_t outIdx = static_cast<std::size_t>(pointLights.count);
+        pointLights.posRadius[outIdx] = glm::vec4{torchPos, 13.5f * (0.96f + 0.04f * flicker)};
+        pointLights.color[outIdx] = glm::vec4{glm::vec3{2.85f, 1.28f, 0.40f} * flicker, 1.0f};
+        ++pointLights.count;
+    }
+    if (playerState.fireAction != FireActionKind::None &&
+        playerState.fireActionProgress01 > 0.32f &&
+        pointLights.count < static_cast<int>(PointLightBatch::kMaxLights)) {
+        const f32 glow = std::clamp((playerState.fireActionProgress01 - 0.32f) / 0.68f, 0.0f, 1.0f);
+        const f32 sparkFlick = 0.78f + 0.22f * std::sin(timeSec * 36.0f);
+        const glm::vec3 emberRgb = (playerState.fireAction == FireActionKind::FlintStrike)
+            ? glm::vec3{3.6f, 2.5f, 0.95f}
+            : glm::vec3{2.6f, 0.95f, 0.28f};
+        const std::size_t outIdx = static_cast<std::size_t>(pointLights.count);
+        pointLights.posRadius[outIdx] = glm::vec4{playerState.fireActionWorldPos + glm::vec3{0.0f, 0.22f, 0.0f}, 4.5f + 4.5f * glow};
+        pointLights.color[outIdx] = glm::vec4{emberRgb * (glow * sparkFlick), 1.0f};
+        ++pointLights.count;
+    }
+    if (!campfires.empty() || !placedTorches.empty()) {
         struct LitCandidate {
+            bool isTorch = false;
             std::size_t idx = 0U;
             f32 distSq = 0.0f;
         };
         std::vector<LitCandidate> litCands;
-        litCands.reserve(campfires.size());
+        litCands.reserve(campfires.size() + placedTorches.size());
         for (std::size_t i = 0U; i < campfires.size(); ++i) {
-            if (!campfires[i].lit) {
-                continue;
-            }
+            if (!campfires[i].lit) continue;
             const glm::vec3 d = campfires[i].worldPos - camTransform.position;
             const f32 distSq = glm::dot(d, d);
             if (distSq <= 160.0f * 160.0f) {
-                litCands.push_back(LitCandidate{i, distSq});
+                litCands.push_back(LitCandidate{false, i, distSq});
             }
         }
-        if (litCands.size() > PointLightBatch::kMaxLights) {
+        for (std::size_t i = 0U; i < placedTorches.size(); ++i) {
+            if (!placedTorches[i].lit) continue;
+            const glm::vec3 d = placedTorches[i].worldPos - camTransform.position;
+            const f32 distSq = glm::dot(d, d);
+            if (distSq <= 120.0f * 120.0f) {
+                litCands.push_back(LitCandidate{true, i, distSq});
+            }
+        }
+        const std::size_t availSlots = static_cast<std::size_t>(
+            std::max(0, static_cast<int>(PointLightBatch::kMaxLights) - pointLights.count));
+        if (litCands.size() > availSlots) {
             std::partial_sort(
                 litCands.begin(),
-                litCands.begin() + static_cast<std::ptrdiff_t>(PointLightBatch::kMaxLights),
+                litCands.begin() + static_cast<std::ptrdiff_t>(availSlots),
                 litCands.end(),
                 [](const LitCandidate& a, const LitCandidate& b) noexcept {
                     return a.distSq < b.distSq;
                 });
-            litCands.resize(PointLightBatch::kMaxLights);
+            litCands.resize(availSlots);
         }
         for (const LitCandidate& cand : litCands) {
-            const CampfireRenderInstance& cf = campfires[cand.idx];
-            const f32 phase = cf.worldPos.x * 1.73f + cf.worldPos.z * 2.41f;
-            const f32 flicker =
-                0.88f +
-                0.07f * std::sin(timeSec * 8.3f + phase) +
-                0.04f * std::sin(timeSec * 15.7f + phase * 1.7f) +
-                0.03f * std::cos(timeSec * 23.1f + phase * 0.6f);
-            const f32 stageBoost = (cf.burnStage == 0U) ? 1.0f : 0.78f;
-            const glm::vec3 lightPos = cf.worldPos + glm::vec3{
-                0.025f * std::sin(timeSec * 11.2f + phase),
-                0.62f + 0.03f * std::sin(timeSec * 14.5f + phase),
-                0.025f * std::cos(timeSec * 9.8f + phase),
-            };
-            const f32 radius = 16.0f * (0.95f + 0.05f * flicker);
-            const glm::vec3 lightRgb = glm::vec3{3.20f, 1.38f, 0.44f} * (flicker * stageBoost);
-            const std::size_t outIdx = static_cast<std::size_t>(pointLights.count);
-            pointLights.posRadius[outIdx] = glm::vec4{lightPos, radius};
-            pointLights.color[outIdx] = glm::vec4{lightRgb, 1.0f};
-            ++pointLights.count;
+            if (pointLights.count >= static_cast<int>(PointLightBatch::kMaxLights)) break;
+            if (!cand.isTorch) {
+                const CampfireRenderInstance& cf = campfires[cand.idx];
+                const f32 phase = cf.worldPos.x * 1.73f + cf.worldPos.z * 2.41f;
+                const f32 flicker =
+                    0.88f +
+                    0.07f * std::sin(timeSec * 8.3f + phase) +
+                    0.04f * std::sin(timeSec * 15.7f + phase * 1.7f) +
+                    0.03f * std::cos(timeSec * 23.1f + phase * 0.6f);
+                const f32 stageBoost = (cf.burnStage == 0U) ? 1.0f : 0.78f;
+                const glm::vec3 lightPos = cf.worldPos + glm::vec3{
+                    0.025f * std::sin(timeSec * 11.2f + phase),
+                    0.62f + 0.03f * std::sin(timeSec * 14.5f + phase),
+                    0.025f * std::cos(timeSec * 9.8f + phase),
+                };
+                const f32 radius = 16.0f * (0.95f + 0.05f * flicker);
+                const glm::vec3 lightRgb = glm::vec3{3.20f, 1.38f, 0.44f} * (flicker * stageBoost);
+                const std::size_t outIdx = static_cast<std::size_t>(pointLights.count);
+                pointLights.posRadius[outIdx] = glm::vec4{lightPos, radius};
+                pointLights.color[outIdx] = glm::vec4{lightRgb, 1.0f};
+                ++pointLights.count;
+            } else {
+                const PlacedTorchRenderInstance& pt = placedTorches[cand.idx];
+                const f32 phase = pt.worldPos.x * 2.17f + pt.worldPos.z * 1.91f + pt.worldPos.y * 0.73f;
+                const f32 flicker =
+                    0.90f +
+                    0.06f * std::sin(timeSec * 10.4f + phase) +
+                    0.04f * std::cos(timeSec * 19.2f + phase * 1.4f);
+                const glm::vec3 tipOffset = (pt.attachNormal.y > 0)
+                    ? glm::vec3{0.0f, 0.66f, 0.0f}
+                    : glm::vec3{
+                          static_cast<f32>(pt.attachNormal.x) * 0.24f,
+                          0.48f,
+                          static_cast<f32>(pt.attachNormal.z) * 0.24f,
+                      };
+                const glm::vec3 lightPos = pt.worldPos + tipOffset;
+                const std::size_t outIdx = static_cast<std::size_t>(pointLights.count);
+                pointLights.posRadius[outIdx] = glm::vec4{lightPos, 12.5f * (0.96f + 0.04f * flicker)};
+                pointLights.color[outIdx] = glm::vec4{glm::vec3{2.70f, 1.22f, 0.38f} * flicker, 1.0f};
+                ++pointLights.count;
+            }
         }
     }
 
@@ -2831,7 +3059,7 @@ RenderStats Renderer::renderFrame(
             static_cast<f32>(tag.coord.y * kChunkSize),
             static_cast<f32>(tag.coord.z * kChunkSize),
         };
-        if (!lightFrustum.intersectsAabb(worldOrigin, worldOrigin + chunkExtent)) {
+        if (!lightFrustum.intersectsAabb(worldOrigin - glm::vec3{0.0f, 0.5f, 0.0f}, worldOrigin + chunkExtent)) {
             continue;
         }
         const glm::mat4 model = glm::translate(glm::mat4{1.0f}, worldOrigin);
@@ -2934,7 +3162,7 @@ RenderStats Renderer::renderFrame(
             static_cast<f32>(tag.coord.y * kChunkSize),
             static_cast<f32>(tag.coord.z * kChunkSize),
         };
-        if (!frustum.intersectsAabb(worldOrigin, worldOrigin + chunkExtent)) {
+        if (!frustum.intersectsAabb(worldOrigin - glm::vec3{0.0f, 0.5f, 0.0f}, worldOrigin + chunkExtent)) {
             ++stats.chunksCulled;
             continue;
         }
@@ -3363,6 +3591,8 @@ RenderStats Renderer::renderFrame(
     const bool drawPlayer = playerState.visible && !playerBoneMeshes_.empty() && static_cast<bool>(playerTex_);
     const bool drawSkeletons = !skeletons.empty() && !skeletonBoneMeshes_.empty() && static_cast<bool>(skeletonTex_);
     const bool drawSkeletonDebris = !skeletonDebris.empty() && !skeletonBoneMeshes_.empty() && static_cast<bool>(skeletonTex_);
+    const bool drawPlacedTorches = !placedTorches.empty() &&
+        (toolModels_[static_cast<std::size_t>(ToolKind::TorchLit)].handleMesh.indexCount > 0U);
     const bool drawShards = !fractureShards.empty();
     const bool hasSolidGhostBase = std::any_of(
         ghostBlueprints.begin(),
@@ -3375,6 +3605,7 @@ RenderStats Renderer::renderFrame(
         drawPlayer ||
         drawSkeletons ||
         drawSkeletonDebris ||
+        drawPlacedTorches ||
         drawShards ||
         (hasSolidGhostBase && campfireMeshes_[2].indexCount > 0U)) {
         glUseProgram(propProgram_.id());
@@ -3487,19 +3718,121 @@ RenderStats Renderer::renderFrame(
                 glm::vec3{0.0f},
             };
 
+            const bool useFireActionAnim =
+                (playerState.fireAction != FireActionKind::None) &&
+                (playerState.fireActionProgress01 > 0.0f);
             const bool useEquipAnim =
+                !useFireActionAnim &&
                 (playerState.equipPhase != EquipAnimPhase::None) &&
                 (playerState.equipProgress01 > 0.0f && playerState.equipProgress01 < 1.0f);
             const bool useCombatPose =
+                !useFireActionAnim &&
                 !useEquipAnim &&
                 (playerState.combatPose.blendWeight > 0.01f) &&
                 (playerState.swingProgress01 <= 0.0f);
+            const bool useFishingPose =
+                !useFireActionAnim &&
+                !useEquipAnim &&
+                !useCombatPose &&
+                (playerState.heldItem.tool == ToolKind::FishingRod) &&
+                (playerState.fishing.state != FishingState::Idle);
             const f32 combatBlendW = useCombatPose ? std::clamp(playerState.combatPose.blendWeight, 0.0f, 1.0f) : 0.0f;
             f32 equipDampen = 0.0f;
             f32 equipWristPitchDeg = 0.0f;
             f32 equipWristRollDeg = 0.0f;
 
-            if (useEquipAnim) {
+            if (useFireActionAnim) {
+                const f32 p = std::clamp(playerState.fireActionProgress01, 0.0f, 1.0f);
+                const f32 uprightKeep = 1.0f - std::max(playerState.proneBlend, playerState.crouchBlend * 0.55f);
+                equipDampen = 1.0f;
+                if (playerState.fireAction == FireActionKind::FirestarterSpin) {
+                    // Authentic two-handed wooden hand-drill spinning animation!
+                    const f32 spinSpeed = 24.0f + 12.0f * p;
+                    const f32 rub = std::sin(timeSec * spinSpeed);
+                    overrides[overrideCount++] = BbPoseOverride{
+                        "torso",
+                        glm::vec3{-20.0f * uprightKeep, 4.0f * rub, 0.0f},
+                        glm::vec3{0.0f},
+                    };
+                    overrides[overrideCount++] = BbPoseOverride{
+                        "arm_upper_r",
+                        glm::vec3{52.0f + 5.0f * rub, 22.0f, -14.0f},
+                        glm::vec3{-0.04f, -0.02f, -0.05f + 0.03f * rub},
+                    };
+                    overrides[overrideCount++] = BbPoseOverride{
+                        "arm_lower_r",
+                        glm::vec3{46.0f - 4.0f * rub, 0.0f, 0.0f},
+                        glm::vec3{0.0f},
+                    };
+                    overrides[overrideCount++] = BbPoseOverride{
+                        "arm_upper_l",
+                        glm::vec3{52.0f - 5.0f * rub, -22.0f, 14.0f},
+                        glm::vec3{0.04f, -0.02f, -0.05f - 0.03f * rub},
+                    };
+                    overrides[overrideCount++] = BbPoseOverride{
+                        "arm_lower_l",
+                        glm::vec3{46.0f + 4.0f * rub, 0.0f, 0.0f},
+                        glm::vec3{0.0f},
+                    };
+                    equipWristPitchDeg = 52.0f; // Keep spindle vertical pointing down into hearth board!
+                    equipWristRollDeg  = 28.0f * rub;
+                } else if (playerState.fireAction == FireActionKind::FlintStrike) {
+                    // Crisp two-handed Flint & Steel downward spark strikes!
+                    const f32 cycle = std::fmod(p * 2.0f, 1.0f);
+                    const f32 snap = std::sin(cycle * 3.14159265f);
+                    overrides[overrideCount++] = BbPoseOverride{
+                        "torso",
+                        glm::vec3{-12.0f * uprightKeep, -8.0f + 16.0f * snap, 0.0f},
+                        glm::vec3{0.0f},
+                    };
+                    overrides[overrideCount++] = BbPoseOverride{
+                        "arm_upper_r",
+                        glm::vec3{74.0f - 26.0f * snap, 18.0f + 14.0f * snap, -12.0f},
+                        glm::vec3{0.0f, 0.0f, -0.06f * snap},
+                    };
+                    overrides[overrideCount++] = BbPoseOverride{
+                        "arm_lower_r",
+                        glm::vec3{52.0f - 20.0f * snap, 0.0f, 0.0f},
+                        glm::vec3{0.0f},
+                    };
+                    overrides[overrideCount++] = BbPoseOverride{
+                        "arm_upper_l",
+                        glm::vec3{56.0f, -24.0f, 12.0f},
+                        glm::vec3{0.0f},
+                    };
+                    overrides[overrideCount++] = BbPoseOverride{
+                        "arm_lower_l",
+                        glm::vec3{48.0f, 0.0f, 0.0f},
+                        glm::vec3{0.0f},
+                    };
+                    equipWristPitchDeg = -18.0f - 32.0f * snap;
+                    equipWristRollDeg  = 24.0f * snap;
+                } else {
+                    // TorchDip: smoothly reach out and hold/dip the torch head right into the fire source for 1.5s!
+                    const f32 ease = std::clamp(p / 0.22f, 0.0f, 1.0f);
+                    const f32 sway = std::sin(timeSec * 5.2f) * 2.5f;
+                    const f32 fpsPitch = playerState.hideHead
+                        ? std::clamp(playerState.headPitchDeg * 0.45f, -35.0f, 35.0f)
+                        : 0.0f;
+                    overrides[overrideCount++] = BbPoseOverride{
+                        "torso",
+                        glm::vec3{-10.0f * ease * uprightKeep, 10.0f * ease, 0.0f},
+                        glm::vec3{0.0f},
+                    };
+                    overrides[overrideCount++] = BbPoseOverride{
+                        "arm_upper_r",
+                        glm::vec3{66.0f * ease + fpsPitch + sway, 14.0f * ease, -6.0f * ease},
+                        glm::vec3{0.0f, -0.02f * ease, -0.10f * ease},
+                    };
+                    overrides[overrideCount++] = BbPoseOverride{
+                        "arm_lower_r",
+                        glm::vec3{22.0f * ease, 0.0f, 0.0f},
+                        glm::vec3{0.0f},
+                    };
+                    equipWristPitchDeg = -34.0f * ease + sway;
+                    equipWristRollDeg  = 12.0f * ease;
+                }
+            } else if (useEquipAnim) {
                 // Smooth over-the-shoulder draw (unsheathe) & holster (sheathe) animation!
                 // Bell curve peaks at t = 0.50 right when the palm touches the tool hilt on the back.
                 const f32 p = std::clamp(playerState.equipProgress01, 0.0f, 1.0f);
@@ -3581,15 +3914,91 @@ RenderStats Renderer::renderFrame(
                     playerState.combatPose.armLowerL * combatBlendW,
                     glm::vec3{0.0f},
                 };
+            } else if (useFishingPose) {
+                const f32 uprightKeep = 1.0f - std::max(playerState.proneBlend, playerState.crouchBlend * 0.55f);
+                const f32 fpsPitch = playerState.hideHead
+                    ? std::clamp(playerState.headPitchDeg * 0.42f, -26.0f, 32.0f)
+                    : 0.0f;
+                const FishingRenderState& fs = playerState.fishing;
+                equipDampen = 0.85f;
+                if (fs.state == FishingState::ChargingCast) {
+                    const f32 c = std::clamp(fs.castCharge01, 0.0f, 1.0f);
+                    overrides[overrideCount++] = BbPoseOverride{
+                        "torso",
+                        glm::vec3{10.0f * c * uprightKeep, -16.0f * c, 0.0f},
+                        glm::vec3{0.0f},
+                    };
+                    overrides[overrideCount++] = BbPoseOverride{
+                        "arm_upper_r",
+                        glm::vec3{52.0f + 74.0f * c + fpsPitch, -14.0f * c, -8.0f},
+                        glm::vec3{0.0f, 0.03f * c, 0.04f * c},
+                    };
+                    overrides[overrideCount++] = BbPoseOverride{
+                        "arm_lower_r",
+                        glm::vec3{34.0f + 36.0f * c, 0.0f, 0.0f},
+                        glm::vec3{0.0f},
+                    };
+                    equipWristPitchDeg = -46.0f * c;
+                } else if (fs.state == FishingState::Fighting) {
+                    const f32 tens = std::clamp(fs.lineTension01, 0.0f, 1.0f);
+                    const f32 shake = (tens > 0.55f) ? std::sin(timeSec * 34.0f) * (tens - 0.55f) * 6.5f : 0.0f;
+                    const f32 counterTwist = std::clamp(fs.aimYawOffsetDeg * 0.18f, -14.0f, 14.0f);
+                    const f32 reelCrank = fs.isReeling ? std::sin(timeSec * 14.0f) * 7.0f : 0.0f;
+                    // Lean back heroically against the fish's pull!
+                    overrides[overrideCount++] = BbPoseOverride{
+                        "torso",
+                        glm::vec3{12.0f * tens * uprightKeep, counterTwist * uprightKeep, 0.0f},
+                        glm::vec3{0.0f},
+                    };
+                    overrides[overrideCount++] = BbPoseOverride{
+                        "arm_upper_r",
+                        glm::vec3{62.0f + 22.0f * tens + fpsPitch + shake, 8.0f - counterTwist * 0.4f, -6.0f},
+                        glm::vec3{0.0f, 0.02f * tens, 0.03f * tens},
+                    };
+                    overrides[overrideCount++] = BbPoseOverride{
+                        "arm_lower_r",
+                        glm::vec3{46.0f + 16.0f * tens + reelCrank * 0.5f, 0.0f, 0.0f},
+                        glm::vec3{0.0f},
+                    };
+                    overrides[overrideCount++] = BbPoseOverride{
+                        "arm_upper_l",
+                        glm::vec3{52.0f + 14.0f * tens + fpsPitch, -18.0f, 12.0f},
+                        glm::vec3{0.05f, -0.02f, -0.06f},
+                    };
+                    overrides[overrideCount++] = BbPoseOverride{
+                        "arm_lower_l",
+                        glm::vec3{54.0f + reelCrank, 0.0f, 0.0f},
+                        glm::vec3{0.0f},
+                    };
+                    equipWristPitchDeg = -22.0f * tens + shake * 0.5f;
+                    equipWristRollDeg = fs.rodBendLocalXZ.x * 16.0f;
+                } else {
+                    // Casting follow-through / Bobbing / Biting / CatchLanding
+                    const f32 biteJolt = (fs.state == FishingState::Biting) ? std::sin(timeSec * 28.0f) * 5.0f : 0.0f;
+                    overrides[overrideCount++] = BbPoseOverride{
+                        "arm_upper_r",
+                        glm::vec3{50.0f + fpsPitch + biteJolt, 4.0f, -4.0f},
+                        glm::vec3{0.0f},
+                    };
+                    overrides[overrideCount++] = BbPoseOverride{
+                        "arm_lower_r",
+                        glm::vec3{30.0f + biteJolt * 0.6f, 0.0f, 0.0f},
+                        glm::vec3{0.0f},
+                    };
+                    equipWristPitchDeg = 8.0f + biteJolt * 0.5f;
+                }
             } else if (playerState.hideHead) {
-                // True-FPS Vintage Story feel: raise arm with camera pitch, yielding cleanly to two-handed actions & prone!
+                // True-FPS Vintage Story feel: raise arm with camera pitch, yielding cleanly to two-handed actions, prone & swimming!
                 const f32 p = std::clamp(playerState.swingProgress01, 0.0f, 1.0f);
                 const f32 swingLift = std::sin(p * 3.14159265f);
                 const f32 pitchAssist = std::clamp(playerState.headPitchDeg * 0.55f, -35.0f, 45.0f);
                 const bool isAxeAction = (p > 0.0f) &&
                     (playerState.actionAnim == PlayerActionAnim::AxeChop ||
                      playerState.actionAnim == PlayerActionAnim::AxeAttack);
-                const f32 uprightScale = 1.0f - std::clamp(playerState.proneBlend, 0.0f, 1.0f);
+                const f32 uprightScale = 1.0f - std::max({
+                    std::clamp(playerState.proneBlend, 0.0f, 1.0f),
+                    std::clamp(playerState.swimBlend, 0.0f, 1.0f),
+                    std::clamp(playerState.climbBlend, 0.0f, 1.0f)});
                 const f32 baseLiftScale = (isAxeAction ? (1.0f - 0.80f * swingLift) : 1.0f) * uprightScale;
                 overrides[overrideCount++] = BbPoseOverride{
                     "arm_upper_r",
@@ -3612,6 +4021,11 @@ RenderStats Renderer::renderFrame(
             pose.sneakBlend = playerState.sneakBlend;
             pose.crouchBlend = playerState.crouchBlend;
             pose.proneBlend = playerState.proneBlend;
+            pose.swimBlend = playerState.swimBlend;
+            pose.diveBlend = playerState.diveBlend;
+            pose.swimPitchDeg = playerState.swimPitchDeg;
+            pose.climbBlend = playerState.climbBlend;
+            pose.climbProgress01 = playerState.climbProgress01;
             pose.actionAnim = playerState.actionAnim;
             pose.swingProgress01 = playerState.swingProgress01;
             pose.upperBodyDampen01 = std::max(combatBlendW, equipDampen);
@@ -3656,11 +4070,11 @@ RenderStats Renderer::renderFrame(
                     const MetalMaterialInfo mi = metalMaterialInfo(
                         isFlintOnlyTool(playerState.heldItem.tool) ? MetalType::Flint : playerState.heldItem.metal);
 
-                    // Procedural wrist pitch & blade roll synced 1:1 with EquipAnim, CombatAnimPose, or harvesting clips
-                    f32 wristPitchDeg = useEquipAnim
+                    // Procedural wrist pitch & blade roll synced 1:1 with FireAction, EquipAnim, FishingPose, CombatAnimPose, or harvesting clips
+                    f32 wristPitchDeg = (useFireActionAnim || useEquipAnim || useFishingPose)
                         ? equipWristPitchDeg
                         : (useCombatPose ? (playerState.combatPose.weaponPitchDeg * combatBlendW) : 0.0f);
-                    f32 wristRollDeg  = useEquipAnim
+                    f32 wristRollDeg  = (useFireActionAnim || useEquipAnim || useFishingPose)
                         ? equipWristRollDeg
                         : (useCombatPose ? (playerState.combatPose.weaponRollDeg * combatBlendW) : 0.0f);
                     if (playerState.swingProgress01 > 0.0f) {
@@ -3770,7 +4184,8 @@ RenderStats Renderer::renderFrame(
                     glm::mat4 toolMat = playerBoneMatrices_[static_cast<std::size_t>(handBoneIdx)];
                     toolMat = glm::translate(toolMat, glm::vec3{0.0f, -0.28f, -0.05f});
                     if (playerState.heldItem.tool == ToolKind::Cobblestone ||
-                        playerState.heldItem.tool == ToolKind::Flint) {
+                        playerState.heldItem.tool == ToolKind::Flint ||
+                        playerState.heldItem.tool == ToolKind::CopperNugget) {
                         toolMat = glm::rotate(toolMat, glm::radians(-20.0f + wristPitchDeg), glm::vec3{1.0f, 0.0f, 0.0f});
                         toolMat = glm::scale(toolMat, glm::vec3{0.58f});
                         toolMat = glm::translate(toolMat, glm::vec3{0.0f, -0.08f, -0.04f});
@@ -3789,47 +4204,114 @@ RenderStats Renderer::renderFrame(
 
                     const bool hasTex = static_cast<bool>(tm.texture);
                     glBindTextureUnit(0, hasTex ? tm.texture.id() : whiteTex_.id());
-                    glProgramUniformMatrix4fv(propProgram_.id(), locPropModel_, 1, GL_FALSE, glm::value_ptr(toolMat));
 
-                    if (tm.handleMesh.indexCount > 0U) {
+                    // Special 4-segment flexible reel-less wooden Fishing Rod!
+                    if (playerState.heldItem.tool == ToolKind::FishingRod &&
+                        fishingRodSegMeshes_[0].indexCount > 0U) {
                         if (locPropTintColor_ >= 0) {
-                            if (hasTex) {
-                                glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
-                            } else {
-                                glProgramUniform3f(propProgram_.id(), locPropTintColor_, 0.46f, 0.30f, 0.16f);
-                            }
+                            glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
                         }
-                        glBindVertexArray(tm.handleMesh.vao.id());
-                        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(tm.handleMesh.indexCount), GL_UNSIGNED_INT, nullptr);
-                        stats.trianglesDrawn += tm.handleMesh.indexCount / 3U;
-                    }
-                    if (tm.bladeMesh.indexCount > 0U) {
+                        const glm::vec2 bendXZ = playerState.fishing.rodBendLocalXZ;
+                        const f32 bendFwdRad = bendXZ.y * 0.96f; // Up to ~55 deg elastic bow under max tension!
+                        const f32 bendLatRad = bendXZ.x * 0.62f; // Lateral flex toward the fighting fish!
+                        constexpr std::array<f32, 4> kBendWeights{{0.0f, 0.18f, 0.34f, 0.48f}};
+
+                        glm::mat4 segMat = toolMat;
+                        for (std::size_t si = 0U; si < 4U; ++si) {
+                            if (si > 0U) {
+                                const glm::vec3 delta = fishingRodSegPivots_[si] - fishingRodSegPivots_[si - 1U];
+                                segMat = glm::translate(segMat, delta);
+                                const f32 w = kBendWeights[si];
+                                if (std::abs(bendFwdRad * w) > 1e-4f) {
+                                    segMat = glm::rotate(segMat, bendFwdRad * w, glm::vec3{1.0f, 0.0f, 0.0f});
+                                }
+                                if (std::abs(bendLatRad * w) > 1e-4f) {
+                                    segMat = glm::rotate(segMat, bendLatRad * w, glm::vec3{0.0f, 0.0f, 1.0f});
+                                }
+                            }
+                            glProgramUniformMatrix4fv(propProgram_.id(), locPropModel_, 1, GL_FALSE, glm::value_ptr(segMat));
+                            glBindVertexArray(fishingRodSegMeshes_[si].vao.id());
+                            glDrawElements(
+                                GL_TRIANGLES,
+                                static_cast<GLsizei>(fishingRodSegMeshes_[si].indexCount),
+                                GL_UNSIGNED_INT,
+                                nullptr);
+                            stats.trianglesDrawn += fishingRodSegMeshes_[si].indexCount / 3U;
+                        }
+                        // Capture exact flexed 3D world-space rod tip for the catenary fishing line!
+                        lastRodTipWorldPos_ = glm::vec3(segMat * glm::vec4{0.0f, fishingRodTipLenMeters_, 0.0f, 1.0f});
+                        hasLastRodTipWorldPos_ = true;
+                    } else {
+                        glProgramUniformMatrix4fv(propProgram_.id(), locPropModel_, 1, GL_FALSE, glm::value_ptr(toolMat));
+
+                        if (tm.handleMesh.indexCount > 0U) {
+                            if (locPropTintColor_ >= 0) {
+                                if (hasTex) {
+                                    glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
+                                } else {
+                                    glProgramUniform3f(propProgram_.id(), locPropTintColor_, 0.46f, 0.30f, 0.16f);
+                                }
+                            }
+                            glBindVertexArray(tm.handleMesh.vao.id());
+                            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(tm.handleMesh.indexCount), GL_UNSIGNED_INT, nullptr);
+                            stats.trianglesDrawn += tm.handleMesh.indexCount / 3U;
+                        }
+                        if (tm.bladeMesh.indexCount > 0U) {
+                            if (locPropTintColor_ >= 0) {
+                                if (playerState.heldItem.tool == ToolKind::TorchLit) {
+                                    const f32 fl = 0.90f + 0.10f * std::sin(timeSec * 19.0f);
+                                    glProgramUniform3f(propProgram_.id(), locPropTintColor_, 2.10f * fl, 1.15f * fl, 0.30f * fl);
+                                } else if (playerState.heldItem.tool == ToolKind::TorchUnlit) {
+                                    glProgramUniform3f(propProgram_.id(), locPropTintColor_, 0.30f, 0.25f, 0.22f);
+                                } else if (hasTex && (isFlintOnlyTool(playerState.heldItem.tool) || isFireStarterTool(playerState.heldItem.tool))) {
+                                    glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
+                                } else if (hasTex) {
+                                    // Metal tools use neutral forged-metal grayscale (~0.78 mid, ~0.96 edge) multiplied by alloy hue!
+                                    const glm::vec3 alloyTint = glm::min(glm::vec3(1.45f), mi.bladeColor * 1.28f);
+                                    glProgramUniform3f(propProgram_.id(), locPropTintColor_, alloyTint.r, alloyTint.g, alloyTint.b);
+                                } else {
+                                    glProgramUniform3f(
+                                        propProgram_.id(),
+                                        locPropTintColor_,
+                                        mi.bladeColor.r,
+                                        mi.bladeColor.g,
+                                        mi.bladeColor.b);
+                                }
+                            }
+                            glBindVertexArray(tm.bladeMesh.vao.id());
+                            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(tm.bladeMesh.indexCount), GL_UNSIGNED_INT, nullptr);
+                            stats.trianglesDrawn += tm.bladeMesh.indexCount / 3U;
+                        }
                         if (locPropTintColor_ >= 0) {
-                            if (hasTex && isFlintOnlyTool(playerState.heldItem.tool)) {
-                                // Flint tools carry full knapped-flint pixel art directly in their texture!
-                                glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
-                            } else if (hasTex) {
-                                // Metal tools use neutral forged-metal grayscale (~0.78 mid, ~0.96 edge) multiplied by alloy hue!
-                                const glm::vec3 alloyTint = glm::min(glm::vec3(1.45f), mi.bladeColor * 1.28f);
-                                glProgramUniform3f(propProgram_.id(), locPropTintColor_, alloyTint.r, alloyTint.g, alloyTint.b);
-                            } else {
-                                glProgramUniform3f(
-                                    propProgram_.id(),
-                                    locPropTintColor_,
-                                    mi.bladeColor.r,
-                                    mi.bladeColor.g,
-                                    mi.bladeColor.b);
-                            }
+                            glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
                         }
-                        glBindVertexArray(tm.bladeMesh.vao.id());
-                        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(tm.bladeMesh.indexCount), GL_UNSIGNED_INT, nullptr);
-                        stats.trianglesDrawn += tm.bladeMesh.indexCount / 3U;
-                    }
-                    if (locPropTintColor_ >= 0) {
-                        glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
                     }
                 }
             }
+        }
+
+        // Render floating 3D cork-and-red Fishing Bobber during Casting / Bobbing / Biting!
+        if ((playerState.fishing.state == FishingState::Casting ||
+             playerState.fishing.state == FishingState::Bobbing ||
+             playerState.fishing.state == FishingState::Biting) &&
+            fishingBobberMesh_.indexCount > 0U) {
+            glProgramUniform1f(propProgram_.id(), locPropLit_, 0.0f);
+            if (locPropCharAmount_ >= 0) {
+                glProgramUniform1f(propProgram_.id(), locPropCharAmount_, 0.0f);
+            }
+            if (locPropTintColor_ >= 0) {
+                glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
+            }
+            glBindTextureUnit(0, fishingBobberTex_ ? fishingBobberTex_.id() : whiteTex_.id());
+            const f32 wobble = (playerState.fishing.state == FishingState::Biting)
+                ? std::sin(timeSec * 24.0f) * 0.42f
+                : std::sin(timeSec * 2.8f) * 0.10f;
+            glm::mat4 bobMat = glm::translate(glm::mat4{1.0f}, playerState.fishing.lineEndPos);
+            bobMat = glm::rotate(bobMat, wobble, glm::vec3{1.0f, 0.0f, 0.5f});
+            glProgramUniformMatrix4fv(propProgram_.id(), locPropModel_, 1, GL_FALSE, glm::value_ptr(bobMat));
+            glBindVertexArray(fishingBobberMesh_.vao.id());
+            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(fishingBobberMesh_.indexCount), GL_UNSIGNED_INT, nullptr);
+            stats.trianglesDrawn += fishingBobberMesh_.indexCount / 3U;
         }
 
         if (drawSkeletons) {
@@ -4007,6 +4489,66 @@ RenderStats Renderer::renderFrame(
             }
         }
 
+        if (drawPlacedTorches) {
+            const ToolGpuModel& tm = toolModels_[static_cast<std::size_t>(ToolKind::TorchLit)];
+            const bool hasTex = static_cast<bool>(tm.texture);
+            glBindTextureUnit(0, hasTex ? tm.texture.id() : whiteTex_.id());
+            if (locPropCharAmount_ >= 0) {
+                glProgramUniform1f(propProgram_.id(), locPropCharAmount_, 0.0f);
+            }
+            for (const PlacedTorchRenderInstance& pt : placedTorches) {
+                const glm::vec3 bMin = pt.worldPos - glm::vec3{0.45f, 0.10f, 0.45f};
+                const glm::vec3 bMax = pt.worldPos + glm::vec3{0.45f, 0.90f, 0.45f};
+                if (!frustum.intersectsAabb(bMin, bMax)) {
+                    continue;
+                }
+                glm::mat4 m = glm::translate(glm::mat4{1.0f}, pt.worldPos);
+                if (pt.attachNormal.y > 0) {
+                    // Ground-planted upright torch (shaft bottom at -3.2px = -0.20m)
+                    m = glm::translate(m, glm::vec3{0.0f, 0.20f, 0.0f});
+                } else {
+                    // Wall-mounted torch tilted 24 deg outward from the attached face!
+                    const glm::vec3 n{
+                        static_cast<f32>(pt.attachNormal.x),
+                        0.0f,
+                        static_cast<f32>(pt.attachNormal.z),
+                    };
+                    m = glm::translate(m, glm::vec3{0.0f, 0.16f, 0.0f} + n * 0.10f);
+                    const glm::vec3 tiltAxis = glm::cross(glm::vec3{0.0f, 1.0f, 0.0f}, n);
+                    if (glm::length(tiltAxis) > 0.1f) {
+                        m = glm::rotate(m, glm::radians(24.0f), glm::normalize(tiltAxis));
+                    }
+                }
+                glProgramUniformMatrix4fv(propProgram_.id(), locPropModel_, 1, GL_FALSE, glm::value_ptr(m));
+                glProgramUniform1f(propProgram_.id(), locPropLit_, 0.0f);
+                if (tm.handleMesh.indexCount > 0U) {
+                    if (locPropTintColor_ >= 0) {
+                        glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
+                    }
+                    glBindVertexArray(tm.handleMesh.vao.id());
+                    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(tm.handleMesh.indexCount), GL_UNSIGNED_INT, nullptr);
+                    stats.trianglesDrawn += tm.handleMesh.indexCount / 3U;
+                }
+                if (tm.bladeMesh.indexCount > 0U) {
+                    if (locPropTintColor_ >= 0) {
+                        if (pt.lit) {
+                            const f32 ph = pt.worldPos.x * 2.3f + pt.worldPos.z * 1.7f;
+                            const f32 fl = 0.90f + 0.10f * std::sin(timeSec * 18.0f + ph);
+                            glProgramUniform3f(propProgram_.id(), locPropTintColor_, 2.15f * fl, 1.18f * fl, 0.30f * fl);
+                        } else {
+                            glProgramUniform3f(propProgram_.id(), locPropTintColor_, 0.30f, 0.25f, 0.22f);
+                        }
+                    }
+                    glBindVertexArray(tm.bladeMesh.vao.id());
+                    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(tm.bladeMesh.indexCount), GL_UNSIGNED_INT, nullptr);
+                    stats.trianglesDrawn += tm.bladeMesh.indexCount / 3U;
+                }
+            }
+            if (locPropTintColor_ >= 0) {
+                glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
+            }
+        }
+
         if (drawShards) {
             if (fractureShards.size() > shardVboCapacity_) {
                 shardVboCapacity_ = std::max(fractureShards.size(), shardVboCapacity_ * 2U);
@@ -4100,6 +4642,7 @@ RenderStats Renderer::renderFrame(
             for (std::size_t v = 0U; v < 4U; ++v) {
                 cobbleInstances_[v].clear();
                 flintInstances_[v].clear();
+                copperBitInstances_[v].clear();
                 stickInstances_[v].clear();
             }
             constexpr f32 kMaxPropDistSq = 78.0f * 78.0f;
@@ -4132,6 +4675,8 @@ RenderStats Renderer::renderFrame(
                         cobbleInstances_[vIdx].push_back(inst);
                     } else if (prop.kind == GroundPropKind::Flint) {
                         flintInstances_[vIdx].push_back(inst);
+                    } else if (prop.kind == GroundPropKind::CopperBit) {
+                        copperBitInstances_[vIdx].push_back(inst);
                     } else {
                         stickInstances_[vIdx].push_back(inst);
                     }
@@ -4140,7 +4685,8 @@ RenderStats Renderer::renderFrame(
 
             bool anyGroundProps = false;
             for (std::size_t v = 0U; v < 4U; ++v) {
-                if (!cobbleInstances_[v].empty() || !flintInstances_[v].empty() || !stickInstances_[v].empty()) {
+                if (!cobbleInstances_[v].empty() || !flintInstances_[v].empty() ||
+                    !copperBitInstances_[v].empty() || !stickInstances_[v].empty()) {
                     anyGroundProps = true;
                     break;
                 }
@@ -4200,6 +4746,7 @@ RenderStats Renderer::renderFrame(
 
                 drawVariantBatch(cobbleVariantMeshes_, cobbleInstances_, cobblePropTex_);
                 drawVariantBatch(flintVariantMeshes_, flintInstances_, flintPropTex_);
+                drawVariantBatch(copperBitVariantMeshes_, copperBitInstances_, copperBitPropTex_);
                 drawVariantBatch(stickVariantMeshes_, stickInstances_, stickPropTex_);
             }
     }
@@ -4281,6 +4828,53 @@ RenderStats Renderer::renderFrame(
         glDepthFunc(GL_LESS);
     }
 
+    // Pass 3.9: Freshwater & Saltwater Schooling Fish (drawn BEFORE translucent water so water refracts/blends over them!)
+    if (fishBuckets != nullptr && fishProgram_.id() != 0U && fishArrayTex_.id() != 0U) {
+        bool anyFish = false;
+        for (const auto& bucket : *fishBuckets) {
+            if (!bucket.empty()) {
+                anyFish = true;
+                break;
+            }
+        }
+        if (anyFish) {
+            glEnable(GL_CULL_FACE);
+            glBindTextureUnit(3, fishArrayTex_.id());
+            glBindTextureUnit(4, shadowDepthTex_.id());
+            glUseProgram(fishProgram_.id());
+            glProgramUniformMatrix4fv(fishProgram_.id(), locFishViewProj_, 1, GL_FALSE, glm::value_ptr(viewProj));
+            glProgramUniformMatrix4fv(fishProgram_.id(), locFishLightViewProj_, 1, GL_FALSE, glm::value_ptr(lightViewProj));
+            glProgramUniform3fv(fishProgram_.id(), locFishCameraPos_, 1, glm::value_ptr(camTransform.position));
+            glProgramUniform3fv(fishProgram_.id(), locFishSunDir_, 1, glm::value_ptr(sunDir));
+            glProgramUniform1f(fishProgram_.id(), locFishTimeSec_, timeSec);
+            glProgramUniform1f(fishProgram_.id(), locFishFogStart_, fogEnd * 0.45f);
+            glProgramUniform1f(fishProgram_.id(), locFishFogEnd_, fogEnd);
+            uploadSkyUniforms(fishProgram_.id(), fishSkyLocs_, sky, pointLights);
+
+            for (std::size_t ai = 0U; ai < kFishArchetypeCount; ++ai) {
+                const auto& bucket = (*fishBuckets)[ai];
+                const InstancedTreeMesh& fm = fishArchetypeMeshes_[ai];
+                if (bucket.empty() || fm.indexCount == 0U || fm.vao.id() == 0U) {
+                    continue;
+                }
+                const u32 drawCount = static_cast<u32>(std::min<std::size_t>(bucket.size(), fm.instanceCapacity));
+                glNamedBufferSubData(
+                    fm.instanceVbo.id(),
+                    0,
+                    static_cast<GLsizeiptr>(drawCount * sizeof(FishRenderInstance)),
+                    bucket.data());
+                glBindVertexArray(fm.vao.id());
+                glDrawElementsInstanced(
+                    GL_TRIANGLES,
+                    static_cast<GLsizei>(fm.indexCount),
+                    GL_UNSIGNED_INT,
+                    nullptr,
+                    static_cast<GLsizei>(drawCount));
+                stats.trianglesDrawn += (fm.indexCount / 3U) * drawCount;
+            }
+        }
+    }
+
     // Pass 4: Translucent Flowing Rivers, Waterfalls, Oceans & Local Dynamic Voxel Water
     const auto waterView = registry.view<const WaterColumnTag, const WaterGpuMesh>();
     if (waterView.begin() != waterView.end() || !dynamicWaterMesh_.empty()) {
@@ -4304,6 +4898,26 @@ RenderStats Renderer::renderFrame(
                 hudWind.globalFlowDirXZ.x,
                 hudWind.globalFlowDirXZ.y,
                 hudWind.globalSpeedMs);
+        }
+        if (locWaterPlayerRing_ >= 0) {
+            glProgramUniform4fv(
+                waterProgram_.id(),
+                locWaterPlayerRing_,
+                1,
+                glm::value_ptr(playerState.waterPlayerRing));
+        }
+        if (locWaterRippleCount_ >= 0) {
+            const int cnt = static_cast<int>(std::min<u32>(
+                playerState.waterRippleCount,
+                static_cast<u32>(PlayerRenderState::kMaxWaterRipples)));
+            glProgramUniform1i(waterProgram_.id(), locWaterRippleCount_, cnt);
+            if (cnt > 0 && locWaterRipples_ >= 0) {
+                glProgramUniform4fv(
+                    waterProgram_.id(),
+                    locWaterRipples_,
+                    cnt,
+                    glm::value_ptr(playerState.waterRipples[0]));
+            }
         }
         uploadSkyUniforms(waterProgram_.id(), waterSkyLocs_, sky, pointLights);
 
@@ -4428,7 +5042,76 @@ RenderStats Renderer::renderFrame(
         glDisable(GL_BLEND);
     }
 
-    // Pass 4.9: 3D Colored Debug Vector Lines (e.g. Wind Vector Field toggled via [V])
+    // Pass 4.9: 3D Colored Debug Vector Lines + Dynamic 3D Catenary Fishing Line!
+    const bool drawFishingLine =
+        playerState.fishing.state == FishingState::Casting ||
+        playerState.fishing.state == FishingState::Bobbing ||
+        playerState.fishing.state == FishingState::Biting ||
+        playerState.fishing.state == FishingState::Fighting ||
+        playerState.fishing.state == FishingState::CatchLanding;
+    if (drawFishingLine) {
+        const glm::vec3 tipPos = hasLastRodTipWorldPos_
+            ? lastRodTipWorldPos_
+            : (camTransform.position + camFwd * 1.15f + glm::vec3{0.0f, -0.15f, 0.0f});
+        const glm::vec3 endPos = playerState.fishing.lineEndPos;
+        const f32 dist = glm::length(endPos - tipPos);
+        const f32 tens = std::clamp(playerState.fishing.lineTension01, 0.0f, 1.0f);
+        const bool fighting = (playerState.fishing.state == FishingState::Fighting);
+        const f32 sag = fighting
+            ? std::max(0.01f, (1.0f - tens) * 0.34f)
+            : std::clamp(dist * 0.08f, 0.06f, 0.72f);
+
+        glm::vec4 lineColor{0.93f, 0.91f, 0.85f, 0.92f};
+        if (fighting) {
+            if (tens > 0.78f) {
+                const f32 pulse = 0.65f + 0.35f * std::sin(timeSec * 22.0f);
+                lineColor = glm::vec4{1.0f, 0.24f * pulse, 0.20f * pulse, 0.98f};
+            } else if (tens > 0.48f) {
+                const f32 u = (tens - 0.48f) / 0.30f;
+                lineColor = glm::mix(glm::vec4{0.95f, 0.93f, 0.86f, 0.94f}, glm::vec4{1.0f, 0.68f, 0.22f, 0.96f}, u);
+            }
+        }
+
+        constexpr int kLineSegs = 14;
+        fishingLineVerts_.clear();
+        fishingLineVerts_.reserve(static_cast<std::size_t>(kLineSegs) * 2U);
+        auto sampleLinePt = [&](int i) -> glm::vec3 {
+            const f32 t = static_cast<f32>(i) / static_cast<f32>(kLineSegs);
+            glm::vec3 p = tipPos + (endPos - tipPos) * t;
+            const f32 para = 4.0f * t * (1.0f - t);
+            p.y -= sag * para;
+            if (fighting && tens > 0.62f) {
+                const f32 vib = (tens - 0.62f) * 0.045f * std::sin(timeSec * 66.0f + t * 9.0f) * para;
+                p.x += vib;
+            }
+            return p;
+        };
+        glm::vec3 prevP = sampleLinePt(0);
+        for (int i = 1; i <= kLineSegs; ++i) {
+            const glm::vec3 curP = sampleLinePt(i);
+            fishingLineVerts_.push_back(DebugLineVertex{prevP, lineColor});
+            fishingLineVerts_.push_back(DebugLineVertex{curP, lineColor});
+            prevP = curP;
+        }
+        const std::size_t fvCount = std::min(fishingLineVerts_.size(), debugLineCapacity_);
+        if (fvCount > 0U) {
+            glNamedBufferSubData(
+                debugLineVbo_.id(),
+                0,
+                static_cast<GLsizeiptr>(fvCount * sizeof(DebugLineVertex)),
+                fishingLineVerts_.data());
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glLineWidth(fighting ? 2.4f : 1.8f);
+            glUseProgram(debugLineProgram_.id());
+            glProgramUniformMatrix4fv(debugLineProgram_.id(), locDebugLineViewProj_, 1, GL_FALSE, glm::value_ptr(viewProj));
+            glBindVertexArray(debugLineVao_.id());
+            glDrawArrays(GL_LINES, 0, static_cast<GLsizei>(fvCount));
+            glLineWidth(1.0f);
+            glDisable(GL_BLEND);
+        }
+    }
+
     if (!debugLines.empty()) {
         const std::size_t lineVertCount = std::min(debugLines.size(), debugLineCapacity_);
         glNamedBufferSubData(
@@ -4646,7 +5329,8 @@ void Renderer::renderUiToolIcons(
         f32 yawDeg = (ic.tool == ToolKind::MetalShovel) ? 24.0f : -70.0f;
         f32 pitchDeg = (ic.tool == ToolKind::MetalShovel) ? 16.0f : 14.0f;
         f32 tiltDeg = -42.0f;
-        if (ic.tool == ToolKind::Cobblestone || ic.tool == ToolKind::Flint) {
+        if (ic.tool == ToolKind::Cobblestone || ic.tool == ToolKind::Flint ||
+            ic.tool == ToolKind::CopperNugget) {
             yawDeg = 32.0f;
             pitchDeg = 28.0f;
             tiltDeg = 0.0f;
@@ -4705,7 +5389,11 @@ void Renderer::renderUiToolIcons(
         }
         if (tm.bladeMesh.indexCount > 0U) {
             if (locPropTintColor_ >= 0) {
-                if (hasTex && isFlintOnlyTool(ic.tool)) {
+                if (ic.tool == ToolKind::TorchLit) {
+                    glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.95f, 1.05f, 0.28f);
+                } else if (ic.tool == ToolKind::TorchUnlit) {
+                    glProgramUniform3f(propProgram_.id(), locPropTintColor_, 0.30f, 0.25f, 0.22f);
+                } else if (hasTex && (isFlintOnlyTool(ic.tool) || isFireStarterTool(ic.tool))) {
                     glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
                 } else if (hasTex) {
                     const glm::vec3 alloyTint = glm::min(glm::vec3(1.45f), mi.bladeColor * 1.28f);
@@ -4922,7 +5610,8 @@ void Renderer::renderUiPlayerPreview(
                 isFlintOnlyTool(heldItem.tool) ? MetalType::Flint : heldItem.metal);
             glm::mat4 toolMat = playerBoneMatrices_[static_cast<std::size_t>(handBoneIdx)];
             toolMat = glm::translate(toolMat, glm::vec3{0.0f, -0.28f, -0.05f});
-            if (heldItem.tool == ToolKind::Cobblestone || heldItem.tool == ToolKind::Flint) {
+            if (heldItem.tool == ToolKind::Cobblestone || heldItem.tool == ToolKind::Flint ||
+                heldItem.tool == ToolKind::CopperNugget) {
                 toolMat = glm::rotate(toolMat, glm::radians(-20.0f), glm::vec3{1.0f, 0.0f, 0.0f});
                 toolMat = glm::scale(toolMat, glm::vec3{0.58f});
                 toolMat = glm::translate(toolMat, glm::vec3{0.0f, -0.08f, -0.04f});
@@ -4947,7 +5636,11 @@ void Renderer::renderUiPlayerPreview(
             }
             if (tm.bladeMesh.indexCount > 0U) {
                 if (locPropTintColor_ >= 0) {
-                    if (hasTex && isFlintOnlyTool(heldItem.tool)) {
+                    if (heldItem.tool == ToolKind::TorchLit) {
+                        glProgramUniform3f(propProgram_.id(), locPropTintColor_, 2.0f, 1.10f, 0.30f);
+                    } else if (heldItem.tool == ToolKind::TorchUnlit) {
+                        glProgramUniform3f(propProgram_.id(), locPropTintColor_, 0.30f, 0.25f, 0.22f);
+                    } else if (hasTex && (isFlintOnlyTool(heldItem.tool) || isFireStarterTool(heldItem.tool))) {
                         glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
                     } else {
                         const glm::vec3 alloyTint = glm::min(glm::vec3(1.45f), mi.bladeColor * 1.28f);
@@ -5710,6 +6403,191 @@ void Renderer::renderHud(
         }
     }
 
+    // Monochrome Fire-Starting / Torch-Dip Hold Progress Bar right below Crosshair!
+    if (pauseOverlay.mode == MenuScreenMode::None &&
+        playerState.fireAction != FireActionKind::None &&
+        playerState.fireActionProgress01 > 0.01f) {
+        const f32 p = std::clamp(playerState.fireActionProgress01, 0.0f, 1.0f);
+        const char* title = (playerState.fireActionLabel != nullptr) ? playerState.fireActionLabel : "STARTING FIRE";
+        char lbl[64]{};
+        std::snprintf(lbl, sizeof(lbl), "%s  %d%%", title, static_cast<int>(std::lround(p * 100.0f)));
+        const f32 barW = std::max(156.0f, measureUiTextWidth(lbl, 1.35f) + 20.0f);
+        const f32 barH = 28.0f;
+        const f32 bx = cx - barW * 0.5f;
+        const f32 by = cy + 28.0f;
+        pushUiRect(uiVerts_, bx, by, barW, barH, kUiBg);
+        pushUiBorderRect(uiVerts_, bx, by, barW, barH, 1.0f, kUiBorder);
+        const f32 tw = measureUiTextWidth(lbl, 1.35f);
+        pushUiText(uiVerts_, cx - tw * 0.5f, by + 5.0f, 1.35f, lbl, kUiText);
+        const glm::vec4 fillCol = glm::mix(
+            glm::vec4{0.85f, 0.85f, 0.88f, 0.90f},
+            glm::vec4{1.00f, 0.62f, 0.22f, 0.96f},
+            p);
+        pushUiRect(uiVerts_, bx + 6.0f, by + barH - 8.0f, (barW - 12.0f) * p, 4.0f, fillCol);
+    }
+
+    // Monochrome Counter-Direction Fishing HUD (Cast Charge / Bite Alert / Tug-of-War Fight Panel)
+    if (pauseOverlay.mode == MenuScreenMode::None &&
+        playerState.heldItem.tool == ToolKind::FishingRod &&
+        playerState.fishing.state != FishingState::Idle) {
+        const FishingRenderState& fs = playerState.fishing;
+        if (fs.state == FishingState::ChargingCast) {
+            const f32 p = std::clamp(fs.castCharge01, 0.0f, 1.0f);
+            char lbl[48]{};
+            std::snprintf(lbl, sizeof(lbl), "CAST POWER  %d%%", static_cast<int>(std::lround(p * 100.0f)));
+            constexpr f32 barW = 190.0f;
+            constexpr f32 barH = 28.0f;
+            const f32 bx = cx - barW * 0.5f;
+            const f32 by = cy + 32.0f;
+            pushUiRect(uiVerts_, bx, by, barW, barH, kUiBg);
+            pushUiBorderRect(uiVerts_, bx, by, barW, barH, 1.0f, kUiBorder);
+            const f32 tw = measureUiTextWidth(lbl, 1.30f);
+            pushUiText(uiVerts_, cx - tw * 0.5f, by + 5.0f, 1.30f, lbl, kUiText);
+            pushUiRect(uiVerts_, bx + 6.0f, by + barH - 7.0f, (barW - 12.0f) * p, 3.5f, kUiText);
+        } else if (fs.state == FishingState::Biting) {
+            const f32 pulse = 0.72f + 0.28f * std::sin(pauseOverlay.timeSec * 18.0f);
+            const std::string_view biteLbl = "BITE!  PRESS [RMB] TO HOOK!";
+            const f32 tw = measureUiTextWidth(biteLbl, 1.55f);
+            const f32 bw = tw + 26.0f;
+            constexpr f32 bh = 32.0f;
+            const f32 bx = cx - bw * 0.5f;
+            const f32 by = cy + 32.0f;
+            pushUiRect(uiVerts_, bx, by, bw, bh, kUiBg);
+            pushUiBorderRect(uiVerts_, bx, by, bw, bh, 1.5f, glm::vec4{1.0f, 0.88f, 0.35f, pulse});
+            pushUiText(uiVerts_, cx - tw * 0.5f, by + 6.0f, 1.55f, biteLbl, glm::vec4{1.0f, 0.94f, 0.62f, 0.98f});
+            pushUiRect(
+                uiVerts_,
+                bx + 6.0f,
+                by + bh - 6.0f,
+                (bw - 12.0f) * std::clamp(fs.biteTimeLeft01, 0.0f, 1.0f),
+                3.0f,
+                glm::vec4{1.0f, 0.82f, 0.30f, 0.95f});
+        } else if (fs.state == FishingState::Fighting) {
+            constexpr f32 kPanW = 356.0f;
+            constexpr f32 kPanH = 110.0f;
+            const f32 px = cx - kPanW * 0.5f;
+            const f32 py = cy + 34.0f;
+            pushUiRect(uiVerts_, px, py, kPanW, kPanH, kUiBg);
+            const bool critTension = (fs.lineTension01 > 0.78f);
+            const glm::vec4 frameBorder = critTension
+                ? glm::vec4{1.0f, 0.34f, 0.30f, 0.75f + 0.25f * std::sin(pauseOverlay.timeSec * 18.0f)}
+                : kUiBorder;
+            pushUiBorderRect(uiVerts_, px, py, kPanW, kPanH, critTension ? 1.5f : 1.0f, frameBorder);
+
+            // Header: Species + Rarity + Distance
+            char headBuf[96]{};
+            std::snprintf(
+                headBuf,
+                sizeof(headBuf),
+                "[%s] %s  |  %.1f M",
+                fishRarityName(fs.fishRarity),
+                (fs.fishName != nullptr) ? fs.fishName : "FISH",
+                static_cast<double>(fs.fishDistMeters));
+            const f32 hw = measureUiTextWidth(headBuf, 1.25f);
+            pushUiText(uiVerts_, cx - hw * 0.5f, py + 8.0f, 1.25f, headBuf, kUiText);
+
+            // Imperative Counter-Direction Cue
+            const char* dirCue = "HOLD [LMB] TO REEL IN";
+            glm::vec4 cueCol = kUiText;
+            if (fs.pullDir == FishPullDir::Left) {
+                dirCue = (fs.counterQuality01 >= 0.45f)
+                    ? "COUNTERING RIGHT!  [HOLD LMB]"
+                    : (fs.wrongDirection ? "WRONG WAY! TURN RIGHT >>>" : "FISH PULLS LEFT -> TURN RIGHT >>>");
+                cueCol = (fs.counterQuality01 >= 0.45f)
+                    ? glm::vec4{0.58f, 0.96f, 0.68f, 0.98f}
+                    : (fs.wrongDirection ? glm::vec4{1.0f, 0.42f, 0.38f, 0.98f} : glm::vec4{1.0f, 0.92f, 0.56f, 0.98f});
+            } else if (fs.pullDir == FishPullDir::Right) {
+                dirCue = (fs.counterQuality01 >= 0.45f)
+                    ? "COUNTERING LEFT!  [HOLD LMB]"
+                    : (fs.wrongDirection ? "<<< TURN LEFT! WRONG WAY!" : "<<< TURN LEFT <- FISH PULLS RIGHT");
+                cueCol = (fs.counterQuality01 >= 0.45f)
+                    ? glm::vec4{0.58f, 0.96f, 0.68f, 0.98f}
+                    : (fs.wrongDirection ? glm::vec4{1.0f, 0.42f, 0.38f, 0.98f} : glm::vec4{1.0f, 0.92f, 0.56f, 0.98f});
+            } else if (fs.pullDir == FishPullDir::DiveAway) {
+                dirCue = (fs.counterQuality01 >= 0.45f)
+                    ? "HOLDING ROD UP!  [HOLD LMB]"
+                    : "FISH DIVING!  LOOK UP ^^^";
+                cueCol = (fs.counterQuality01 >= 0.45f)
+                    ? glm::vec4{0.58f, 0.96f, 0.68f, 0.98f}
+                    : glm::vec4{1.0f, 0.88f, 0.48f, 0.98f};
+            } else {
+                dirCue = "FISH TIRED!  HOLD [LMB] TO REEL FAST!";
+                cueCol = glm::vec4{0.68f, 0.96f, 0.82f, 0.98f};
+            }
+            const f32 cw = measureUiTextWidth(dirCue, 1.28f);
+            pushUiText(uiVerts_, cx - cw * 0.5f, py + 26.0f, 1.28f, dirCue, cueCol);
+
+            // Counter-Steer Compass Track (-90 deg .. +90 deg) with highlighted target sweet-spot & live aim needle!
+            const f32 trackX = px + 14.0f;
+            const f32 trackY = py + 45.0f;
+            const f32 trackW = kPanW - 28.0f;
+            constexpr f32 trackH = 12.0f;
+            pushUiRect(uiVerts_, trackX, trackY, trackW, trackH, glm::vec4{0.08f, 0.08f, 0.10f, 0.88f});
+            pushUiBorderRect(uiVerts_, trackX, trackY, trackW, trackH, 1.0f, kUiBorder);
+
+            auto degToTrackX = [&](f32 deg) noexcept -> f32 {
+                const f32 u = std::clamp((deg + 90.0f) / 180.0f, 0.0f, 1.0f);
+                return trackX + u * trackW;
+            };
+            // Target sweet-spot highlight zone on the opposite side!
+            if (fs.pullDir == FishPullDir::Left) {
+                const f32 z0 = degToTrackX(22.0f);
+                const f32 z1 = degToTrackX(82.0f);
+                pushUiRect(uiVerts_, z0, trackY + 1.0f, z1 - z0, trackH - 2.0f, glm::vec4{0.42f, 0.86f, 0.56f, 0.38f});
+            } else if (fs.pullDir == FishPullDir::Right) {
+                const f32 z0 = degToTrackX(-82.0f);
+                const f32 z1 = degToTrackX(-22.0f);
+                pushUiRect(uiVerts_, z0, trackY + 1.0f, z1 - z0, trackH - 2.0f, glm::vec4{0.42f, 0.86f, 0.56f, 0.38f});
+            } else {
+                const f32 z0 = degToTrackX(-35.0f);
+                const f32 z1 = degToTrackX(35.0f);
+                pushUiRect(uiVerts_, z0, trackY + 1.0f, z1 - z0, trackH - 2.0f, glm::vec4{0.42f, 0.86f, 0.56f, 0.28f});
+            }
+            // Center tick (fish position)
+            pushUiRect(uiVerts_, cx - 1.0f, trackY, 2.0f, trackH, glm::vec4{1.0f, 1.0f, 1.0f, 0.32f});
+            // Player live aim needle
+            const f32 needleX = degToTrackX(fs.aimYawOffsetDeg);
+            pushUiRect(uiVerts_, needleX - 2.5f, trackY - 2.0f, 5.0f, trackH + 4.0f, cueCol);
+
+            // Bottom Dual Bars: TENSION (left) & FISH STAMINA (right)
+            const f32 dualW = (trackW - 10.0f) * 0.5f;
+            const f32 barY = py + 66.0f;
+            constexpr f32 barH = 15.0f;
+
+            // Line Tension Bar
+            pushUiRect(uiVerts_, trackX, barY, dualW, barH, glm::vec4{0.08f, 0.08f, 0.10f, 0.88f});
+            const glm::vec4 tensCol = (fs.lineTension01 > 0.78f)
+                ? glm::vec4{0.96f, 0.28f, 0.24f, 0.94f}
+                : ((fs.lineTension01 > 0.50f) ? glm::vec4{0.96f, 0.70f, 0.24f, 0.90f} : glm::vec4{0.88f, 0.88f, 0.90f, 0.84f});
+            pushUiRect(uiVerts_, trackX + 2.0f, barY + 2.0f, (dualW - 4.0f) * std::clamp(fs.lineTension01, 0.0f, 1.0f), barH - 4.0f, tensCol);
+            pushUiBorderRect(uiVerts_, trackX, barY, dualW, barH, 1.0f, kUiBorder);
+            char tBuf[32]{};
+            std::snprintf(tBuf, sizeof(tBuf), "TENSION %d%%", static_cast<int>(std::lround(fs.lineTension01 * 100.0f)));
+            pushUiText(uiVerts_, trackX + 6.0f, barY + 4.0f, 1.05f, tBuf, glm::vec4{0.04f, 0.04f, 0.05f, 0.95f});
+            pushUiText(uiVerts_, trackX + 5.0f, barY + 3.0f, 1.05f, tBuf, kUiText);
+
+            // Fish Stamina Bar
+            const f32 stamX = trackX + dualW + 10.0f;
+            pushUiRect(uiVerts_, stamX, barY, dualW, barH, glm::vec4{0.08f, 0.08f, 0.10f, 0.88f});
+            pushUiRect(
+                uiVerts_,
+                stamX + 2.0f,
+                barY + 2.0f,
+                (dualW - 4.0f) * std::clamp(fs.fishStamina01, 0.0f, 1.0f),
+                barH - 4.0f,
+                glm::vec4{0.58f, 0.82f, 0.92f, 0.84f});
+            pushUiBorderRect(uiVerts_, stamX, barY, dualW, barH, 1.0f, kUiBorder);
+            char sBuf[32]{};
+            std::snprintf(sBuf, sizeof(sBuf), "FISH STAMINA %d%%", static_cast<int>(std::lround(fs.fishStamina01 * 100.0f)));
+            pushUiText(uiVerts_, stamX + 6.0f, barY + 4.0f, 1.05f, sBuf, glm::vec4{0.04f, 0.04f, 0.05f, 0.95f});
+            pushUiText(uiVerts_, stamX + 5.0f, barY + 3.0f, 1.05f, sBuf, kUiText);
+
+            const std::string_view hint = "LMB HOLD: REEL  |  TURN OPPOSITE TO TIRE FISH  |  RMB: RELEASE";
+            const f32 htw = measureUiTextWidth(hint, 0.95f);
+            pushUiText(uiVerts_, cx - htw * 0.5f, py + kPanH - 17.0f, 0.95f, hint, kUiTextSub);
+        }
+    }
+
     // Bottom-center 9-slot Monochrome Hotbar (hidden in Top-Down Architect Mode or Survival Inventory, which integrates it!)
     const HotbarLayout hbLayout = computeHotbarLayout(framebufferWidth, framebufferHeight);
     if (!pauseOverlay.topDownArchitectActive && pauseOverlay.mode != MenuScreenMode::SurvivalInventory) {
@@ -5750,13 +6628,46 @@ void Renderer::renderHud(
             drawVitalBar(hbLayout.bar.x + barW + kBarGap, "HUNGER", pauseOverlay.playerHunger, pauseOverlay.playerHunger < 20.0f);
         }
 
+        // Monochrome Oxygen / Breath bar (visible whenever underwater or recovering oxygen < 99%!)
+        const bool showOxygenBar = (pauseOverlay.mode == MenuScreenMode::None) &&
+                                   (pauseOverlay.eyesUnderwater || pauseOverlay.playerOxygen < 99.0f);
+        if (showOxygenBar) {
+            constexpr f32 kOxyH = 16.0f;
+            const f32 oxyW = hbLayout.bar.w * 0.56f;
+            const f32 oxyX = cx - oxyW * 0.5f;
+            const f32 oxyY = vitalsTopY - kOxyH - 6.0f;
+            vitalsTopY = oxyY;
+
+            const f32 frac = std::clamp(pauseOverlay.playerOxygen / 100.0f, 0.0f, 1.0f);
+            const bool lowOxy = (pauseOverlay.playerOxygen < 25.0f);
+            const bool blink = lowOxy && (std::fmod(pauseOverlay.timeSec * 4.0f, 1.0f) < 0.5f);
+            pushUiRect(uiVerts_, oxyX, oxyY, oxyW, kOxyH, kUiBg);
+            if (frac > 0.005f) {
+                const glm::vec4 oxyFill = blink
+                    ? glm::vec4{0.94f, 0.28f, 0.26f, 0.92f}
+                    : glm::vec4{0.68f, 0.88f, 0.98f, 0.88f};
+                pushUiRect(uiVerts_, oxyX + 2.0f, oxyY + 2.0f, (oxyW - 4.0f) * frac, kOxyH - 4.0f, oxyFill);
+            }
+            pushUiBorderRect(uiVerts_, oxyX, oxyY, oxyW, kOxyH, 1.0f, blink ? glm::vec4{1.0f, 0.45f, 0.45f, 0.90f} : kUiBorder);
+            char oxyBuf[32]{};
+            std::snprintf(oxyBuf, sizeof(oxyBuf), "OXYGEN %d%%", static_cast<int>(std::lround(pauseOverlay.playerOxygen)));
+            pushUiText(uiVerts_, oxyX + 6.0f, oxyY + 4.0f, 1.10f, oxyBuf, glm::vec4{0.03f, 0.03f, 0.04f, 0.95f});
+            pushUiText(uiVerts_, oxyX + 5.0f, oxyY + 3.0f, 1.10f, oxyBuf, kUiText);
+        }
+
         // Selected item label pill + Stance indicator pill directly above the hotbar / survival bars
         if (pauseOverlay.mode == MenuScreenMode::None) {
             const f32 lblH = 7.0f * kScaleSub + 10.0f;
             const f32 lblY = vitalsTopY - lblH - 6.0f;
 
             const char* stanceText = nullptr;
-            if (playerState.stance == PlayerStance::Prone) {
+            if (playerState.stance == PlayerStance::Climbing) {
+                stanceText = "CLIMBING";
+            } else if (playerState.stance == PlayerStance::Diving) {
+                stanceText = "DIVING [SPACE UP / SHIFT DOWN]";
+            } else if (playerState.stance == PlayerStance::Swimming) {
+                stanceText = "SWIMMING [SHIFT DIVE / SPACE JUMP]";
+            } else if (playerState.stance == PlayerStance::Prone) {
                 stanceText = "PRONE [Z]";
             } else if (playerState.stance == PlayerStance::Crouching) {
                 stanceText = "CROUCH [X]";
@@ -5941,8 +6852,8 @@ void Renderer::renderHud(
             }
 
             if (pauseOverlay.gameMode == GameMode::Survival &&
-                (slotItem.isBlock() || slotItem.isResource()) &&
-                slotItem.count > 0U) {
+                (slotItem.isBlock() || slotItem.isResource() || slotItem.tool == ToolKind::TorchUnlit) &&
+                slotItem.count > 1U) {
                 char qtyBuf[12]{};
                 std::snprintf(qtyBuf, sizeof(qtyBuf), "%u", static_cast<unsigned>(slotItem.count));
                 const f32 qw = measureUiTextWidth(qtyBuf, 1.2f);

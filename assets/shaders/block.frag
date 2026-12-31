@@ -106,7 +106,7 @@ vec3 evalPointLights(vec3 worldPos, vec3 n, float wrapFactor) {
 void main() {
     vec3 albedo = texture(u_BlockAtlas, v_Uv).rgb;
     if (v_TintMode > 1.5) {
-        vec4 overlay = texture(u_BlockAtlas, v_Uv + vec2(1.0 / 44.0, 0.0));
+        vec4 overlay = texture(u_BlockAtlas, v_Uv + vec2(1.0 / 45.0, 0.0));
         albedo = mix(albedo, overlay.rgb * v_BiomeColor, overlay.a);
     } else if (v_TintMode > 0.5) {
         albedo *= v_BiomeColor;

@@ -112,9 +112,12 @@ add_library(voxel_world STATIC
     src/world/Schematic.cpp
     src/world/ProceduralStructure.cpp
     src/world/VoronoiFracture.cpp
+    src/world/OreDepositSystem.cpp
     src/world/GroundPropSystem.cpp
     src/world/WorldStorage.cpp
     src/world/MeleeCombat.cpp
+    src/world/FishSystem.cpp
+    src/world/FishingSystem.cpp
 )
 target_include_directories(voxel_world PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
