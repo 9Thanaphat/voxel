@@ -23,6 +23,7 @@ out vec3 v_Tint;
 out float v_Shade;
 out float v_Layer;
 out float v_TipFactor;
+out float v_Glow;
 
 void main() {
     vec3 basePos = a_PosScale.xyz;
@@ -58,10 +59,40 @@ void main() {
     float crossOsc = cos(travelPhase * 0.83) * baseAmp * 0.42;
     vec2 airBendXZ = windDir * (lean + osc) + windPerp * crossOsc;
 
-    // Underwater & river-rooted flora sway naturally with local water current velocity & eddies!
+    // Underwater & river-rooted flora sway modes via a_WaterFlow.z:
+    //   0.0  = Land wind
+    //   0.45 = Emergent shoreline (blend air + water)
+    //   1.0  = Soft submerged plant / seagrass / anemone (full current S-wave)
+    //   2.0  = Rigid calcified stone coral (0% wind, 0% sway)
+    //   2.2  = Flexible Gorgonian Sea Fan (0% wind, 14% subtle underwater shimmer)
+    //   3.0  = Multi-segment Giant Kelp / Deep Pondweed (seamless continuous world-Y S-wave!)
     vec2 bendXZ = airBendXZ;
     float waterW = a_WaterFlow.z;
-    if (waterW > 0.01) {
+    bool isKelpStack = (waterW >= 2.85);
+    if (isKelpStack) {
+        vec2 rawFlow = a_WaterFlow.xy;
+        float flowSpd = length(rawFlow);
+        vec2 flowDir = (flowSpd > 0.03)
+            ? (rawFlow / flowSpd)
+            : vec2(cos(phase + basePos.x * 0.13), sin(phase + basePos.z * 0.13));
+        vec2 flowPerp = vec2(-flowDir.y, flowDir.x);
+        float worldY = basePos.y + a_Pos.y * height;
+        float kPhase = worldY * 0.85 - u_TimeSec * (1.35 + min(flowSpd, 1.5) * 0.65) + phase;
+        float swayA = sin(kPhase) * 0.24 * distScale;
+        float swayB = cos(kPhase * 0.72 + 1.3) * 0.16 * distScale;
+        bendXZ = flowDir * swayA + flowPerp * swayB;
+    } else if (waterW >= 1.90) {
+        // Calcified Reef Corals (2.0 = zero sway) & Flexible Sea Fans (2.2 = subtle 14% current shimmer)
+        if (waterW >= 2.10) {
+            vec2 rawFlow = a_WaterFlow.xy;
+            float flowSpd = length(rawFlow);
+            vec2 flowDir = (flowSpd > 0.03) ? (rawFlow / flowSpd) : vec2(cos(phase), sin(phase));
+            float fanOsc = sin(u_TimeSec * 1.45 + phase + basePos.x * 0.25) * 0.045 * tipW * distScale;
+            bendXZ = flowDir * fanOsc;
+        } else {
+            bendXZ = vec2(0.0);
+        }
+    } else if (waterW > 0.01) {
         vec2 rawFlow = a_WaterFlow.xy;
         float flowSpd = length(rawFlow);
         vec2 flowDir = (flowSpd > 0.03)
@@ -86,12 +117,12 @@ void main() {
         float oscAmp = (0.095 + 0.135 * height) * flowNorm * surge * stalkCurve * distScale;
         vec2 waterBendXZ = flowDir * (downstreamLean + frondWave * oscAmp * 0.78)
                          + flowPerp * (eddyWave * oscAmp * 0.68);
-        bendXZ = mix(airBendXZ, waterBendXZ, waterW);
+        bendXZ = mix(airBendXZ, waterBendXZ, clamp(waterW, 0.0, 1.0));
     }
 
-    // Interactive player parting: grass, cattails & reeds bend smoothly away from player body!
+    // Interactive player parting: soft grass, cattails, reeds & seaweeds bend away (rigid corals stay firm!)
     float bendRad = u_PlayerBendPos.w;
-    if (bendRad > 0.01) {
+    if (bendRad > 0.01 && !(waterW >= 1.90 && waterW < 2.10)) {
         vec2 awayXZ = basePos.xz - u_PlayerBendPos.xz;
         float distXZ = length(awayXZ);
         float playerFeetY = u_PlayerBendPos.y - 0.85;
@@ -100,17 +131,21 @@ void main() {
         float pushFactor = (1.0 - smoothstep(0.16, bendRad, distXZ)) * vertMask * distScale;
         if (pushFactor > 0.001) {
             vec2 pushDir = (distXZ > 1e-4) ? (awayXZ / distXZ) : vec2(c, s);
-            float stalkW = a_Pos.y * (0.42 + 0.58 * a_Pos.y);
+            float stalkW = isKelpStack ? 0.55 : (a_Pos.y * (0.42 + 0.58 * a_Pos.y));
             float pushMag = pushFactor * min(0.92, 0.44 + height * 0.34);
             bendXZ += pushDir * (pushMag * stalkW);
-            local.y -= pushFactor * pushFactor * 0.42 * height * stalkW;
+            if (!isKelpStack) {
+                local.y -= pushFactor * pushFactor * 0.42 * height * stalkW;
+            }
         }
     }
 
     local.x += bendXZ.x;
     local.z += bendXZ.y;
-    // Slight downward arc when bending so tall blades don't stretch unnaturally
-    local.y -= min(length(bendXZ) * 0.22, height * 0.35 * distScale);
+    // Slight downward arc when bending so tall blades don't stretch unnaturally (skip on stacked kelp to keep seams airtight!)
+    if (!isKelpStack) {
+        local.y -= min(length(bendXZ) * 0.22, height * 0.35 * distScale);
+    }
 
     vec3 worldPos = basePos + local;
 
@@ -119,7 +154,8 @@ void main() {
     v_Tint = a_TintShade.rgb;
     v_Shade = a_TintShade.a;
     v_Layer = layer;
-    v_TipFactor = a_Pos.y;
+    v_TipFactor = isKelpStack ? 0.72 : a_Pos.y;
+    v_Glow = (a_WaterFlow.w < -0.5) ? 1.0 : 0.0;
 
     gl_Position = u_ViewProj * vec4(worldPos, 1.0);
 }

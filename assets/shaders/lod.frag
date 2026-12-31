@@ -106,10 +106,10 @@ void main() {
             wn = normalize(n + vec3((r0 - rX) * 0.44, 0.0, (r0 - rZ) * 0.44));
         }
 
-        // Match near translucent water over sandy seabed so there is ZERO brightness step across the seam!
+        // Match near translucent water over sandy seabed & preserve special water colors (e.g. Sulfide Acid Pools)!
         vec3 shallowBed = vec3(0.58, 0.54, 0.42) * mix(0.42, 1.08, shadow);
-        vec3 shallowWater = vec3(0.16, 0.21, 0.18);
-        vec3 deepWater = vec3(0.05, 0.09, 0.11);
+        vec3 shallowWater = mix(vec3(0.16, 0.21, 0.18), v_Color, 0.78);
+        vec3 deepWater = v_Color * vec3(0.42, 0.50, 0.58);
         vec3 waterBody = mix(shallowWater, deepWater, smoothstep(0.0, 1.0, depthT));
         waterBody *= mix(0.88, 1.12, wavePattern) * mix(0.50, 1.02, shadow);
         float baseAlpha = mix(0.38, 0.86, smoothstep(0.0, 1.0, depthT));

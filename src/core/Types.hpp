@@ -67,9 +67,28 @@ enum class BlockId : u16 {
     DeadwoodLog = 42,    // Sun-bleached weathered silver-grey deadwood trunk
     Scaffold = 43,       // Modular medieval rope-lashed timber scaffolding (auto-connects 6-way!)
     CopperOre = 44,      // Native copper ore veins embedded in shallow bedrock strata
+    RiverPebbles = 45,   // Smooth water-worn river pebbles for mountain brooks & point bars
+    AlluvialSilt = 46,   // Fine fertile river-valley silt for floodplains & deltas
+    Slate = 47,          // Dark blue-grey metamorphic slate for alpine crags & deep gorges
+    Shale = 48,          // Thin dark layered sedimentary shale for ravine ledges & cuestas
+    Chalk = 49,          // Warm cream-white limestone chalk for karst sinkholes & cliffs
+    Scree = 50,          // Angular fractured rock debris for mountain talus/scree cones
+    PackedGlacierIce = 51, // Dense compressed deep-blue glacial ice for alpine cirques
+    WetMossyCobble = 52, // Damp emerald-mossy cobbles for waterfall plunge pools & wet chasms
+    SulfurCrust = 53,    // Crystalline yellow sulfur mineral crust around sulfide acid pools
+    Travertine = 54,     // Banded geothermal mineral limestone terrace stone
+    BasaltScoria = 55,   // Dark porous volcanic scoria rock around geothermal vents
 };
 
-inline constexpr u8 kMaxBlockId = 44U;
+inline constexpr u8 kMaxBlockId = 55U;
+
+/// Distinct hydrological / geochemical water pool classification for shaders, ecosystem & gameplay hooks.
+enum class WaterPoolType : u8 {
+    FreshWater = 0,
+    SaltWater = 1,
+    SulfideAcid = 2,
+    HotSpring = 3,
+};
 
 enum class GameMode : u8 {
     Survival = 0,
@@ -160,6 +179,17 @@ constexpr i32 kPlacementModeCount = 7;
         case BlockId::DeadwoodLog:       return "DEADWOOD LOG";
         case BlockId::Scaffold:          return "SCAFFOLD";
         case BlockId::CopperOre:         return "COPPER ORE";
+        case BlockId::RiverPebbles:      return "RIVER PEBBLES";
+        case BlockId::AlluvialSilt:      return "ALLUVIAL SILT";
+        case BlockId::Slate:             return "SLATE";
+        case BlockId::Shale:             return "SHALE";
+        case BlockId::Chalk:             return "CHALK";
+        case BlockId::Scree:             return "SCREE";
+        case BlockId::PackedGlacierIce:  return "GLACIER ICE";
+        case BlockId::WetMossyCobble:    return "WET MOSSY COBBLE";
+        case BlockId::SulfurCrust:       return "SULFUR CRUST";
+        case BlockId::Travertine:        return "TRAVERTINE";
+        case BlockId::BasaltScoria:      return "BASALT SCORIA";
     }
     return "UNKNOWN";
 }
@@ -218,6 +248,142 @@ inline constexpr std::size_t kBiomeCount = 18U;
 [[nodiscard]] constexpr bool isSolidBlock(BlockId id) noexcept {
     return baseBlock(id) != BlockId::Air;
 }
+
+/// True ONLY for fertile soil/turf/silt/mud blocks where land grass, wildflowers, ferns, reeds & trees can root.
+/// Explicitly excludes ALL stone, rock, pebbles, gravel, scree, slate, chalk, ice, snow & volcanic crust!
+[[nodiscard]] constexpr bool isPlantableLandBlock(BlockId id) noexcept {
+    switch (baseBlock(id)) {
+        case BlockId::Grass:
+        case BlockId::Dirt:
+        case BlockId::Subsoil:
+        case BlockId::Podzol:
+        case BlockId::ForestLitter:
+        case BlockId::Mud:
+        case BlockId::Clay:
+        case BlockId::AlluvialSilt:
+        case BlockId::DryDirt:
+        case BlockId::HeatherGrass:
+        case BlockId::Farmland:
+            return true;
+        default:
+            return false;
+    }
+}
+
+/// True ONLY for soft submerged sediment beds (silt, mud, clay, sand, dirt) where aquatic plants can root
+/// (NEVER solid rock, cobbles, pebbles, gravel, basalt, or sulfur crust!).
+[[nodiscard]] constexpr bool isPlantableAquaticBed(BlockId id) noexcept {
+    switch (baseBlock(id)) {
+        case BlockId::AlluvialSilt:
+        case BlockId::Mud:
+        case BlockId::Clay:
+        case BlockId::Sand:
+        case BlockId::RedSand:
+        case BlockId::Dirt:
+        case BlockId::Subsoil:
+            return true;
+        default:
+            return false;
+    }
+}
+
+/// True for marine seabed substrates where corals, sponges, kelp holdfasts & marine seaweeds anchor.
+/// Strictly excludes SulfurCrust, Travertine, Ice, Snow, and Wood.
+[[nodiscard]] constexpr bool isCoralSubstrate(BlockId id) noexcept {
+    switch (baseBlock(id)) {
+        case BlockId::Sand:
+        case BlockId::RedSand:
+        case BlockId::Gravel:
+        case BlockId::Clay:
+        case BlockId::Basalt:
+        case BlockId::DeepStone:
+        case BlockId::Stone:
+        case BlockId::Limestone:
+        case BlockId::Slate:
+        case BlockId::Shale:
+        case BlockId::Chalk:
+        case BlockId::RiverPebbles:
+        case BlockId::WetMossyCobble:
+            return true;
+        default:
+            return false;
+    }
+}
+
+/// True for wet freshwater rock/pebble beds where submerged River Water Moss (Java Moss) naturally clings.
+[[nodiscard]] constexpr bool isMossRockSubstrate(BlockId id) noexcept {
+    switch (baseBlock(id)) {
+        case BlockId::RiverPebbles:
+        case BlockId::WetMossyCobble:
+        case BlockId::MossyStone:
+        case BlockId::Slate:
+        case BlockId::Stone:
+            return true;
+        default:
+            return false;
+    }
+}
+
+/// Texture layer indices into u_GrassArray (32 layers: grass_0.png .. grass_31.png).
+namespace PlantLayer {
+inline constexpr i32 kShortGrass0        = 0;
+inline constexpr i32 kShortGrass1        = 1;
+inline constexpr i32 kTallGrass0         = 2;
+inline constexpr i32 kTallGrass1         = 3;
+inline constexpr i32 kCattail            = 4;
+inline constexpr i32 kRiverReeds         = 5;
+inline constexpr i32 kOceanSeagrass      = 6;
+inline constexpr i32 kWaterFern          = 7;
+inline constexpr i32 kTapeGrass          = 8;
+inline constexpr i32 kHornwort           = 9;
+// Saltwater Marine Corals, Kelp, Seaweeds & Abyssal Bioluminescent Flora (10..22)
+inline constexpr i32 kStaghornCoral      = 10;
+inline constexpr i32 kElkhornCoral       = 11;
+inline constexpr i32 kGorgonianSeaFan    = 12;
+inline constexpr i32 kFireCoral          = 13;
+inline constexpr i32 kOrganPipeCoral     = 14;
+inline constexpr i32 kSeaAnemone         = 15;
+inline constexpr i32 kGiantKelpStalk     = 16;
+inline constexpr i32 kGiantKelpCrown     = 17;
+inline constexpr i32 kSeaLettuce         = 18;
+inline constexpr i32 kRedSeaweed         = 19;
+inline constexpr i32 kBladderwrack       = 20;
+inline constexpr i32 kBiolumSeaPen       = 21;
+inline constexpr i32 kAbyssalGlowAnemone = 22;
+// Freshwater Submerged & Emergent Flora (23..31)
+inline constexpr i32 kElodea             = 23;
+inline constexpr i32 kAmazonSword        = 24;
+inline constexpr i32 kRedRotala          = 25;
+inline constexpr i32 kRiverWaterMoss     = 26;
+inline constexpr i32 kDeepPondweed       = 27;
+inline constexpr i32 kPapyrusSedge       = 28;
+inline constexpr i32 kWaterIris          = 29;
+inline constexpr i32 kArrowhead          = 30;
+inline constexpr i32 kHorsetailRush      = 31;
+inline constexpr std::size_t kCount      = 32U;
+
+[[nodiscard]] constexpr bool isHardCoralLayer(i32 layer) noexcept {
+    return layer == kStaghornCoral || layer == kElkhornCoral ||
+           layer == kFireCoral || layer == kOrganPipeCoral;
+}
+
+[[nodiscard]] constexpr bool isSaltwaterLayer(i32 layer) noexcept {
+    return layer == kOceanSeagrass || (layer >= kStaghornCoral && layer <= kAbyssalGlowAnemone);
+}
+} // namespace PlantLayer
+
+/// Texture layer indices into u_LilyArray (8 layers: lily_0.png .. lily_7.png).
+namespace LilyLayer {
+inline constexpr i32 kLilyPad            = 0;
+inline constexpr i32 kPinkLotus          = 1;
+inline constexpr i32 kGiantVictoriaLily  = 2;
+inline constexpr i32 kDuckweedMat        = 3;
+inline constexpr i32 kWaterHyacinth      = 4;
+inline constexpr i32 kWaterLettuce       = 5;
+inline constexpr i32 kRedAzolla          = 6;
+inline constexpr i32 kFloatingSargassum  = 7;
+inline constexpr std::size_t kCount      = 8U;
+} // namespace LilyLayer
 
 [[nodiscard]] constexpr bool isLogBlock(BlockId id) noexcept {
     switch (baseBlock(id)) {

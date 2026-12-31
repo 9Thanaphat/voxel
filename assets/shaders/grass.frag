@@ -6,6 +6,7 @@ in vec3 v_Tint;
 in float v_Shade;
 in float v_Layer;
 in float v_TipFactor;
+in float v_Glow;
 
 layout(binding = 3) uniform sampler2DArray u_GrassArray;
 layout(binding = 4) uniform sampler2DShadow u_ShadowMap;
@@ -171,6 +172,10 @@ void main() {
     vec3 sunLight = u_SunColor * (0.98 * sunTerm * directVis);
     vec3 pointLight = evalPointLightsGrass(v_WorldPos);
     vec3 lit = baseCol * (ambient + sunLight + pointLight);
+    if (v_Glow > 0.5) {
+        float pulse = 0.72 + 0.28 * sin(u_TimeSec * 1.9 + v_WorldPos.x * 0.65 + v_WorldPos.z * 0.55);
+        lit += texel.rgb * (0.58 * pulse * (0.45 + 0.55 * v_TipFactor));
+    }
 
     vec3 rayDir = (dist > 0.001) ? (viewVec / dist) : vec3(0.0, 0.0, 1.0);
     if (dist > 0.001) {
@@ -202,7 +207,12 @@ void main() {
         vec3 uwFogCol = uwTint * (0.28 + 1.35 * depthLight) + vec3(0.005, 0.014, 0.028);
         float uwDensity = mix(0.032, 0.056, smoothstep(10.0, 180.0, subDepth));
         float uwFog = 1.0 - exp(-dist * uwDensity);
-        finalCol = mix(lit * max(depthLight, 0.06), uwFogCol, clamp(uwFog, 0.0, 0.99));
+        vec3 uwLit = lit * max(depthLight, 0.08);
+        if (v_Glow > 0.5) {
+            float pulse = 0.74 + 0.26 * sin(u_TimeSec * 1.9 + v_WorldPos.x * 0.65 + v_WorldPos.z * 0.55);
+            uwLit += texel.rgb * (0.72 * pulse * (0.40 + 0.60 * v_TipFactor));
+        }
+        finalCol = mix(uwLit, uwFogCol, clamp(uwFog, 0.0, 0.985));
     }
     o_Color = vec4(finalCol, 1.0);
 }

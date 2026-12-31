@@ -3,6 +3,8 @@ build/
 .vscode/
 .cache/
 worlds/
+characters/
+**/__pycache__/
 smoke_out.txt
 smoke_err.txt
 *.user

@@ -107,6 +107,30 @@ constexpr f32 kTwoPi = 6.28318530718f;
     return c * mult;
 }
 
+[[nodiscard]] inline f32 valueNoise2DProp(u64 seed, f32 x, f32 z) noexcept {
+    const i32 xi = static_cast<i32>(std::floor(x));
+    const i32 zi = static_cast<i32>(std::floor(z));
+    const f32 fx = x - static_cast<f32>(xi);
+    const f32 fz = z - static_cast<f32>(zi);
+    const f32 ux = fx * fx * (3.0f - 2.0f * fx);
+    const f32 uz = fz * fz * (3.0f - 2.0f * fz);
+
+    auto corner = [seed](i32 ix, i32 iz) noexcept -> f32 {
+        const u64 k = (static_cast<u64>(static_cast<u32>(ix)) << 32U) |
+                      static_cast<u64>(static_cast<u32>(iz));
+        const u64 h = splitMix64(seed ^ k);
+        return static_cast<f32>(h & 0xFFFFFFU) / static_cast<f32>(0x1000000U);
+    };
+
+    const f32 a = corner(xi, zi);
+    const f32 b = corner(xi + 1, zi);
+    const f32 c = corner(xi, zi + 1);
+    const f32 d = corner(xi + 1, zi + 1);
+    const f32 ab = a + (b - a) * ux;
+    const f32 cd = c + (d - c) * ux;
+    return ab + (cd - ab) * uz;
+}
+
 [[nodiscard]] inline glm::vec3 stickTintFromBark(const glm::vec3& barkColor, f32 jitter) noexcept {
     // Normalize relative to median oak bark (~0.40, 0.28, 0.18) so Blockbench wood texture keeps its grain
     const glm::vec3 ratio{
@@ -338,12 +362,141 @@ ColumnGroundPropResult generateColumnGroundProps(
         }
     }
 
+    // -------------------------------------------------------------------------
+    // 3) 3D Volumetric Marine Coral Reef & Benthos Props (Brain Coral, Table Coral,
+    //    Tube Sponge, Giant Clam, Sea Urchin, Starfish — strictly saltwater seabed!)
+    //    Shares reefSeed with GrassSystem so 3D reef mounds cluster with branching corals!
+    // -------------------------------------------------------------------------
+    const u64 reefSeed = splitMix64(static_cast<u64>(worldSeed) ^ 0x3E3F71A955ULL);
+    for (i32 lz = 0; lz < kChunkSize; ++lz) {
+        for (i32 lx = 0; lx < kChunkSize; ++lx) {
+            const std::size_t idx = SurfaceColumn::indexOf(lx, lz);
+            if (column.hasWater[idx] == 0U || column.waterPoolType[idx] == WaterPoolType::SulfideAcid) {
+                continue;
+            }
+            const BiomeId biome = column.biome[idx];
+            const bool isSalt = (column.waterPoolType[idx] == WaterPoolType::SaltWater) ||
+                                biome == BiomeId::Ocean || biome == BiomeId::DeepOcean ||
+                                biome == BiomeId::Beach || biome == BiomeId::RockyCoast;
+            if (!isSalt) {
+                continue;
+            }
+            const f32 depth = column.waterDepth[idx];
+            const f32 sl = column.slope[idx];
+            if (depth < 0.55f || depth > 22.0f || sl > 1.10f) {
+                continue;
+            }
+            if (!isCoralSubstrate(column.surfaceBlock[idx])) {
+                continue;
+            }
+
+            const i32 wxInt = originX + lx;
+            const i32 wzInt = originZ + lz;
+            const f32 temp = column.temperature[idx];
+            const f32 reefPatch = valueNoise2DProp(reefSeed, static_cast<f32>(wxInt) * 0.017f, static_cast<f32>(wzInt) * 0.017f);
+            const bool inWarmReef = (temp > 0.36f && depth >= 1.35f && depth <= 15.5f && reefPatch > 0.45f);
+            const f32 reefStrength = inWarmReef ? std::clamp((reefPatch - 0.45f) / 0.34f, 0.0f, 1.0f) : 0.0f;
+
+            const u64 cellKey = splitMix64(
+                (static_cast<u64>(static_cast<u32>(wxInt)) << 32U) ^
+                static_cast<u64>(static_cast<u32>(wzInt)) ^
+                (static_cast<u64>(worldSeed) * 0x94D049BB133111EBULL) ^
+                0xC04A13D000ULL);
+            const f32 roll = hashTo01(cellKey);
+
+            // Reef gardens host Brain/Table Corals, Tube Sponges & occasional Giant Clams;
+            // shallow coasts/rocky coves also host scattered Sea Urchins & Starfish!
+            const f32 coralChance = reefStrength * 0.046f;
+            const f32 benthosChance = (depth <= 12.0f) ? (0.007f + reefStrength * 0.014f) : 0.003f;
+            if (roll >= coralChance + benthosChance) {
+                continue;
+            }
+
+            const u64 h2 = splitMix64(cellKey + 29ULL);
+            const f32 wx = static_cast<f32>(wxInt) + 0.16f + hashTo01(h2) * 0.68f;
+            const f32 wz = static_cast<f32>(wzInt) + 0.16f + hashTo01(h2 >> 24U) * 0.68f;
+            if (isTooCloseToExisting(wx, wz, 1.25f)) {
+                continue;
+            }
+
+            const f32 topY = static_cast<f32>(column.surfaceY[idx]) + (column.surfaceIsSlab[idx] != 0U ? 0.5f : 1.0f) - 0.03f;
+            const u64 h3 = splitMix64(h2 + 67ULL);
+            const u64 h4 = splitMix64(h3 + 113ULL);
+            const f32 yaw = hashTo01(h3) * kTwoPi;
+            const f32 pick = hashTo01(h3 >> 24U);
+            const f32 tintJit = hashTo01(h4);
+
+            GroundPropKind kind = GroundPropKind::Starfish;
+            glm::vec3 scale{1.0f};
+            glm::vec3 tint{1.0f};
+
+            if (roll < coralChance) {
+                if (pick < 0.42f || (depth < 1.85f && pick < 0.88f)) {
+                    kind = GroundPropKind::BrainCoral;
+                    const f32 sc = 0.85f + hashTo01(h4 >> 16U) * 0.60f;
+                    scale = glm::vec3{sc, sc * (0.85f + tintJit * 0.30f), sc};
+                    // Natural olive-lime, warm ochre-gold, or muted teal-green brain coral hues!
+                    if (tintJit < 0.40f) tint = glm::vec3{1.02f, 1.04f, 0.90f};
+                    else if (tintJit < 0.75f) tint = glm::vec3{1.14f, 0.96f, 0.74f};
+                    else tint = glm::vec3{0.84f, 1.06f, 0.98f};
+                } else if (pick < 0.70f) {
+                    kind = GroundPropKind::TableCoral;
+                    const f32 sc = 0.82f + hashTo01(h4 >> 16U) * 0.58f;
+                    scale = glm::vec3{sc, sc * (0.88f + tintJit * 0.24f), sc};
+                    if (tintJit < 0.45f) tint = glm::vec3{1.05f, 0.96f, 1.04f};       // Lavender-pink
+                    else if (tintJit < 0.78f) tint = glm::vec3{1.12f, 0.88f, 0.76f};  // Warm coral-peach
+                    else tint = glm::vec3{0.88f, 1.04f, 1.12f};                        // Pale reef sky-violet
+                } else if (pick < 0.91f) {
+                    kind = GroundPropKind::TubeSponge;
+                    const f32 sc = 0.80f + hashTo01(h4 >> 16U) * 0.55f;
+                    scale = glm::vec3{sc, sc * (0.90f + tintJit * 0.42f), sc};
+                    if (tintJit < 0.52f) tint = glm::vec3{1.04f, 1.00f, 0.88f};       // Golden saffron
+                    else if (tintJit < 0.80f) tint = glm::vec3{1.10f, 0.76f, 0.66f};  // Burnt orange sponge
+                    else tint = glm::vec3{0.92f, 0.74f, 1.14f};                        // Violet tube sponge
+                } else {
+                    kind = GroundPropKind::GiantClam;
+                    const f32 sc = 0.82f + hashTo01(h4 >> 16U) * 0.44f;
+                    scale = glm::vec3{sc, sc, sc};
+                    tint = glm::vec3{0.94f + tintJit * 0.14f, 0.96f + tintJit * 0.12f, 1.02f};
+                }
+            } else {
+                if (pick < 0.52f) {
+                    kind = GroundPropKind::SeaUrchin;
+                    const f32 sc = 0.78f + hashTo01(h4 >> 16U) * 0.46f;
+                    scale = glm::vec3{sc, sc, sc};
+                    tint = (tintJit < 0.65f)
+                        ? glm::vec3{0.95f, 0.92f, 1.05f}
+                        : glm::vec3{1.18f, 0.72f, 0.78f}; // Red rock urchin variant
+                } else {
+                    kind = GroundPropKind::Starfish;
+                    const f32 sc = 0.76f + hashTo01(h4 >> 16U) * 0.52f;
+                    scale = glm::vec3{sc, sc, sc};
+                    if (tintJit < 0.55f) tint = glm::vec3{1.04f, 0.96f, 0.90f};       // Vermilion orange
+                    else if (tintJit < 0.82f) tint = glm::vec3{1.12f, 0.68f, 0.82f};  // Rose-crimson starfish
+                    else tint = glm::vec3{0.58f, 0.96f, 1.18f};                        // Blue Linckia starfish
+                }
+            }
+
+            out.props.push_back(GroundPropData{
+                cellKey ^ 0x5EA1EEFUL,
+                glm::vec3{wx, topY, wz},
+                yaw,
+                scale,
+                tint,
+                kind,
+                0U,
+            });
+        }
+    }
+
     if (!out.props.empty()) {
         glm::vec3 bMin{1e9f};
         glm::vec3 bMax{-1e9f};
         for (const GroundPropData& p : out.props) {
-            bMin = glm::min(bMin, p.worldPos - glm::vec3{0.55f, 0.1f, 0.55f});
-            bMax = glm::max(bMax, p.worldPos + glm::vec3{0.55f, 0.45f, 0.55f});
+            const f32 padXZ = isReefPropKind(p.kind) ? 1.05f : 0.55f;
+            const f32 padY  = isReefPropKind(p.kind) ? 1.25f : 0.45f;
+            bMin = glm::min(bMin, p.worldPos - glm::vec3{padXZ, 0.15f, padXZ});
+            bMax = glm::max(bMax, p.worldPos + glm::vec3{padXZ, padY, padXZ});
         }
         out.boundsMin = bMin;
         out.boundsMax = bMax;

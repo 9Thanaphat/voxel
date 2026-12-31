@@ -37,11 +37,12 @@ void main() {
         0.0,
         (-s * a_Pos.x + c * a_Pos.z) * padScale * distScale);
 
-    // Gentle floating bob + current-driven surge on rivers & calm ponds
+    // Gentle floating bob + current-driven surge on rivers, calm ponds & ocean sargassum rafts!
     float flowSpd = length(a_WaterFlow.xy);
     vec2 flowDir = (flowSpd > 0.03) ? (a_WaterFlow.xy / flowSpd) : vec2(1.0, 0.0);
+    float oceanMul = (layer >= 6.5) ? 2.1 : 1.0;
     float wavePhase = u_TimeSec * (1.9 + flowSpd * 1.1) + basePos.x * 0.45 + basePos.z * 0.38 + phase;
-    float bob = sin(wavePhase) * (0.018 + min(flowSpd * 0.016, 0.025));
+    float bob = sin(wavePhase) * (0.018 + min(flowSpd * 0.016, 0.025)) * oceanMul;
     vec2 driftXZ = flowDir * (sin(wavePhase * 0.85) * min(0.065, 0.015 + flowSpd * 0.045) * distScale);
     vec3 worldPos = basePos + local + vec3(driftXZ.x, bob, driftXZ.y);
 

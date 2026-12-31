@@ -16,19 +16,19 @@ constexpr f32 kRadToDeg = 180.0f / kPi;
 
 constexpr std::array<FishFightProfile, kFishSpeciesCount> kFightProfiles{{
     // Freshwater (0..5)
-    {FishSpecies::RiverMinnow,       FishRarity::Common,   18.0f,  0.06f,  26.0f, 1.00f, 1.1f, 1.8f, 1.5f, 2.2f, 22.0f, 3.6f},
-    {FishSpecies::SwampBitterling,   FishRarity::Common,   20.0f,  0.11f,  30.0f, 1.05f, 1.2f, 1.9f, 1.5f, 2.2f, 23.0f, 3.5f},
-    {FishSpecies::YellowPerch,       FishRarity::Common,   34.0f,  0.52f,  46.0f, 1.28f, 1.5f, 2.5f, 1.6f, 2.3f, 29.0f, 3.1f},
-    {FishSpecies::RainbowTrout,      FishRarity::Uncommon, 48.0f,  1.45f,  62.0f, 1.52f, 1.6f, 2.8f, 1.5f, 2.2f, 34.0f, 2.9f},
-    {FishSpecies::RiverSalmon,       FishRarity::Rare,     68.0f,  4.20f,  80.0f, 1.72f, 1.8f, 3.1f, 1.5f, 2.2f, 38.0f, 2.7f},
-    {FishSpecies::MireCatfish,       FishRarity::Rare,     92.0f, 11.50f,  98.0f, 1.65f, 2.0f, 3.4f, 1.7f, 2.6f, 41.0f, 2.4f},
+    {FishSpecies::RiverMinnow,       FishRarity::Common,   18.0f,  0.06f,  34.0f, 1.15f, 1.3f, 2.2f, 1.2f, 1.8f, 34.0f, 2.6f},
+    {FishSpecies::SwampBitterling,   FishRarity::Common,   20.0f,  0.11f,  38.0f, 1.20f, 1.4f, 2.3f, 1.2f, 1.9f, 36.0f, 2.5f},
+    {FishSpecies::YellowPerch,       FishRarity::Common,   34.0f,  0.52f,  58.0f, 1.42f, 1.7f, 2.8f, 1.3f, 2.0f, 44.0f, 2.3f},
+    {FishSpecies::RainbowTrout,      FishRarity::Uncommon, 48.0f,  1.45f,  76.0f, 1.68f, 1.9f, 3.2f, 1.2f, 1.9f, 52.0f, 2.2f},
+    {FishSpecies::RiverSalmon,       FishRarity::Rare,     68.0f,  4.20f,  96.0f, 1.88f, 2.1f, 3.5f, 1.2f, 1.9f, 58.0f, 2.1f},
+    {FishSpecies::MireCatfish,       FishRarity::Rare,     92.0f, 11.50f, 118.0f, 1.82f, 2.3f, 3.8f, 1.4f, 2.2f, 62.0f, 1.9f},
     // Saltwater (6..11)
-    {FishSpecies::SilverSardine,     FishRarity::Common,   20.0f,  0.09f,  28.0f, 1.10f, 1.0f, 1.7f, 1.4f, 2.0f, 22.0f, 3.6f},
-    {FishSpecies::CoastalDamselfish, FishRarity::Uncommon, 24.0f,  0.22f,  34.0f, 1.18f, 1.1f, 1.9f, 1.4f, 2.1f, 25.0f, 3.4f},
-    {FishSpecies::SandFlounder,      FishRarity::Uncommon, 44.0f,  1.15f,  58.0f, 1.32f, 1.6f, 2.6f, 1.6f, 2.4f, 33.0f, 2.8f},
-    {FishSpecies::CoastalSeaBass,    FishRarity::Uncommon, 56.0f,  2.65f,  68.0f, 1.55f, 1.6f, 2.8f, 1.5f, 2.3f, 35.0f, 2.8f},
-    {FishSpecies::AtlanticCod,       FishRarity::Rare,     68.0f,  4.80f,  82.0f, 1.58f, 1.8f, 3.0f, 1.6f, 2.5f, 38.0f, 2.6f},
-    {FishSpecies::BluefinTuna,       FishRarity::Epic,    118.0f, 32.00f, 130.0f, 2.10f, 2.2f, 3.8f, 1.5f, 2.4f, 48.0f, 2.2f},
+    {FishSpecies::SilverSardine,     FishRarity::Common,   20.0f,  0.09f,  36.0f, 1.25f, 1.2f, 2.1f, 1.1f, 1.7f, 35.0f, 2.6f},
+    {FishSpecies::CoastalDamselfish, FishRarity::Uncommon, 24.0f,  0.22f,  44.0f, 1.32f, 1.3f, 2.2f, 1.2f, 1.8f, 39.0f, 2.5f},
+    {FishSpecies::SandFlounder,      FishRarity::Uncommon, 44.0f,  1.15f,  72.0f, 1.48f, 1.8f, 3.0f, 1.3f, 2.0f, 50.0f, 2.2f},
+    {FishSpecies::CoastalSeaBass,    FishRarity::Uncommon, 56.0f,  2.65f,  84.0f, 1.72f, 1.9f, 3.2f, 1.2f, 2.0f, 54.0f, 2.1f},
+    {FishSpecies::AtlanticCod,       FishRarity::Rare,     68.0f,  4.80f, 100.0f, 1.75f, 2.0f, 3.4f, 1.3f, 2.1f, 58.0f, 2.0f},
+    {FishSpecies::BluefinTuna,       FishRarity::Epic,    118.0f, 32.00f, 155.0f, 2.30f, 2.5f, 4.2f, 1.2f, 2.0f, 70.0f, 1.8f},
 }};
 
 [[nodiscard]] f32 wrapDeg(f32 d) noexcept {
@@ -306,10 +306,11 @@ void FishingSystem::update(
 
     // Smooth decay of flexible wooden rod bend toward current target
     glm::vec2 targetRodBend{0.0f, 0.0f};
+    postActionCooldownSec_ = std::max(0.0f, postActionCooldownSec_ - stepDt);
 
     switch (state_) {
         case FishingState::Idle: {
-            if (input.castPressed || input.castHold) {
+            if (postActionCooldownSec_ <= 0.0f && (input.castPressed || input.castHold)) {
                 state_ = FishingState::ChargingCast;
                 castCharge01_ = 0.06f;
             }
@@ -463,7 +464,7 @@ void FishingSystem::update(
                     }
                 }
             }
-            targetRodBend = glm::vec2{0.0f, 0.14f + std::abs(bobberDipOffset_) * 1.4f};
+            targetRodBend = glm::vec2{0.0f, 0.30f + std::abs(bobberDipOffset_) * 1.6f};
             break;
         }
 
@@ -471,7 +472,7 @@ void FishingSystem::update(
             bobberPos_.y = bobberWaterY_ - 0.26f + std::sin(bobberAnimTime_ * 26.0f) * 0.04f;
             bobberDipOffset_ = -0.18f;
             biteTimer_ -= stepDt;
-            targetRodBend = glm::vec2{std::sin(bobberAnimTime_ * 22.0f) * 0.15f, 0.58f};
+            targetRodBend = glm::vec2{std::sin(bobberAnimTime_ * 22.0f) * 0.15f, 0.72f};
 
             // Player hooks with RMB (or LMB as forgiving convenience if they slam either button on bite!)
             if (input.castPressed) {
@@ -529,15 +530,10 @@ void FishingSystem::update(
         }
 
         case FishingState::Fighting: {
-            // RMB lets player cut/release line at any time
-            if (input.castPressed) {
-                reset(&fishSystem);
-                outEvents.push_back(FishingEvent{FishingEvent::Kind::Cancelled, hookedFishPos_, 0.0f, {}});
-                break;
-            }
-
+            // NOTE: RMB is intentionally locked during Fighting so players never accidentally
+            // release/re-cast after double-tapping RMB on Bite! Switch hotbar slot to abort.
             const FishFightProfile& prof = fishFightProfile(activeSpecimen_.species);
-            const f32 sizeFightMul = 0.85f + 0.30f * activeSpecimen_.visualScale;
+            const f32 sizeFightMul = 0.88f + 0.32f * activeSpecimen_.visualScale;
 
             // Evaluate how well the player is turning in the OPPOSITE direction of the fish's pull!
             counterEval_ = evaluateCounterDirection(input.playerEyePos, input.playerLookDir, hookedFishPos_, pullDir_);
@@ -554,35 +550,35 @@ void FishingSystem::update(
             const f32 staminaFrac = fishStamina01();
 
             // 1. Fish Stamina Drain:
-            // Counter-steering in the opposite direction drains stamina ~2.6x faster!
+            // Counter-steering in the opposite direction drains stamina strongly; passive staring barely tires the fish!
             if (isBursting) {
-                f32 drain = 2.6f; // natural swimming exertion
+                f32 drain = 1.6f; // tiny natural exertion
                 if (cq > 0.25f) {
-                    drain += (7.5f + (isReeling_ ? 4.5f : 0.0f)) * cq;
+                    drain += (9.5f + (isReeling_ ? 4.5f : 0.0f)) * cq;
                 }
                 fishStamina_ = std::max(0.0f, fishStamina_ - drain * stepDt);
             } else if (isReeling_) {
-                fishStamina_ = std::max(0.0f, fishStamina_ - 3.5f * stepDt);
+                fishStamina_ = std::max(0.0f, fishStamina_ - 2.5f * stepDt);
             }
 
             // 2. Line Tension Solver:
             // - Bursting + Reeling while NOT countering -> rapid dangerous tension spike!
-            // - Bursting + Countering properly -> tension rises slowly / stays safe!
-            // - Releasing LMB -> tension cools down smoothly!
+            // - Bursting + Countering properly -> tension stays manageable while you brake the fish!
+            // - Releasing LMB -> tension cools down smoothly (but fish takes a bit of line if you aren't countering)!
             f32 tensionDelta = 0.0f;
             if (isBursting) {
-                const f32 burstIntensity = (0.65f + 0.35f * staminaFrac) * sizeFightMul;
+                const f32 burstIntensity = (0.55f + 0.65f * staminaFrac) * sizeFightMul;
                 if (isReeling_) {
-                    const f32 wrongPen = counterEval_.wrongDirection ? 1.55f : 1.0f;
-                    const f32 counterRelief = 1.0f - 0.62f * cq;
+                    const f32 wrongPen = counterEval_.wrongDirection ? 1.85f : (cq < 0.30f ? 1.35f : 1.0f);
+                    const f32 counterRelief = 1.0f - 0.64f * cq;
                     tensionDelta = (prof.tensionPerSec * 0.01f) * burstIntensity * wrongPen * counterRelief;
                 } else {
-                    // Not reeling during a burst: cools down if countering, holds light load otherwise
-                    tensionDelta = -0.34f - 0.22f * cq;
+                    // Not reeling during a burst: cools down steadily, faster when countering properly
+                    tensionDelta = -0.32f - 0.24f * cq;
                 }
             } else {
-                // Resting window: safe to hold LMB and reel fast!
-                tensionDelta = isReeling_ ? -0.10f : -0.58f;
+                // Resting window: safe to hold LMB and winch the tired fish straight in!
+                tensionDelta = isReeling_ ? -0.14f : -0.60f;
             }
             lineTension01_ = std::clamp(lineTension01_ + tensionDelta * stepDt, 0.08f, 1.0f);
 
@@ -591,6 +587,7 @@ void FishingSystem::update(
                 maxTensionGraceSec_ += stepDt;
                 if (maxTensionGraceSec_ >= 0.35f) {
                     reset(&fishSystem);
+                    postActionCooldownSec_ = 0.45f;
                     outEvents.push_back(FishingEvent{FishingEvent::Kind::LineSnapped, hookedFishPos_, 1.2f, activeSpecimen_});
                     break;
                 }
@@ -610,50 +607,76 @@ void FishingSystem::update(
             f32 radialVel = 0.0f;
             f32 lateralVel = 0.0f;
             if (isBursting) {
-                const f32 vigor = (0.42f + 0.58f * staminaFrac) * prof.pullStrength * sizeFightMul;
+                // Energetic fish really BOLTS laterally & pulls line out unless you turn opposite to brake it!
+                const f32 vigor = (0.38f + 0.82f * staminaFrac) * prof.pullStrength * sizeFightMul;
                 if (pullDir_ == FishPullDir::Left) {
-                    lateralVel = -2.35f * vigor * (1.0f - 0.45f * cq);
-                    radialVel = (0.95f * vigor) * (1.0f - 0.85f * cq);
+                    lateralVel = -3.85f * vigor * (1.0f - 0.38f * cq);
+                    radialVel = (2.25f * vigor) * (1.0f - 0.82f * cq);
                 } else if (pullDir_ == FishPullDir::Right) {
-                    lateralVel = +2.35f * vigor * (1.0f - 0.45f * cq);
-                    radialVel = (0.95f * vigor) * (1.0f - 0.85f * cq);
+                    lateralVel = +3.85f * vigor * (1.0f - 0.38f * cq);
+                    radialVel = (2.25f * vigor) * (1.0f - 0.82f * cq);
                 } else {
-                    // DiveAway
-                    radialVel = (1.65f * vigor) * (1.0f - 0.82f * cq);
-                    lateralVel = std::sin(bobberAnimTime_ * 4.5f) * 0.65f * vigor;
+                    // DiveAway: powerful straight-out run!
+                    radialVel = (3.35f * vigor) * (1.0f - 0.78f * cq);
+                    lateralVel = std::sin(bobberAnimTime_ * 5.2f) * 1.15f * vigor;
                 }
                 if (isReeling_) {
-                    // Reeling while properly countered pulls the fish in steadily!
-                    const f32 reelEff = counterEval_.wrongDirection ? 0.12f : (0.35f + 0.85f * cq);
-                    radialVel -= prof.reelSpeed * reelEff * (1.25f - 0.45f * staminaFrac);
+                    // Fresh high-stamina fish resists winching during surges; countering + wearing it down lets you gain line!
+                    const f32 tiredBonus = 1.15f - 0.65f * staminaFrac;
+                    const f32 reelEff = counterEval_.wrongDirection ? 0.08f : (0.18f + 0.88f * cq);
+                    radialVel -= prof.reelSpeed * reelEff * tiredBonus;
                 }
             } else {
-                // Resting! Reeling drags the tired fish straight toward shore!
-                lateralVel = std::sin(bobberAnimTime_ * 2.5f) * 0.25f;
-                radialVel = isReeling_ ? (-prof.reelSpeed * (1.35f - 0.35f * staminaFrac)) : 0.10f;
+                // Resting! Reeling drags the tired fish decisively toward shore!
+                lateralVel = std::sin(bobberAnimTime_ * 2.5f) * 0.35f;
+                radialVel = isReeling_ ? (-prof.reelSpeed * (1.45f - 0.30f * staminaFrac)) : 0.25f;
             }
 
+            auto isValidFishWaterXZ = [&](f32 wx, f32 wz, WaterForceSample& outWs) -> bool {
+                outWs = sampleWater ? sampleWater(wx, wz) : WaterForceSample{};
+                if (!outWs.hasWater) {
+                    return false;
+                }
+                const bool solid = isSolidBlock && isSolidBlock(
+                    static_cast<i32>(std::floor(wx)),
+                    static_cast<i32>(std::floor(hookedFishPos_.y)),
+                    static_cast<i32>(std::floor(wz)));
+                return !solid;
+            };
+
             const glm::vec2 moveXZ = (radialOut * radialVel + tangRight * lateralVel) * stepDt;
-            glm::vec3 candPos = hookedFishPos_ + glm::vec3{moveXZ.x, 0.0f, moveXZ.y};
-            const WaterForceSample cws = sampleWater ? sampleWater(candPos.x, candPos.z) : WaterForceSample{};
-            const bool candSolid = isSolidBlock && isSolidBlock(
-                static_cast<i32>(std::floor(candPos.x)),
-                static_cast<i32>(std::floor(candPos.y)),
-                static_cast<i32>(std::floor(candPos.z)));
-            if (cws.hasWater && !candSolid) {
+            const glm::vec3 candPos = hookedFishPos_ + glm::vec3{moveXZ.x, 0.0f, moveXZ.y};
+            WaterForceSample cws{};
+            if (isValidFishWaterXZ(candPos.x, candPos.z, cws)) {
                 hookedFishPos_.x = candPos.x;
                 hookedFishPos_.z = candPos.z;
-                const f32 targetDepth = (pullDir_ == FishPullDir::DiveAway) ? 0.65f : (isBursting ? 0.22f : 0.16f);
+                const f32 targetDepth = (pullDir_ == FishPullDir::DiveAway) ? 0.72f : (isBursting ? 0.24f : 0.16f);
                 const f32 minY = cws.carvedBedY + 0.14f;
                 const f32 maxY = std::max(minY + 0.04f, cws.waterSurfaceY - 0.12f);
                 const f32 desiredY = std::clamp(cws.waterSurfaceY - targetDepth, minY, maxY);
                 hookedFishPos_.y += (desiredY - hookedFishPos_.y) * std::min(1.0f, stepDt * 6.0f);
                 bobberWaterY_ = cws.waterSurfaceY;
             } else {
-                // Blocked by riverbank/rock: allow radial pull toward player even in shallow edge water!
-                const glm::vec2 pullIn = radialOut * std::min(radialVel, -0.8f) * stepDt;
-                hookedFishPos_.x += pullIn.x;
-                hookedFishPos_.z += pullIn.y;
+                // Hit a riverbank/rock! Bounce away into open water & flip lateral dart direction
+                // (never teleport the fish toward the player when it hits a side bank!)
+                const glm::vec2 flippedXZ = (radialOut * radialVel - tangRight * lateralVel) * stepDt;
+                const glm::vec2 radialOnlyXZ = (radialOut * radialVel) * stepDt;
+                if (isValidFishWaterXZ(hookedFishPos_.x + flippedXZ.x, hookedFishPos_.z + flippedXZ.y, cws)) {
+                    hookedFishPos_.x += flippedXZ.x;
+                    hookedFishPos_.z += flippedXZ.y;
+                    bobberWaterY_ = cws.waterSurfaceY;
+                    if (pullDir_ == FishPullDir::Left) pullDir_ = FishPullDir::Right;
+                    else if (pullDir_ == FishPullDir::Right) pullDir_ = FishPullDir::Left;
+                } else if (isValidFishWaterXZ(hookedFishPos_.x + radialOnlyXZ.x, hookedFishPos_.z + radialOnlyXZ.y, cws)) {
+                    hookedFishPos_.x += radialOnlyXZ.x;
+                    hookedFishPos_.z += radialOnlyXZ.y;
+                    bobberWaterY_ = cws.waterSurfaceY;
+                } else if (radialVel < 0.0f) {
+                    // Only allow shallow shoreline pull-in when player is actually reeling the fish in!
+                    const glm::vec2 pullIn = radialOut * radialVel * stepDt;
+                    hookedFishPos_.x += pullIn.x;
+                    hookedFishPos_.z += pullIn.y;
+                }
             }
 
             // Face fish along its swimming direction (thrashing away during bursts, dragged head-first when tired)
@@ -690,13 +713,14 @@ void FishingSystem::update(
             fishDistMeters_ = std::hypot(hookedFishPos_.x - input.playerFeetPos.x, hookedFishPos_.z - input.playerFeetPos.z);
 
             // Compute flexible wooden rod bend vector in rod-local space (x = lateral toward fish, y = forward flex)
-            const f32 flexMag = 0.25f + 0.75f * lineTension01_;
+            const f32 flexMag = 0.42f + 0.58f * lineTension01_;
             const f32 latBend = std::clamp(-counterEval_.signedYawOffsetDeg / 65.0f, -1.0f, 1.0f) * flexMag;
             targetRodBend = glm::vec2{latBend, flexMag};
 
             // Check Escape (> Max Line) or Catch (<= 1.85m)!
             if (fishDistMeters_ >= kMaxLineLengthMeters) {
                 reset(&fishSystem);
+                postActionCooldownSec_ = 0.45f;
                 outEvents.push_back(FishingEvent{FishingEvent::Kind::FishEscaped, hookedFishPos_, 1.0f, activeSpecimen_});
                 break;
             }
@@ -738,6 +762,7 @@ void FishingSystem::update(
                     targetFishId_ = 0ULL;
                 }
                 reset(nullptr);
+                postActionCooldownSec_ = 0.40f;
                 outEvents.push_back(FishingEvent{FishingEvent::Kind::CaughtFish, pos, 1.0f, caught});
             }
             break;

@@ -9,7 +9,7 @@ namespace voxel {
 
 namespace {
 
-constexpr f32 kAtlasMaterials = 45.0f;
+constexpr f32 kAtlasMaterials = 56.0f;
 constexpr i32 kVariantGrid = 3; // 3x3 = 9 seamless 16x16 tile variants per material
 constexpr f32 kVariantU = 1.0f / (kAtlasMaterials * static_cast<f32>(kVariantGrid));
 constexpr f32 kVariantV = 1.0f / static_cast<f32>(kVariantGrid);
@@ -237,6 +237,17 @@ struct MeshBoxList {
         case BlockId::DeadwoodLog:       return {43, 0.0f};
         case BlockId::Scaffold:          return {35, 0.0f};
         case BlockId::CopperOre:         return {44, 0.0f};
+        case BlockId::RiverPebbles:      return {45, 0.0f};
+        case BlockId::AlluvialSilt:      return {46, 0.0f};
+        case BlockId::Slate:             return {47, 0.0f};
+        case BlockId::Shale:             return {48, 0.0f};
+        case BlockId::Chalk:             return {49, 0.0f};
+        case BlockId::Scree:             return {50, 0.0f};
+        case BlockId::PackedGlacierIce:  return {51, 0.0f};
+        case BlockId::WetMossyCobble:    return {52, 0.0f};
+        case BlockId::SulfurCrust:       return {53, 0.0f};
+        case BlockId::Travertine:        return {54, 0.0f};
+        case BlockId::BasaltScoria:      return {55, 0.0f};
         case BlockId::Air:             break;
     }
     return {3, 0.0f};

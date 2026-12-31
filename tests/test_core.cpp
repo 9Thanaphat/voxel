@@ -3,6 +3,7 @@
 #include "core/Types.hpp"
 #include "gfx/BbModel.hpp"
 #include "world/Blueprint.hpp"
+#include "world/CharacterProfile.hpp"
 #include "world/Chunk.hpp"
 #include "world/ChunkMesher.hpp"
 #include "world/ChunkWorld.hpp"
@@ -144,40 +145,19 @@ int main() {
     CHECK(!pineSkel.branches.empty());
     CHECK(!pineSkel.foliage.empty());
 
-    // 7. Macro D8 River Hydrology + Water Force + WaterMesher tests (on continental spawn region!)
+    // 7. Continuous Domain-Warped Analytical River Hydrology + Water Force + WaterMesher tests
     const ScenicSpawn testSpawn = gen.findScenicSpawn();
-    const RegionCoord spawnRegCoord{
-        floorDiv(static_cast<i32>(std::floor(testSpawn.cameraPos.x)), kRiverRegionSize),
-        floorDiv(static_cast<i32>(std::floor(testSpawn.cameraPos.z)), kRiverRegionSize),
-    };
-    const auto riverReg = gen.hydrology()->getOrBuildRegion(spawnRegCoord);
-    CHECK(riverReg != nullptr);
-    CHECK(!riverReg->segments.empty());
-    for (const RiverSegment& seg : riverReg->segments) {
-        CHECK(seg.end.y <= seg.start.y + 1e-3f); // Monotonic downhill flow!
-        CHECK(seg.dischargeQ > 0.0f);
-        CHECK(seg.speedMs > 0.0f);
-        CHECK(seg.hydraulicPowerKw > 0.0f);
-    }
-    const RiverSegment& sampleSeg = riverReg->segments.front();
-    const glm::vec3 mid = (sampleSeg.start + sampleSeg.end) * 0.5f;
-    const WaterForceSample directWs = riverReg->sampleRiverAt(mid.x, mid.z, mid.y + 4.0f);
-    CHECK(directWs.hasWater);
-    CHECK(directWs.isRiver);
-    CHECK(directWs.dischargeQ > 0.0f);
-    CHECK(directWs.hydraulicPowerKw > 0.0f);
-    CHECK(glm::length(directWs.flowVelocity) > 0.5f);
-
-    // Also verify end-to-end meander-warped sampleWaterForce + WaterMesher on a live river point
-    glm::vec3 liveRiverPt = mid;
+    glm::vec3 liveRiverPt = testSpawn.cameraPos;
     WaterForceSample ws{};
-    for (const RiverSegment& seg : riverReg->segments) {
-        const glm::vec3 p = (seg.start + seg.end) * 0.5f;
-        const WaterForceSample cand = gen.sampleWaterForce(p.x, p.z);
-        if (cand.hasWater && cand.isRiver && cand.dischargeQ > 0.0f) {
-            liveRiverPt = p;
-            ws = cand;
-            break;
+    for (i32 dz = -1800; dz <= 1800 && !ws.isRiver; dz += 16) {
+        for (i32 dx = -1800; dx <= 1800 && !ws.isRiver; dx += 16) {
+            const f32 wx = testSpawn.cameraPos.x + static_cast<f32>(dx);
+            const f32 wz = testSpawn.cameraPos.z + static_cast<f32>(dz);
+            const WaterForceSample cand = gen.sampleWaterForce(wx, wz);
+            if (cand.hasWater && cand.isRiver && cand.dischargeQ > 0.0f && cand.hydraulicPowerKw > 0.0f) {
+                liveRiverPt = glm::vec3{wx, cand.waterSurfaceY, wz};
+                ws = cand;
+            }
         }
     }
     CHECK(ws.hasWater);
@@ -197,12 +177,17 @@ int main() {
         CHECK(idx < waterMesh.vertices.size());
     }
 
-    // 8. 1-block & 2-block GrassSystem + Aquatic Plants (Cattails, Reeds, Seagrass, LilyPads) tests
+    // 8. 1-block & 2-block GrassSystem + Aquatic Plants (Cattails, Reeds, Tape Grass, Hornwort, LilyPads) tests
+    const ScenicSpawn grassOrigin = gen.findScenicSpawn();
+    const i32 grassCx = floorDiv(static_cast<i32>(std::floor(grassOrigin.cameraPos.x)), kChunkSize);
+    const i32 grassCz = floorDiv(static_cast<i32>(std::floor(grassOrigin.cameraPos.z)), kChunkSize);
     std::size_t shortGrassCount = 0;
     std::size_t tallGrassCount = 0;
     std::size_t aquaticPlantCount = 0;
-    for (i32 gz = -4; gz <= 4; ++gz) {
-        for (i32 gx = -4; gx <= 4; ++gx) {
+    for (i32 dz = -6; dz <= 6; ++dz) {
+        for (i32 dx = -6; dx <= 6; ++dx) {
+            const i32 gx = grassCx + dx;
+            const i32 gz = grassCz + dz;
             const SurfaceColumn gCol = gen.generateSurfaceColumn(ColumnCoord{gx, gz});
             const ColumnGrassResult gRes = generateColumnGrass(1337, gCol, 0);
             for (const GrassInstanceData& gi : gRes.instances) {
@@ -213,8 +198,8 @@ int main() {
                 const std::size_t cIdx = SurfaceColumn::indexOf(lx, lz);
                 if (layer >= 4) {
                     ++aquaticPlantCount;
-                    if (layer == 6 && gCol.hasWater[cIdx] != 0U) {
-                        // Submerged seagrass must stay below water surface
+                    if ((layer == 6 || layer == 8 || layer == 9) && gCol.hasWater[cIdx] != 0U) {
+                        // Submerged aquatic plants must stay below water surface
                         CHECK(gi.posAndScale.y + h <= gCol.waterSurfaceY[cIdx] + 0.15f);
                     }
                 } else {
@@ -1202,6 +1187,19 @@ int main() {
         CHECK(axeChopsToFell(MetalType::TinBronze) == 4U);
         CHECK(axeChopsToFell(MetalType::Iron) == 3U);
         CHECK(axeChopsToFell(MetalType::Steel) == 3U);
+
+        // Trunk-thickness scaling: thicker trunks take monotonically more blows to fell
+        const u8 flintSapling = axeChopsToFell(MetalType::Flint, 0.25f);
+        const u8 flintMedium  = axeChopsToFell(MetalType::Flint, 0.45f);
+        const u8 flintOak     = axeChopsToFell(MetalType::Flint, 0.90f);
+        const u8 flintRedwood = axeChopsToFell(MetalType::Flint, 1.80f);
+        const u8 ironRedwood  = axeChopsToFell(MetalType::Iron,  1.80f);
+        CHECK(flintSapling < flintMedium);
+        CHECK(flintMedium == 5U);
+        CHECK(flintOak > flintMedium);
+        CHECK(flintRedwood > flintOak);
+        CHECK(ironRedwood < flintRedwood);
+        CHECK(flintRedwood >= 20U && flintRedwood <= 36U);
 
         const auto trunkHit = raycastTreeTrunk(
             glm::vec3{0.0f, 1.2f, 3.0f},
@@ -2806,6 +2804,465 @@ int main() {
         }
         CHECK(sawSplash && sawBite && sawHooked && sawCaught);
         CHECK(fishSys.state() == FishingState::Idle);
+    }
+
+    // 49. WorldGen v2: 11 new blocks, Macro World Scale, 2-Tier Hydrology, Ravines, Sinkholes & Sulfide Acid Pools
+    {
+        CHECK(kMaxBlockId == 55U);
+        CHECK(std::string_view{blockName(BlockId::RiverPebbles)} == "RIVER PEBBLES");
+        CHECK(std::string_view{blockName(BlockId::SulfurCrust)} == "SULFUR CRUST");
+        CHECK(std::string_view{blockName(BlockId::Travertine)} == "TRAVERTINE");
+        CHECK(std::string_view{blockName(BlockId::BasaltScoria)} == "BASALT SCORIA");
+        CHECK(isStoneMaterialBlock(BlockId::Slate) && isStoneMaterialBlock(BlockId::SulfurCrust));
+        CHECK(isSoftEarthMaterialBlock(BlockId::RiverPebbles) && isSoftEarthMaterialBlock(BlockId::AlluvialSilt));
+        CHECK(isSoftEarthMaterialBlock(BlockId::Scree));
+        CHECK(sulfidePoolPh(0.0f) >= 2.7f && sulfidePoolPh(1.0f) <= 1.6f);
+        CHECK(sulfidePoolTempC(0.0f) >= 64.0f && sulfidePoolTempC(1.0f) >= 94.0f);
+
+        TerrainConfig v2Cfg{};
+        v2Cfg.seed = 2026;
+        TerrainGenerator v2Gen{v2Cfg};
+
+        // 49a. Macro World Scale & Expanded Mountain Peaks + Ravines/Sinkholes/Sulfide Pools
+        i32 v2MaxPeakY = -100;
+        bool sawRavine = false;
+        bool sawNaturalBridge = false;
+        bool sawSinkhole = false;
+        bool sawSulfidePool = false;
+        bool sawWideRiver = false;
+        bool sawInlandLake = false;
+        bool sawBrook = false;
+
+        // Scan inland continent around scenic spawn for peaks, wide rivers, inland lakes, tapered brooks,
+        // ravines, natural bridges, karst sinkholes & geothermal sulfide acid pools!
+        const ScenicSpawn sc = v2Gen.findScenicSpawn();
+        for (i32 dz = -2400; dz <= 2400; dz += 32) {
+            for (i32 dx = -2400; dx <= 2400; dx += 32) {
+                const f32 wx = sc.cameraPos.x + static_cast<f32>(dx);
+                const f32 wz = sc.cameraPos.z + static_cast<f32>(dz);
+                const i32 h = v2Gen.sampleSurfaceHeight(static_cast<i32>(wx), static_cast<i32>(wz));
+                v2MaxPeakY = std::max(v2MaxPeakY, h);
+
+                const WaterForceSample wf = v2Gen.sampleWaterForce(wx, wz);
+                if (wf.hasWater && wf.isRiver && wf.channelWidth >= 18.0f) sawWideRiver = true;
+                if (wf.hasWater && wf.isInlandLake) sawInlandLake = true;
+                if (wf.hasWater && wf.isStream && wf.channelWidth >= 2.0f && wf.channelWidth <= 7.0f) sawBrook = true;
+
+                const RavineSample rv = v2Gen.sampleRavineAt(wx, wz);
+                if (rv.inRavine && rv.carveDepth >= 20.0f) sawRavine = true;
+                if (rv.hasNaturalBridge) sawNaturalBridge = true;
+                if (rv.inSinkhole && rv.hasPoolWater) sawSinkhole = true;
+                if (rv.inSulfidePool && rv.poolType == WaterPoolType::SulfideAcid && rv.acidIntensity01 > 0.5f) {
+                    sawSulfidePool = true;
+                }
+            }
+        }
+        // Fine 4m probe near spawn if 32m coarse stride stepped over a narrow 3-6m mountain brook
+        for (i32 dz = -900; dz <= 900 && !sawBrook; dz += 4) {
+            for (i32 dx = -900; dx <= 900 && !sawBrook; dx += 4) {
+                const WaterForceSample wf = v2Gen.sampleWaterForce(
+                    sc.cameraPos.x + static_cast<f32>(dx),
+                    sc.cameraPos.z + static_cast<f32>(dz));
+                if (wf.hasWater && wf.isStream && wf.channelWidth >= 1.8f && wf.channelWidth <= 7.0f) {
+                    sawBrook = true;
+                }
+            }
+        }
+
+        // Direct analytical RavineEvaluator verification guarantees determinism across inland terrain
+        RavineEvaluator rvEval{2026, 0.0f};
+        for (i32 z = 0; z < 3200 && !(sawRavine && sawNaturalBridge && sawSinkhole && sawSulfidePool); z += 8) {
+            for (i32 x = 0; x < 3200 && !(sawRavine && sawNaturalBridge && sawSinkhole && sawSulfidePool); x += 8) {
+                const RavineSample rv = rvEval.sampleColumn(static_cast<f32>(x), static_cast<f32>(z), 48.0f, 0.45f, 0.0f);
+                if (rv.inRavine && rv.carveDepth >= 25.0f) sawRavine = true;
+                if (rv.hasNaturalBridge) sawNaturalBridge = true;
+                if (rv.inSinkhole && rv.hasPoolWater) sawSinkhole = true;
+                if (rv.inSulfidePool && rv.poolType == WaterPoolType::SulfideAcid && rv.acidIntensity01 > 0.5f) {
+                    sawSulfidePool = true;
+                }
+            }
+        }
+        // Ocean guard: ravines, sinkholes, and sulfide pools NEVER trigger on ocean (cont < 0.05)
+        const RavineSample oceanRv = rvEval.sampleColumn(500.0f, 500.0f, -12.0f, -0.40f, 0.0f);
+        CHECK(!oceanRv.inRavine && !oceanRv.inSinkhole && !oceanRv.inSulfidePool && !oceanRv.inSulfideRim);
+
+        // FishSystem MUST reject spawning fish inside a SulfideAcid pool!
+        FishSystem acidFish{};
+        auto acidWaterFn = [](f32, f32) -> WaterForceSample {
+            WaterForceSample w{};
+            w.hasWater = true;
+            w.waterSurfaceY = 12.0f;
+            w.carvedBedY = 8.0f;
+            w.depth = 4.0f;
+            w.poolType = WaterPoolType::SulfideAcid;
+            return w;
+        };
+        auto noSolid = [](i32, i32, i32) -> bool { return false; };
+        CHECK(!acidFish.trySpawnSchoolAt(FishSpecies::RiverMinnow, 0.0f, 0.0f, acidWaterFn, noSolid));
+        CHECK(acidFish.fish().empty());
+
+        std::printf(
+            "WorldGen v2 scan: maxPeakY=%dm wideRiver=%d inlandLake=%d brook=%d ravine=%d bridge=%d sinkhole=%d sulfidePool=%d\n",
+            v2MaxPeakY,
+            static_cast<int>(sawWideRiver),
+            static_cast<int>(sawInlandLake),
+            static_cast<int>(sawBrook),
+            static_cast<int>(sawRavine),
+            static_cast<int>(sawNaturalBridge),
+            static_cast<int>(sawSinkhole),
+            static_cast<int>(sawSulfidePool));
+        CHECK(v2MaxPeakY >= 160);
+        CHECK(sawWideRiver);
+        CHECK(sawInlandLake);
+        CHECK(sawBrook);
+        CHECK(sawRavine);
+        CHECK(sawNaturalBridge);
+        CHECK(sawSinkhole);
+        CHECK(sawSulfidePool);
+    }
+
+    // -------------------------------------------------------------------------
+    // Test 50: Aquatic Flora, Coral Reefs, Giant Kelp, 3D Reef Props & Acid Exclusion
+    // -------------------------------------------------------------------------
+    {
+        auto makeWaterCol = [](ColumnCoord cc, BiomeId biome, WaterPoolType pool, f32 depth, f32 temp, BlockId bed, bool isBrook) {
+            SurfaceColumn col{};
+            col.coord = cc;
+            for (std::size_t i = 0U; i < static_cast<std::size_t>(kChunkArea); ++i) {
+                col.surfaceY[i] = static_cast<i32>(std::floor(-depth));
+                col.surfaceFloatY[i] = -depth;
+                col.surfaceIsSlab[i] = 0U;
+                col.slope[i] = 0.08f;
+                col.temperature[i] = temp;
+                col.moisture[i] = 0.72f;
+                col.biome[i] = biome;
+                col.hasWater[i] = 1U;
+                col.isRiverBed[i] = (pool == WaterPoolType::FreshWater) ? 1U : 0U;
+                col.isRiverBrook[i] = isBrook ? 1U : 0U;
+                col.waterPoolType[i] = pool;
+                col.waterSurfaceY[i] = 0.35f;
+                col.waterDepth[i] = depth + 0.35f;
+                col.waterFlowXZ[i] = isBrook ? glm::vec2{1.2f, 0.2f} : glm::vec2{0.18f, 0.08f};
+                col.surfaceBlock[i] = bed;
+            }
+            return col;
+        };
+
+        bool sawBranchCoral = false;
+        bool sawGiantKelp = false;
+        bool sawSeagrassOrWeed = false;
+        bool sawSargassum = false;
+        bool sawBiolum = false;
+        bool saw3DReefProp = false;
+        bool sawFreshSub = false;
+        bool sawRiverMoss = false;
+        bool sawFreshEmergent = false;
+        bool sawFreshFloat = false;
+        bool leakedSaltToFresh = false;
+
+        // Scan 16 ocean columns to cover warm Coral Reefs, temperate Kelp Forests & shallow Seagrass
+        for (i32 cx = 0; cx < 16; ++cx) {
+            const SurfaceColumn warmOcean = makeWaterCol(
+                ColumnCoord{cx * 3, 2}, BiomeId::Ocean, WaterPoolType::SaltWater, 4.5f, 0.68f, BlockId::Sand, false);
+            const ColumnGrassResult wg = generateColumnGrass(1337, warmOcean, 0);
+            for (const GrassInstanceData& inst : wg.instances) {
+                const i32 l = static_cast<i32>(std::lround(inst.heightYawVar.z));
+                if (l >= PlantLayer::kStaghornCoral && l <= PlantLayer::kSeaAnemone) sawBranchCoral = true;
+                if (l == PlantLayer::kOceanSeagrass || l == PlantLayer::kSeaLettuce ||
+                    l == PlantLayer::kRedSeaweed || l == PlantLayer::kBladderwrack) sawSeagrassOrWeed = true;
+            }
+            for (const GrassInstanceData& lp : wg.lilyPads) {
+                if (static_cast<i32>(std::lround(lp.heightYawVar.z)) == LilyLayer::kFloatingSargassum) sawSargassum = true;
+            }
+            const ColumnGroundPropResult gp = generateColumnGroundProps(1337U, warmOcean, {}, 0);
+            for (const GroundPropData& p : gp.props) {
+                if (isReefPropKind(p.kind)) saw3DReefProp = true;
+            }
+
+            const SurfaceColumn coolOcean = makeWaterCol(
+                ColumnCoord{cx * 3, 18}, BiomeId::Ocean, WaterPoolType::SaltWater, 10.0f, 0.34f, BlockId::Gravel, false);
+            const ColumnGrassResult kg = generateColumnGrass(1337, coolOcean, 0);
+            for (const GrassInstanceData& inst : kg.instances) {
+                const i32 l = static_cast<i32>(std::lround(inst.heightYawVar.z));
+                if ((l == PlantLayer::kGiantKelpStalk || l == PlantLayer::kGiantKelpCrown) &&
+                    inst.waterFlow.z >= 2.9f) {
+                    sawGiantKelp = true;
+                }
+            }
+
+            const SurfaceColumn deepOcean = makeWaterCol(
+                ColumnCoord{cx * 3, 40}, BiomeId::DeepOcean, WaterPoolType::SaltWater, 24.0f, 0.25f, BlockId::Basalt, false);
+            const ColumnGrassResult dg = generateColumnGrass(1337, deepOcean, 0);
+            for (const GrassInstanceData& inst : dg.instances) {
+                const i32 l = static_cast<i32>(std::lround(inst.heightYawVar.z));
+                if ((l == PlantLayer::kBiolumSeaPen || l == PlantLayer::kAbyssalGlowAnemone) &&
+                    inst.waterFlow.w < -10.0f) {
+                    sawBiolum = true;
+                }
+            }
+        }
+
+        // Freshwater Marsh/Swamp (shallow emergent + floating), Lake (submerged) & Rocky Brook (River Water Moss!)
+        for (i32 cx = 0; cx < 8; ++cx) {
+            const SurfaceColumn marsh = makeWaterCol(
+                ColumnCoord{cx, 5}, BiomeId::Swamp, WaterPoolType::FreshWater, 0.45f, 0.62f, BlockId::Mud, false);
+            const ColumnGrassResult mg = generateColumnGrass(1337, marsh, 0);
+            for (const GrassInstanceData& inst : mg.instances) {
+                const i32 l = static_cast<i32>(std::lround(inst.heightYawVar.z));
+                if (PlantLayer::isSaltwaterLayer(l)) leakedSaltToFresh = true;
+                if (l == PlantLayer::kCattail || l == PlantLayer::kRiverReeds ||
+                    l == PlantLayer::kPapyrusSedge || l == PlantLayer::kArrowhead ||
+                    l == PlantLayer::kWaterIris || l == PlantLayer::kHorsetailRush) {
+                    sawFreshEmergent = true;
+                }
+            }
+            for (const GrassInstanceData& lp : mg.lilyPads) {
+                const i32 ll = static_cast<i32>(std::lround(lp.heightYawVar.z));
+                if (ll == LilyLayer::kFloatingSargassum) leakedSaltToFresh = true;
+                if (ll >= LilyLayer::kLilyPad && ll <= LilyLayer::kRedAzolla) sawFreshFloat = true;
+            }
+
+            const SurfaceColumn lake = makeWaterCol(
+                ColumnCoord{cx, 9}, BiomeId::Lake, WaterPoolType::FreshWater, 2.8f, 0.50f, BlockId::AlluvialSilt, false);
+            const ColumnGrassResult lg = generateColumnGrass(1337, lake, 0);
+            for (const GrassInstanceData& inst : lg.instances) {
+                const i32 l = static_cast<i32>(std::lround(inst.heightYawVar.z));
+                if (PlantLayer::isSaltwaterLayer(l)) leakedSaltToFresh = true;
+                if (l == PlantLayer::kTapeGrass || l == PlantLayer::kHornwort ||
+                    l == PlantLayer::kElodea || l == PlantLayer::kAmazonSword ||
+                    l == PlantLayer::kRedRotala || l == PlantLayer::kDeepPondweed) {
+                    sawFreshSub = true;
+                }
+            }
+
+            const SurfaceColumn brook = makeWaterCol(
+                ColumnCoord{cx, 13}, BiomeId::Taiga, WaterPoolType::FreshWater, 0.85f, 0.30f, BlockId::RiverPebbles, true);
+            const ColumnGrassResult bg = generateColumnGrass(1337, brook, 0);
+            for (const GrassInstanceData& inst : bg.instances) {
+                const i32 l = static_cast<i32>(std::lround(inst.heightYawVar.z));
+                if (PlantLayer::isSaltwaterLayer(l)) leakedSaltToFresh = true;
+                if (l == PlantLayer::kRiverWaterMoss) sawRiverMoss = true;
+            }
+        }
+
+        // Strict Sulfide Acid Exclusion: ZERO flora & ZERO reef props!
+        const SurfaceColumn acidCol = makeWaterCol(
+            ColumnCoord{0, 0}, BiomeId::Swamp, WaterPoolType::SulfideAcid, 2.5f, 0.85f, BlockId::SulfurCrust, false);
+        const ColumnGrassResult acidG = generateColumnGrass(1337, acidCol, 0);
+        const ColumnGroundPropResult acidP = generateColumnGroundProps(1337U, acidCol, {}, 0);
+        CHECK(acidG.instances.empty());
+        CHECK(acidG.lilyPads.empty());
+        CHECK(acidP.props.empty());
+
+        // Verify all 6 3D Blockbench reef models load cleanly with non-empty "prop_0" geometry
+        constexpr std::array<const char*, kReefPropKindCount> kReefFiles{{
+            "reef_brain_coral.bbmodel",
+            "reef_table_coral.bbmodel",
+            "reef_tube_sponge.bbmodel",
+            "reef_giant_clam.bbmodel",
+            "reef_sea_urchin.bbmodel",
+            "reef_starfish.bbmodel",
+        }};
+        for (const char* fname : kReefFiles) {
+            const std::filesystem::path p = std::filesystem::path("assets/models/props") / fname;
+            if (std::filesystem::exists(p)) {
+                const BbModelData m = loadBbModel(p);
+                const i32 bi = m.findBone("prop_0");
+                CHECK(bi >= 0);
+                if (bi >= 0) {
+                    CHECK(!m.bones[static_cast<std::size_t>(bi)].vertices.empty());
+                }
+            }
+        }
+
+        std::printf(
+            "Aquatic Flora scan: branchCoral=%d 3dReef=%d kelp=%d seaweed=%d sargassum=%d biolum=%d freshSub=%d riverMoss=%d freshEmerg=%d freshFloat=%d\n",
+            static_cast<int>(sawBranchCoral),
+            static_cast<int>(saw3DReefProp),
+            static_cast<int>(sawGiantKelp),
+            static_cast<int>(sawSeagrassOrWeed),
+            static_cast<int>(sawSargassum),
+            static_cast<int>(sawBiolum),
+            static_cast<int>(sawFreshSub),
+            static_cast<int>(sawRiverMoss),
+            static_cast<int>(sawFreshEmergent),
+            static_cast<int>(sawFreshFloat));
+        CHECK(sawBranchCoral);
+        CHECK(saw3DReefProp);
+        CHECK(sawGiantKelp);
+        CHECK(sawSeagrassOrWeed);
+        CHECK(sawSargassum);
+        CHECK(sawBiolum);
+        CHECK(sawFreshSub);
+        CHECK(sawRiverMoss);
+        CHECK(sawFreshEmergent);
+        CHECK(sawFreshFloat);
+        CHECK(!leakedSaltToFresh);
+    }
+
+    // 51. Character Creator: Global Profile Roster JSON, 2D Layered Skin Compositor, Female Rig & 3D Hair Models
+    {
+        // A) Save/Load global CharacterRoster JSON round-trip (world-independent)
+        const std::filesystem::path tmpCharDir =
+            std::filesystem::temp_directory_path() / "voxel_char_roster_test";
+        std::filesystem::remove_all(tmpCharDir);
+
+        CharacterRoster roster{};
+        CharacterProfile maleChar{};
+        maleChar.id = "char_kael";
+        maleChar.name = "KAEL";
+        maleChar.bodyType = BodyType::Male;
+        maleChar.skinToneIdx = 3U;
+        maleChar.eyeStyleIdx = 2U;
+        maleChar.eyeColorIdx = 5U;
+        maleChar.hairStyleIdx = 3U;
+        maleChar.hairColorIdx = 4U;
+        maleChar.topStyleIdx = 2U;
+        maleChar.topColorIdx = 7U;
+        maleChar.bottomStyleIdx = 4U;
+        maleChar.bottomColorIdx = 2U;
+        maleChar.bootsStyleIdx = 3U;
+        maleChar.bootsColorIdx = 9U;
+        maleChar.accessoryIdx = 2U;
+
+        CharacterProfile femaleChar{};
+        femaleChar.id = "char_lyra";
+        femaleChar.name = "LYRA";
+        femaleChar.bodyType = BodyType::Female;
+        femaleChar.skinToneIdx = 1U;
+        femaleChar.eyeStyleIdx = 1U;
+        femaleChar.eyeColorIdx = 3U;
+        femaleChar.hairStyleIdx = 5U;
+        femaleChar.hairColorIdx = 6U;
+        femaleChar.topStyleIdx = 5U;
+        femaleChar.topColorIdx = 10U;
+        femaleChar.bottomStyleIdx = 3U;
+        femaleChar.bottomColorIdx = 1U;
+        femaleChar.bootsStyleIdx = 2U;
+        femaleChar.bootsColorIdx = 3U;
+        femaleChar.accessoryIdx = 4U;
+
+        roster.profiles.push_back(maleChar);
+        roster.profiles.push_back(femaleChar);
+        roster.activeId = femaleChar.id;
+
+        CHECK(saveCharacterRoster(tmpCharDir, roster));
+        const CharacterRoster loaded = loadCharacterRoster(tmpCharDir);
+        CHECK(loaded.profiles.size() == 2U);
+        CHECK(loaded.activeId == "char_lyra");
+        CHECK(loaded.activeIndex() == 1U);
+        CHECK(loaded.activeProfile().bodyType == BodyType::Female);
+        CHECK(loaded.activeProfile().hairStyleIdx == 5U);
+        CHECK(loaded.activeProfile().topStyleIdx == 5U);
+        CHECK(loaded.activeProfile().bottomStyleIdx == 3U);
+        CHECK(loaded.profiles[0].name == "KAEL");
+        CHECK(loaded.profiles[0].bodyType == BodyType::Male);
+        CHECK(loaded.profiles[0].accessoryIdx == 2U);
+
+        const std::string uniqueId = makeUniqueCharacterId(loaded, "LYRA");
+        CHECK(!uniqueId.empty() && uniqueId != "char_lyra");
+        std::filesystem::remove_all(tmpCharDir);
+
+        // B) Pure-CPU 2D Layer Compositor (skin tint + eye/brow color-key + layered clothing)
+        CharacterLayerBank synthBank{};
+        auto fillSolid = [](CharacterSkinImage& img, u8 r, u8 g, u8 b, u8 a) {
+            img.rgba.resize(kCharacterSkinByteCount);
+            img.valid = true;
+            for (std::size_t i = 0; i < kCharacterSkinByteCount; i += 4U) {
+                img.rgba[i + 0U] = r;
+                img.rgba[i + 1U] = g;
+                img.rgba[i + 2U] = b;
+                img.rgba[i + 3U] = a;
+            }
+        };
+        auto setPx = [](CharacterSkinImage& img, std::size_t x, std::size_t y, u8 r, u8 g, u8 b, u8 a) {
+            if (img.rgba.size() != kCharacterSkinByteCount) {
+                img.rgba.assign(kCharacterSkinByteCount, 0U);
+            }
+            const std::size_t off = (y * kCharacterSkinWidth + x) * 4U;
+            img.rgba[off + 0U] = r;
+            img.rgba[off + 1U] = g;
+            img.rgba[off + 2U] = b;
+            img.rgba[off + 3U] = a;
+        };
+        fillSolid(synthBank.baseSkin, 255U, 255U, 255U, 255U);
+        synthBank.eyes[1].valid = true;
+        setPx(synthBank.eyes[1], 10U, 10U, 0U, 255U, 0U, 255U);   // Eye color key
+        setPx(synthBank.eyes[1], 11U, 10U, 255U, 0U, 255U, 255U); // Brow/hair color key
+        synthBank.tops[5].valid = true;
+        setPx(synthBank.tops[5], 20U, 20U, 220U, 220U, 220U, 255U); // Neutral shirt pixel
+
+        const CharacterSkinImage compA = compositeCharacterSkin(femaleChar, synthBank);
+        CHECK(compA.valid);
+        CHECK(compA.rgba.size() == kCharacterSkinByteCount);
+
+        CharacterProfile altChar = femaleChar;
+        altChar.skinToneIdx = 7U;
+        altChar.eyeColorIdx = 0U;
+        altChar.hairColorIdx = 0U;
+        altChar.topColorIdx = 2U;
+        const CharacterSkinImage compB = compositeCharacterSkin(altChar, synthBank);
+        CHECK(compB.valid);
+
+        // Skin pixel (0,0), eye key (10,10), brow key (11,10), and shirt pixel (20,20) must all differ cleanly!
+        auto pxDiffers = [&](std::size_t x, std::size_t y) {
+            const std::size_t off = (y * kCharacterSkinWidth + x) * 4U;
+            return compA.rgba[off + 0U] != compB.rgba[off + 0U] ||
+                   compA.rgba[off + 1U] != compB.rgba[off + 1U] ||
+                   compA.rgba[off + 2U] != compB.rgba[off + 2U];
+        };
+        CHECK(pxDiffers(0U, 0U));
+        CHECK(pxDiffers(10U, 10U));
+        CHECK(pxDiffers(11U, 10U));
+        CHECK(pxDiffers(20U, 20U));
+
+        // Fallback compositor with empty bank must still produce a valid opaque 64x64 texture
+        const CharacterLayerBank emptyBank{};
+        const CharacterSkinImage fallbackSkin = compositeCharacterSkin(maleChar, emptyBank);
+        CHECK(fallbackSkin.valid && fallbackSkin.rgba[3U] == 255U);
+
+        // C) Randomizer stays strictly within palette/style bounds
+        for (u64 s = 1ULL; s <= 16ULL; ++s) {
+            const CharacterProfile rnd = randomizeCharacterProfile(maleChar, s * 9187ULL);
+            CHECK(rnd.skinToneIdx < kSkinToneCount);
+            CHECK(rnd.eyeStyleIdx < kEyeStyleCount);
+            CHECK(rnd.eyeColorIdx < kEyeColorCount);
+            CHECK(rnd.hairStyleIdx < kHairStyleCount);
+            CHECK(rnd.hairColorIdx < kHairColorCount);
+            CHECK(rnd.topStyleIdx < kTopStyleCount);
+            CHECK(rnd.bottomStyleIdx < kBottomStyleCount);
+            CHECK(rnd.bootsStyleIdx < kBootsStyleCount);
+            CHECK(rnd.topColorIdx < kClothColorCount);
+            CHECK(rnd.bottomColorIdx < kClothColorCount);
+            CHECK(rnd.bootsColorIdx < kClothColorCount);
+            CHECK(rnd.accessoryIdx < kAccessoryCount);
+        }
+
+        // D) Female Rig (player_female.bbmodel) & 8 3D Hair Models (hair_1..8.bbmodel)
+        const std::filesystem::path assetsRoot(VOXEL_ASSETS_DIR);
+        const BbModelData maleRig = loadBbModel(assetsRoot / "models" / "player.bbmodel");
+        const BbModelData femaleRig = loadBbModel(assetsRoot / "models" / "player_female.bbmodel");
+        CHECK(!maleRig.bones.empty());
+        CHECK(femaleRig.bones.size() == maleRig.bones.size());
+        CHECK(femaleRig.animations.size() == maleRig.animations.size());
+        CHECK(femaleRig.findBone("head") >= 0 && femaleRig.findBone("torso") >= 0);
+
+        for (int h = 1; h < static_cast<int>(kHairStyleCount); ++h) {
+            const std::filesystem::path hp =
+                assetsRoot / "models" / "hair" / ("hair_" + std::to_string(h) + ".bbmodel");
+            CHECK(std::filesystem::exists(hp));
+            const BbModelData hm = loadBbModel(hp);
+            const i32 hb = hm.findBone("hair");
+            CHECK(hb >= 0);
+            if (hb >= 0) {
+                CHECK(!hm.bones[static_cast<std::size_t>(hb)].vertices.empty());
+            }
+        }
+        std::printf(
+            "Character Creator test passed (femaleBones=%zu femaleAnims=%zu hairModels=%u).\n",
+            femaleRig.bones.size(),
+            femaleRig.animations.size(),
+            static_cast<unsigned>(kHairStyleCount - 1U));
     }
 
     std::printf(

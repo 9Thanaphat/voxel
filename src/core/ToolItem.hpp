@@ -179,6 +179,35 @@ struct MetalMaterialInfo {
     return 5U;
 }
 
+/// Thickness-scaled axe blows required to fell a tree based on both axe tier and trunk girth!
+/// Thin saplings take slightly fewer blows (2-4), standard slender trunks (~0.45m radius) take
+/// the base count (3-5), and thick old-growth trunks / giant redwoods take substantially longer
+/// (up to 19-32 blows) so massive trunks genuinely feel heavy and rewarding to fell.
+[[nodiscard]] constexpr u8 axeChopsToFell(MetalType metal, f32 baseTrunkRadius) noexcept {
+    const f32 base = static_cast<f32>(axeChopsToFell(metal));
+    const f32 r = (baseTrunkRadius < 0.16f) ? 0.16f : ((baseTrunkRadius > 3.0f) ? 3.0f : baseTrunkRadius);
+    constexpr f32 kRefRadius = 0.45f;
+    const f32 ratio = r / kRefRadius;
+    f32 mul = 1.0f;
+    if (ratio < 1.0f) {
+        mul = 0.45f + 0.55f * ratio;
+    } else {
+        const f32 d = ratio - 1.0f;
+        mul = 1.0f + 1.15f * d + 0.18f * d * d;
+        if (mul > 6.4f) {
+            mul = 6.4f;
+        }
+    }
+    const i32 rounded = static_cast<i32>(base * mul + 0.5f);
+    if (rounded < 2) {
+        return 2U;
+    }
+    if (rounded > 40) {
+        return 40U;
+    }
+    return static_cast<u8>(rounded);
+}
+
 /// Number of overhead pickaxe blows required to break a hard stone/brick/ice block (3-5 hits by tier!).
 [[nodiscard]] constexpr u8 pickaxeHitsToBreak(MetalType metal) noexcept {
     switch (metal) {
@@ -225,6 +254,14 @@ struct MetalMaterialInfo {
         case BlockId::CrackedStoneBrick:
         case BlockId::Ice:
         case BlockId::CopperOre:
+        case BlockId::Slate:
+        case BlockId::Shale:
+        case BlockId::Chalk:
+        case BlockId::PackedGlacierIce:
+        case BlockId::WetMossyCobble:
+        case BlockId::SulfurCrust:
+        case BlockId::Travertine:
+        case BlockId::BasaltScoria:
             return true;
         default:
             return false;
@@ -247,6 +284,9 @@ struct MetalMaterialInfo {
         case BlockId::DryDirt:
         case BlockId::HeatherGrass:
         case BlockId::Farmland:
+        case BlockId::RiverPebbles:
+        case BlockId::AlluvialSilt:
+        case BlockId::Scree:
             return true;
         default:
             return false;

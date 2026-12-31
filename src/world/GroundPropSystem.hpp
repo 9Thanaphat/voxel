@@ -16,9 +16,32 @@ enum class GroundPropKind : u8 {
     Stick = 1,
     Flint = 2,
     CopperBit = 3,
+    // 3D Volumetric Marine Coral Reef & Benthos Props (saltwater seabed only!)
+    BrainCoral = 4,
+    TableCoral = 5,
+    TubeSponge = 6,
+    GiantClam = 7,
+    SeaUrchin = 8,
+    Starfish = 9,
 };
 
 inline constexpr std::size_t kGroundPropVariants = 4U;
+inline constexpr std::size_t kReefPropKindCount = 6U;
+
+[[nodiscard]] constexpr bool isReefPropKind(GroundPropKind kind) noexcept {
+    return static_cast<u8>(kind) >= static_cast<u8>(GroundPropKind::BrainCoral) &&
+           static_cast<u8>(kind) <= static_cast<u8>(GroundPropKind::Starfish);
+}
+
+[[nodiscard]] constexpr std::size_t reefPropKindIndex(GroundPropKind kind) noexcept {
+    return static_cast<std::size_t>(static_cast<u8>(kind) - static_cast<u8>(GroundPropKind::BrainCoral));
+}
+
+[[nodiscard]] constexpr bool isHardReefPropKind(GroundPropKind kind) noexcept {
+    return kind == GroundPropKind::BrainCoral ||
+           kind == GroundPropKind::TableCoral ||
+           kind == GroundPropKind::GiantClam;
+}
 
 /// Pure-CPU deterministic surface prop (single loose cobblestone or single fallen tree stick).
 struct GroundPropData {

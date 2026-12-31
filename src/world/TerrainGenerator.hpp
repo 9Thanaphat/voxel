@@ -2,6 +2,7 @@
 
 #include "core/Types.hpp"
 #include "world/Chunk.hpp"
+#include "world/RavineSystem.hpp"
 #include "world/RiverHydrology.hpp"
 #include "world/SurfaceColumn.hpp"
 
@@ -15,7 +16,7 @@ namespace voxel {
 struct TerrainConfig {
     i32 seed = 1337;
     i32 seaLevelY = 0;
-    f32 mountainScale = 260.0f; // Colossal 180-260m+ eroded mountain massifs contrasting against broad flat plains
+    f32 mountainScale = 375.0f; // Colossal 320-420m+ alpine spines & eroded mountain massifs across expanded 4-6km biomes
     bool flatLand = false;      // Pure flat grassland sandbox (y = 0 grass, dirt/subsoil/stone layers, no rivers/trees)
 };
 
@@ -35,6 +36,7 @@ struct LodSample {
     f32 waterDepth = 0.0f;
     f32 waterFoam = 0.0f;
     BiomeId biome = BiomeId::Meadow;
+    WaterPoolType waterPoolType = WaterPoolType::FreshWater;
     u8 isWater = 0U;
     u8 canGrowTree = 0U;
 };
@@ -73,6 +75,7 @@ public:
 
     [[nodiscard]] i32 sampleSurfaceHeight(i32 wx, i32 wz) const noexcept;
     [[nodiscard]] WaterForceSample sampleWaterForce(f32 wx, f32 wz) const;
+    [[nodiscard]] RavineSample sampleRavineAt(f32 wx, f32 wz) const;
     [[nodiscard]] BiomeId sampleBiomeAt(f32 wx, f32 wz) const;
 
     /// Deterministically scans for a breathtaking spawn spot on a walkable meadow/valley near water
@@ -86,6 +89,7 @@ private:
     TerrainConfig config_{};
     std::shared_ptr<const TerrainNoiseCache> noise_;
     std::shared_ptr<RiverHydrologyCache> hydrology_;
+    RavineEvaluator ravines_{};
 };
 
 } // namespace voxel

@@ -209,25 +209,30 @@ void main() {
         }
     }
 
-    // Smooth Beer-Lambert depth absorption (crystal-clear shallows -> rich teal/blue depths)
-    float depthT = clamp(1.0 - exp(-max(v_Depth, 0.0) * 0.42), 0.0, 1.0);
-    vec3 shallowCol = v_WaterTint * 1.08;
-    vec3 deepCol    = v_WaterTint * vec3(0.28, 0.40, 0.56);
+    // Detect geothermal Sulfide Acid Pool from its characteristic high yellow-green low-blue water tint
+    float acidMask = clamp((v_WaterTint.g - v_WaterTint.b - 0.20) * 3.5, 0.0, 1.0) *
+                     clamp((v_WaterTint.r - v_WaterTint.b - 0.12) * 4.0, 0.0, 1.0);
+
+    // Smooth Beer-Lambert depth absorption preserving each biome's true water hue (synced with underwater camera tint!)
+    float depthT = clamp(1.0 - exp(-max(v_Depth, 0.0) * mix(0.42, 0.85, acidMask)), 0.0, 1.0);
+    vec3 shallowCol = v_WaterTint * mix(1.08, 1.24, acidMask);
+    vec3 deepCol    = v_WaterTint * mix(vec3(0.36, 0.44, 0.50), vec3(0.68, 0.78, 0.34), acidMask);
     vec3 bodyCol = mix(shallowCol, deepCol, depthT);
 
-    // Subtle sunlit underwater caustics glimmer in shallow sunlit rivers/beaches
+    // Subtle sunlit underwater caustics glimmer in shallow sunlit rivers/beaches + geothermal sulfur glow
     float shallowCausticMask = (1.0 - smoothstep(0.35, 3.2, v_Depth)) * smoothstep(0.02, 0.28, v_Depth) * shadow;
     float cWave = pow(clamp(1.0 - abs(wavePattern * 2.0 - 1.0), 0.0, 1.0), 3.0);
     bodyCol += u_SunColor * (cWave * shallowCausticMask * 0.16);
     bodyCol *= mix(0.92, 1.08, wavePattern) * mix(0.54, 1.02, shadow);
+    bodyCol += vec3(0.14, 0.18, 0.02) * acidMask * (0.75 + 0.25 * wavePattern);
 
-    // Physical Schlick Fresnel: clear looking down, luminous silky sky reflection at grazing angles
+    // Physical Schlick Fresnel: clear looking down so biome water color reads clearly, sky reflection at grazing angles
     float ndotv = max(dot(n, viewDir), 0.0);
     float fresnel = 0.03 + 0.97 * pow(1.0 - ndotv, 4.4);
     vec3 reflDir = reflect(-viewDir, n);
     vec3 skySample = evalSkyGradient(vec3(reflDir.x, abs(reflDir.y), reflDir.z));
     vec3 skyRefl = mix(skySample * 0.72, skySample * 1.00, wavePattern) * mix(0.75, 1.04, shadow);
-    vec3 reflCol = mix(bodyCol * (u_AmbientSky * 1.42 + 0.26), skyRefl, clamp(fresnel * 0.86, 0.0, 0.92));
+    vec3 reflCol = mix(bodyCol * (u_AmbientSky * 1.42 + 0.26), skyRefl, clamp(fresnel * 0.76, 0.0, 0.86));
 
     // Dual-lobe liquid sun specular (soft sun sheen + crisp sparkling water glints)
     vec3 halfVec = normalize(sunDir + viewDir);
@@ -270,7 +275,8 @@ void main() {
         totalFoam = max(totalFoam, smoothstep(0.18, 0.68, wavePattern) * 0.88);
     }
     float softFoam = smoothstep(0.30, 0.76, totalFoam);
-    vec3 foamCol = vec3(0.88, 0.91, 0.93) * (u_AmbientSky * 1.1 + u_SunColor * 0.35) * mix(0.68, 1.05, shadow);
+    vec3 baseFoamTint = mix(vec3(0.88, 0.91, 0.93), vec3(0.86, 0.90, 0.36), acidMask);
+    vec3 foamCol = baseFoamTint * (u_AmbientSky * 1.1 + u_SunColor * 0.35) * mix(0.68, 1.05, shadow);
     vec3 lit = mix(reflCol, foamCol, softFoam * 0.84);
     lit = filmicTone(lit * 1.05);
 

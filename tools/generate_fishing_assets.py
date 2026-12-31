@@ -264,18 +264,23 @@ def build_raw_fish():
             else:
                 # Subtle coral-pink gill/stripe accent
                 px[y][x] = shade((212, 134, 126), 1.0 + n)
-    # Crisp eye
-    for dy in (4, 5, 6):
-        for dx in (2, 3, 4):
-            px[dy][dx] = (232, 234, 238, 255)
+    # Single crisp 2x2 eye near head side (x=2..3, y=5..6)
+    px[5][2] = (236, 238, 242, 255)
+    px[6][2] = (205, 210, 216, 255)
     px[5][3] = (16, 20, 26, 255)
+    px[6][3] = (20, 24, 30, 255)
 
     png_bytes = write_png_rgba(os.path.join(OUT_DIR, "raw_fish.png"), 32, 32, px)
 
+    # Head has eyes ONLY on east (+X) and west (-X) faces; all other faces use clean eye-free flank [7,1,13,14]!
+    head_cube = make_cube("fish_head", [-0.95, 2.2, -1.35], [0.95, 5.2, 1.35], [7, 1, 13, 14])
+    head_cube["faces"]["east"] = {"uv": [0, 0, 6, 15], "texture": 0}
+    head_cube["faces"]["west"] = {"uv": [6, 0, 0, 15], "texture": 0}
+
     # Fish body oriented along Y (head up, tail down) so it looks super iconic in Hotbar & held in hand!
     cubes = [
-        make_cube("fish_head",  [-0.95,  2.2, -1.35], [0.95,  5.2, 1.35], [0, 0, 6, 15]),
-        make_cube("fish_body",  [-1.15, -2.0, -1.65], [1.15,  2.2, 1.65], [5, 0, 14, 15]),
+        head_cube,
+        make_cube("fish_body",  [-1.15, -2.0, -1.65], [1.15,  2.2, 1.65], [7, 0, 15, 15]),
         make_cube("fish_tailb", [-0.70, -4.4, -1.05], [0.70, -2.0, 1.05], [11, 2, 15, 13]),
         make_cube("fish_tailf", [-0.24, -6.8, -1.85], [0.24, -4.2, 1.85], [18, 2, 30, 14]),
         make_cube("fish_dorsal",[-0.20, -1.2, -2.55], [0.20,  1.8, -1.55],[18, 2, 30, 14]),

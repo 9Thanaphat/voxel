@@ -29,7 +29,7 @@ namespace voxel {
 struct ChunkWorldConfig {
     TerrainConfig terrain{};
     i32 horizontalRadius = 12; // Forward-stretched to 20 chunks (320m) ahead in ChunkWorld::updateStreaming
-    i32 verticalRadius = 9;    // 19 vertical 16^3 layers (+/-144m) so 200m+ mountain peaks load completely!
+    i32 verticalRadius = 30;   // +/-480m vertical span (surface-band only!) so 420m peaks & -75m ravines NEVER slice off!
     u32 workerThreads = 6;
 };
 
@@ -125,8 +125,17 @@ public:
         return generator_.sampleBiomeAt(wx, wz);
     }
 
+    [[nodiscard]] RavineSample sampleRavineAt(f32 wx, f32 wz) const {
+        return generator_.sampleRavineAt(wx, wz);
+    }
+
     [[nodiscard]] ScenicSpawn findScenicSpawn() const {
         return generator_.findScenicSpawn();
+    }
+
+    /// Immutable, thread-safe terrain generator (copyable for background map/LOD sampling).
+    [[nodiscard]] const TerrainGenerator& terrainGenerator() const noexcept {
+        return generator_;
     }
 
     /// Reads the voxel at integer world coordinates (wx, wy, wz) from currently loaded chunks.

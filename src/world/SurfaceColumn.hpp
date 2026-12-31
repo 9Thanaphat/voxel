@@ -19,9 +19,11 @@ struct SurfaceColumn {
     i32 maxSurfaceY = 0;
     f32 maxSlope = 0.0f;
     u8 hasOverhangZone = 0U; // Fast-path flag: 1 if this column has steep cliffs/Badlands/Fjords for 3D overhangs!
+    u8 hasRavineZone = 0U;   // Fast-path flag: 1 if this column overlaps a ravine, sinkhole, or sulfide pool!
 
     std::array<i32, static_cast<std::size_t>(kChunkArea)> surfaceY{};
     std::array<f32, static_cast<std::size_t>(kChunkArea)> surfaceFloatY{};
+    std::array<f32, static_cast<std::size_t>(kChunkArea)> macroHeight{}; // Un-carved macro surface height for 3D ravine carving
     std::array<u8, static_cast<std::size_t>(kChunkArea)> surfaceIsSlab{};
     std::array<f32, static_cast<std::size_t>(kChunkArea)> slope{};
     std::array<f32, static_cast<std::size_t>(kChunkArea)> curvature{}; // >0 convex crest, <0 concave hollow/gully
@@ -31,11 +33,19 @@ struct SurfaceColumn {
     std::array<f32, static_cast<std::size_t>(kChunkArea)> weirdness{};
     std::array<f32, static_cast<std::size_t>(kChunkArea)> forestDensity{};
     std::array<BiomeId, static_cast<std::size_t>(kChunkArea)> biome{};
+    std::array<BlockId, static_cast<std::size_t>(kChunkArea)> surfaceBlock{}; // Exact top surface block (depth == 0) for plant/tree rooting!
 
     // Hydrology & flowing water state per (lx, lz) column cell
     static constexpr i32 kWaterPadDim = kChunkSize + 2;
     std::array<u8, static_cast<std::size_t>(kChunkArea)> hasWater{};
     std::array<u8, static_cast<std::size_t>(kChunkArea)> isRiverBed{};
+    std::array<u8, static_cast<std::size_t>(kChunkArea)> isRiverBrook{};
+    std::array<u8, static_cast<std::size_t>(kChunkArea)> isPlungePool{};
+    std::array<u8, static_cast<std::size_t>(kChunkArea)> isSulfideRim{};
+    std::array<WaterPoolType, static_cast<std::size_t>(kChunkArea)> waterPoolType{};
+    std::array<f32, static_cast<std::size_t>(kChunkArea)> acidIntensity{};
+    std::array<f32, static_cast<std::size_t>(kChunkArea)> pointBarFactor{};
+    std::array<f32, static_cast<std::size_t>(kChunkArea)> gorgeWallFactor{};
     std::array<f32, static_cast<std::size_t>(kChunkArea)> waterSurfaceY{};
     std::array<f32, static_cast<std::size_t>(kChunkArea)> waterDepth{};
     std::array<f32, static_cast<std::size_t>(kChunkArea)> waterFoam{};
@@ -45,6 +55,7 @@ struct SurfaceColumn {
     std::array<u8, static_cast<std::size_t>(kWaterPadDim * kWaterPadDim)> paddedHasWater{};
     std::array<f32, static_cast<std::size_t>(kWaterPadDim * kWaterPadDim)> paddedWaterY{};
     std::array<f32, static_cast<std::size_t>(kWaterPadDim * kWaterPadDim)> paddedWaterDepth{};
+    std::array<WaterPoolType, static_cast<std::size_t>(kWaterPadDim * kWaterPadDim)> paddedPoolType{};
 
     [[nodiscard]] static constexpr std::size_t indexOf(i32 lx, i32 lz) noexcept {
         return static_cast<std::size_t>(lx + lz * kChunkSize);
@@ -168,14 +179,27 @@ struct SurfaceColumn {
             surfaceFloatY[idx]);
     }
 
-    /// Continuous Climate-Space Water Tint (glacial teal, swamp peat, forest stream, silty desert, deep ocean).
+    /// Continuous Climate-Space Water Tint (glacial teal, swamp peat, forest stream, silty desert,
+    /// deep ocean, and vivid yellow-green geothermal sulfide acid pools).
     [[nodiscard]] static inline glm::vec3 computeContinuousWaterTint(
         f32 temp,
         f32 moist,
         f32 weirdnessVal,
         f32 elevY,
         f32 depth,
-        BiomeId biomeId) noexcept {
+        BiomeId biomeId,
+        WaterPoolType poolType = WaterPoolType::FreshWater,
+        f32 acidStrength = 0.0f) noexcept {
+        if (poolType == WaterPoolType::SulfideAcid) {
+            const f32 a = std::clamp(acidStrength, 0.0f, 1.0f);
+            // Volcanic chartreuse-lime / sulfurous yellow-green mineral acid pool!
+            const glm::vec3 rimAcid{0.34f, 0.48f, 0.12f};
+            const glm::vec3 coreAcid{0.56f, 0.66f, 0.10f};
+            return rimAcid + (coreAcid - rimAcid) * a;
+        }
+        if (poolType == WaterPoolType::HotSpring) {
+            return glm::vec3{0.12f, 0.46f, 0.44f};
+        }
         const f32 t = std::clamp(temp, 0.0f, 1.0f);
         const f32 m = std::clamp(moist, 0.0f, 1.0f);
 
@@ -188,9 +212,9 @@ struct SurfaceColumn {
         const glm::vec3 wet = forestStream + (riverOlive - forestStream) * t;
         glm::vec3 col = dry + (wet - dry) * m;
 
-        // Swamp murky olive-peat wetland water
+        // Swamp lush bayou emerald-teal wetland water (cohesive above & below surface!)
         const f32 marshW = (1.0f - smooth01(4.0f, 16.0f, elevY)) * smooth01(0.58f, 0.78f, m) * smooth01(0.24f, 0.44f, t);
-        col = col + (glm::vec3{0.17f, 0.19f, 0.10f} - col) * (marshW * 0.78f);
+        col = col + (glm::vec3{0.11f, 0.20f, 0.16f} - col) * (marshW * 0.72f);
 
         // Badlands silty ochre canyon river
         const f32 badlandsW = smooth01(0.58f, 0.78f, t) * (1.0f - smooth01(0.22f, 0.40f, m)) * smooth01(-0.08f, -0.35f, weirdnessVal);
@@ -224,7 +248,9 @@ struct SurfaceColumn {
             weirdness[idx],
             waterSurfaceY[idx],
             waterDepth[idx],
-            biome[idx]);
+            biome[idx],
+            waterPoolType[idx],
+            acidIntensity[idx]);
     }
 };
 

@@ -569,6 +569,17 @@ struct BlockIconTiles {
         case BlockId::DeadwoodLog:       return {43, 43, {1.0f, 1.0f, 1.0f}, {}, false};
         case BlockId::Scaffold:          return {35, 22, {1.0f, 1.0f, 1.0f}, {}, false};
         case BlockId::CopperOre:         return {44, 44, {1.0f, 1.0f, 1.0f}, {}, false};
+        case BlockId::RiverPebbles:      return {45, 45, {1.0f, 1.0f, 1.0f}, {}, false};
+        case BlockId::AlluvialSilt:      return {46, 46, {1.0f, 1.0f, 1.0f}, {}, false};
+        case BlockId::Slate:             return {47, 47, {1.0f, 1.0f, 1.0f}, {}, false};
+        case BlockId::Shale:             return {48, 48, {1.0f, 1.0f, 1.0f}, {}, false};
+        case BlockId::Chalk:             return {49, 49, {1.0f, 1.0f, 1.0f}, {}, false};
+        case BlockId::Scree:             return {50, 50, {1.0f, 1.0f, 1.0f}, {}, false};
+        case BlockId::PackedGlacierIce:  return {51, 51, {1.0f, 1.0f, 1.0f}, {}, false};
+        case BlockId::WetMossyCobble:    return {52, 52, {1.0f, 1.0f, 1.0f}, {}, false};
+        case BlockId::SulfurCrust:       return {53, 53, {1.0f, 1.0f, 1.0f}, {}, false};
+        case BlockId::Travertine:        return {54, 54, {1.0f, 1.0f, 1.0f}, {}, false};
+        case BlockId::BasaltScoria:      return {55, 55, {1.0f, 1.0f, 1.0f}, {}, false};
         case BlockId::Air:             break;
     }
     return {3, 3, {1.0f, 1.0f, 1.0f}, {}, false};
@@ -691,7 +702,7 @@ void pushUiIsometricBlockIcon(
     if (!isSolidBlock(rawId)) {
         return;
     }
-    constexpr f32 kAtlasMaterials = 45.0f;
+    constexpr f32 kAtlasMaterials = 56.0f;
     constexpr f32 kVariantGrid = 3.0f;
     constexpr f32 kTileU = 1.0f / (kAtlasMaterials * kVariantGrid);
     constexpr f32 kTileV = 1.0f / kVariantGrid;
@@ -1078,18 +1089,14 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
     locGrassPlayerBend_ = glGetUniformLocation(grassProgram_.id(), "u_PlayerBendPos");
     grassSkyLocs_ = querySkyUniformLocs(grassProgram_.id());
 
-    grassArrayTex_ = loadRgbaTexture2DArray(
-        {
-            assetsDir / "textures" / "grass_0.png",
-            assetsDir / "textures" / "grass_1.png",
-            assetsDir / "textures" / "grass_2.png",
-            assetsDir / "textures" / "grass_3.png",
-            assetsDir / "textures" / "grass_4.png",
-            assetsDir / "textures" / "grass_5.png",
-            assetsDir / "textures" / "grass_6.png",
-            assetsDir / "textures" / "grass_7.png",
-        },
-        true);
+    {
+        std::vector<std::filesystem::path> grassTexPaths;
+        grassTexPaths.reserve(PlantLayer::kCount);
+        for (std::size_t i = 0U; i < PlantLayer::kCount; ++i) {
+            grassTexPaths.push_back(assetsDir / "textures" / ("grass_" + std::to_string(i) + ".png"));
+        }
+        grassArrayTex_ = loadRgbaTexture2DArray(grassTexPaths, true);
+    }
 
     // Floating Lily Pads & Lotus Blossoms (Pass 4.5, 1 Draw Call)
     lilyProgram_ = gl::loadShaderProgram(
@@ -1107,12 +1114,14 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
     locLilyFogEnd_ = glGetUniformLocation(lilyProgram_.id(), "u_FogEnd");
     lilySkyLocs_ = querySkyUniformLocs(lilyProgram_.id());
 
-    lilyArrayTex_ = loadRgbaTexture2DArray(
-        {
-            assetsDir / "textures" / "lily_0.png",
-            assetsDir / "textures" / "lily_1.png",
-        },
-        true);
+    {
+        std::vector<std::filesystem::path> lilyTexPaths;
+        lilyTexPaths.reserve(LilyLayer::kCount);
+        for (std::size_t i = 0U; i < LilyLayer::kCount; ++i) {
+            lilyTexPaths.push_back(assetsDir / "textures" / ("lily_" + std::to_string(i) + ".png"));
+        }
+        lilyArrayTex_ = loadRgbaTexture2DArray(lilyTexPaths, true);
+    }
 
     {
         const GrassUnitMesh lm = buildLilyUnitMesh();
@@ -1730,20 +1739,16 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
         }
     }
 
-    // Load Blockbench Articulated Player Rig (.bbmodel + pixel-art texture)
-    const std::filesystem::path playerModelPath = assetsDir / "models" / "player.bbmodel";
-    const std::filesystem::path playerTexPath = assetsDir / "models" / "player.png";
-    if (std::filesystem::exists(playerModelPath) && std::filesystem::exists(playerTexPath)) {
-        playerTex_ = loadRgbaTexture2D(playerTexPath, true);
-        playerModel_ = loadBbModel(playerModelPath);
-        playerBoneMeshes_.resize(playerModel_.bones.size());
-        playerBoneMatrices_.resize(playerModel_.bones.size(), glm::mat4{1.0f});
-        for (std::size_t bi = 0; bi < playerModel_.bones.size(); ++bi) {
-            const BbBone& bone = playerModel_.bones[bi];
+    // Load Blockbench Articulated Player Rigs (Male + Female sharing 12 bones, 21 animations & 64x64 UV!)
+    auto uploadPlayerRigMeshes = [](const BbModelData& mdl, std::vector<PropGpuMesh>& outMeshes) {
+        outMeshes.clear();
+        outMeshes.resize(mdl.bones.size());
+        for (std::size_t bi = 0; bi < mdl.bones.size(); ++bi) {
+            const BbBone& bone = mdl.bones[bi];
             if (bone.vertices.empty() || bone.indices.empty()) {
                 continue;
             }
-            PropGpuMesh& dst = playerBoneMeshes_[bi];
+            PropGpuMesh& dst = outMeshes[bi];
             dst.vao = gl::createVertexArray();
             dst.vbo = gl::createBuffer();
             dst.ebo = gl::createBuffer();
@@ -1773,6 +1778,63 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
             glEnableVertexArrayAttrib(dst.vao.id(), 2);
             glVertexArrayAttribFormat(dst.vao.id(), 2, 2, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BbVertex, uv)));
             glVertexArrayAttribBinding(dst.vao.id(), 2, 0);
+        }
+    };
+
+    const std::filesystem::path playerModelPath = assetsDir / "models" / "player.bbmodel";
+    const std::filesystem::path playerFemaleModelPath = assetsDir / "models" / "player_female.bbmodel";
+    const std::filesystem::path playerTexPath = assetsDir / "models" / "player.png";
+    if (std::filesystem::exists(playerModelPath) && std::filesystem::exists(playerTexPath)) {
+        playerTex_ = loadRgbaTexture2D(playerTexPath, true);
+        playerModel_ = loadBbModel(playerModelPath);
+        uploadPlayerRigMeshes(playerModel_, playerBoneMeshes_);
+        playerBoneMatrices_.resize(playerModel_.bones.size(), glm::mat4{1.0f});
+    }
+    if (std::filesystem::exists(playerFemaleModelPath)) {
+        playerFemaleModel_ = loadBbModel(playerFemaleModelPath);
+        uploadPlayerRigMeshes(playerFemaleModel_, playerFemaleBoneMeshes_);
+        if (playerFemaleModel_.bones.size() > playerBoneMatrices_.size()) {
+            playerBoneMatrices_.resize(playerFemaleModel_.bones.size(), glm::mat4{1.0f});
+        }
+    }
+
+    // Load 8 Attachable 3D Low-Poly Hairstyles (assets/models/hair/hair_1..8.bbmodel + hair_tex.png)
+    {
+        const std::filesystem::path hairDir = assetsDir / "models" / "hair";
+        const std::filesystem::path hairTexPath = hairDir / "hair_tex.png";
+        if (std::filesystem::exists(hairTexPath)) {
+            hairTex_ = loadRgbaTexture2D(hairTexPath, true);
+        }
+        for (u8 hi = 1U; hi < kHairStyleCount; ++hi) {
+            const std::filesystem::path hp = hairDir / ("hair_" + std::to_string(hi) + ".bbmodel");
+            if (!std::filesystem::exists(hp)) {
+                continue;
+            }
+            const BbModelData hmdl = loadBbModel(hp);
+            const i32 bi = hmdl.findBone("hair");
+            if (bi >= 0) {
+                const BbBone& bone = hmdl.bones[static_cast<std::size_t>(bi)];
+                if (!bone.vertices.empty() && !bone.indices.empty()) {
+                    PropGpuMesh& dst = hairMeshes_[hi];
+                    dst.vao = gl::createVertexArray();
+                    dst.vbo = gl::createBuffer();
+                    dst.ebo = gl::createBuffer();
+                    dst.indexCount = static_cast<u32>(bone.indices.size());
+                    glNamedBufferStorage(dst.vbo.id(), static_cast<GLsizeiptr>(bone.vertices.size() * sizeof(BbVertex)), bone.vertices.data(), 0);
+                    glNamedBufferStorage(dst.ebo.id(), static_cast<GLsizeiptr>(bone.indices.size() * sizeof(u32)), bone.indices.data(), 0);
+                    glVertexArrayVertexBuffer(dst.vao.id(), 0, dst.vbo.id(), 0, static_cast<GLsizei>(sizeof(BbVertex)));
+                    glVertexArrayElementBuffer(dst.vao.id(), dst.ebo.id());
+                    glEnableVertexArrayAttrib(dst.vao.id(), 0);
+                    glVertexArrayAttribFormat(dst.vao.id(), 0, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BbVertex, pos)));
+                    glVertexArrayAttribBinding(dst.vao.id(), 0, 0);
+                    glEnableVertexArrayAttrib(dst.vao.id(), 1);
+                    glVertexArrayAttribFormat(dst.vao.id(), 1, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BbVertex, normal)));
+                    glVertexArrayAttribBinding(dst.vao.id(), 1, 0);
+                    glEnableVertexArrayAttrib(dst.vao.id(), 2);
+                    glVertexArrayAttribFormat(dst.vao.id(), 2, 2, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BbVertex, uv)));
+                    glVertexArrayAttribBinding(dst.vao.id(), 2, 0);
+                }
+            }
         }
     }
 
@@ -2153,6 +2215,32 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
             stickVariantMeshes_,
             stickPropTex_,
             ToolKind::Stick);
+
+        // Load 6 Volumetric 3D Marine Coral Reef & Benthos Props
+        constexpr std::array<const char*, kReefPropKindCount> kReefPropFiles{{
+            "reef_brain_coral",
+            "reef_table_coral",
+            "reef_tube_sponge",
+            "reef_giant_clam",
+            "reef_sea_urchin",
+            "reef_starfish",
+        }};
+        for (std::size_t ri = 0U; ri < kReefPropKindCount; ++ri) {
+            const std::filesystem::path bbPath = propsDir / (std::string(kReefPropFiles[ri]) + ".bbmodel");
+            const std::filesystem::path pngPath = propsDir / (std::string(kReefPropFiles[ri]) + ".png");
+            if (!std::filesystem::exists(bbPath)) {
+                continue;
+            }
+            if (std::filesystem::exists(pngPath)) {
+                reefPropTex_[ri] = loadRgbaTexture2D(pngPath, true);
+            }
+            const BbModelData mdl = loadBbModel(bbPath);
+            const i32 bi = mdl.findBone("prop_0");
+            if (bi >= 0) {
+                const BbBone& bone = mdl.bones[static_cast<std::size_t>(bi)];
+                reefPropMeshes_[ri] = uploadInstancedPropMesh(bone.vertices, bone.indices);
+            }
+        }
     }
 
     // Dynamic single-draw-call VBO for 3D Voronoi block fracture shards
@@ -3970,22 +4058,22 @@ RenderStats Renderer::renderFrame(
                         glm::vec3{54.0f + reelCrank, 0.0f, 0.0f},
                         glm::vec3{0.0f},
                     };
-                    equipWristPitchDeg = -22.0f * tens + shake * 0.5f;
+                    equipWristPitchDeg = -32.0f + 14.0f * tens + shake * 0.5f;
                     equipWristRollDeg = fs.rodBendLocalXZ.x * 16.0f;
                 } else {
                     // Casting follow-through / Bobbing / Biting / CatchLanding
                     const f32 biteJolt = (fs.state == FishingState::Biting) ? std::sin(timeSec * 28.0f) * 5.0f : 0.0f;
                     overrides[overrideCount++] = BbPoseOverride{
                         "arm_upper_r",
-                        glm::vec3{50.0f + fpsPitch + biteJolt, 4.0f, -4.0f},
+                        glm::vec3{46.0f + fpsPitch + biteJolt, 4.0f, -4.0f},
                         glm::vec3{0.0f},
                     };
                     overrides[overrideCount++] = BbPoseOverride{
                         "arm_lower_r",
-                        glm::vec3{30.0f + biteJolt * 0.6f, 0.0f, 0.0f},
+                        glm::vec3{26.0f + biteJolt * 0.6f, 0.0f, 0.0f},
                         glm::vec3{0.0f},
                     };
-                    equipWristPitchDeg = 8.0f + biteJolt * 0.5f;
+                    equipWristPitchDeg = -36.0f + biteJolt * 0.5f;
                 }
             } else if (playerState.hideHead) {
                 // True-FPS Vintage Story feel: raise arm with camera pitch, yielding cleanly to two-handed actions, prone & swimming!
@@ -4031,14 +4119,19 @@ RenderStats Renderer::renderFrame(
             pose.upperBodyDampen01 = std::max(combatBlendW, equipDampen);
             pose.overrides = std::span<const BbPoseOverride>(overrides.data(), overrideCount);
 
-            evaluateBbPose(playerModel_, pose, playerBoneMatrices_);
+            const bool useFemaleRig =
+                (playerState.bodyType == BodyType::Female) && !playerFemaleBoneMeshes_.empty();
+            const BbModelData& activePlayerModel = useFemaleRig ? playerFemaleModel_ : playerModel_;
+            const std::vector<PropGpuMesh>& activeBoneMeshes = useFemaleRig ? playerFemaleBoneMeshes_ : playerBoneMeshes_;
 
-            for (std::size_t bi = 0; bi < playerBoneMeshes_.size(); ++bi) {
-                const PropGpuMesh& boneMesh = playerBoneMeshes_[bi];
+            evaluateBbPose(activePlayerModel, pose, playerBoneMatrices_);
+
+            for (std::size_t bi = 0; bi < activeBoneMeshes.size(); ++bi) {
+                const PropGpuMesh& boneMesh = activeBoneMeshes[bi];
                 if (boneMesh.indexCount == 0U) {
                     continue;
                 }
-                if (playerState.hideHead && playerModel_.bones[bi].name == "head") {
+                if (playerState.hideHead && activePlayerModel.bones[bi].name == "head") {
                     continue;
                 }
                 glBindVertexArray(boneMesh.vao.id());
@@ -4052,8 +4145,36 @@ RenderStats Renderer::renderFrame(
                 stats.trianglesDrawn += boneMesh.indexCount / 3U;
             }
 
+            // Render 3D Attachable Hairstyle parented directly to the "head" bone (hidden in True-FPS!)
+            if (!playerState.hideHead &&
+                playerState.hairStyleIdx > 0U &&
+                playerState.hairStyleIdx < kHairStyleCount &&
+                hairMeshes_[playerState.hairStyleIdx].indexCount > 0U) {
+                const i32 headBoneIdx = activePlayerModel.findBone("head");
+                if (headBoneIdx >= 0 && static_cast<std::size_t>(headBoneIdx) < playerBoneMatrices_.size()) {
+                    const PropGpuMesh& hm = hairMeshes_[playerState.hairStyleIdx];
+                    glBindTextureUnit(0, hairTex_ ? hairTex_.id() : whiteTex_.id());
+                    if (locPropTintColor_ >= 0) {
+                        glProgramUniform3fv(propProgram_.id(), locPropTintColor_, 1, glm::value_ptr(playerState.hairColor));
+                    }
+                    glProgramUniformMatrix4fv(
+                        propProgram_.id(),
+                        locPropModel_,
+                        1,
+                        GL_FALSE,
+                        glm::value_ptr(playerBoneMatrices_[static_cast<std::size_t>(headBoneIdx)]));
+                    glBindVertexArray(hm.vao.id());
+                    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(hm.indexCount), GL_UNSIGNED_INT, nullptr);
+                    stats.trianglesDrawn += hm.indexCount / 3U;
+                    if (locPropTintColor_ >= 0) {
+                        glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
+                    }
+                    glBindTextureUnit(0, playerTex_.id());
+                }
+            }
+
             // Render up to 2 Smart Auto-Holstered 3D Tools strapped cleanly across the player's back (torso bone)!
-            if (const i32 torsoBoneIdx = playerModel_.findBone("torso");
+            if (const i32 torsoBoneIdx = activePlayerModel.findBone("torso");
                 torsoBoneIdx >= 0 && static_cast<std::size_t>(torsoBoneIdx) < playerBoneMatrices_.size()) {
                 renderBackHolsteredTools(
                     playerBoneMatrices_[static_cast<std::size_t>(torsoBoneIdx)],
@@ -4063,7 +4184,7 @@ RenderStats Renderer::renderFrame(
 
             if (playerState.heldItem.isTool() || playerState.heldItem.isResource()) {
                 const std::size_t tIdx = static_cast<std::size_t>(playerState.heldItem.tool);
-                const i32 handBoneIdx = playerModel_.findBone("arm_lower_r");
+                const i32 handBoneIdx = activePlayerModel.findBone("arm_lower_r");
                 if (tIdx < toolModels_.size() && handBoneIdx >= 0 &&
                     static_cast<std::size_t>(handBoneIdx) < playerBoneMatrices_.size()) {
                     const ToolGpuModel& tm = toolModels_[tIdx];
@@ -4212,9 +4333,11 @@ RenderStats Renderer::renderFrame(
                             glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
                         }
                         const glm::vec2 bendXZ = playerState.fishing.rodBendLocalXZ;
-                        const f32 bendFwdRad = bendXZ.y * 0.96f; // Up to ~55 deg elastic bow under max tension!
-                        const f32 bendLatRad = bendXZ.x * 0.62f; // Lateral flex toward the fighting fish!
-                        constexpr std::array<f32, 4> kBendWeights{{0.0f, 0.18f, 0.34f, 0.48f}};
+                        // Graceful elastic forward bow toward water/fish (+0.18 baseline droop even at Idle!)
+                        const f32 baseIdleBow = (playerState.fishing.state == FishingState::Idle) ? 0.16f : 0.0f;
+                        const f32 bendFwdRad = (bendXZ.y + baseIdleBow) * 1.32f; // Up to ~75 deg dramatic forward bow under max tension!
+                        const f32 bendLatRad = bendXZ.x * 0.68f; // Lateral flex toward the fighting fish!
+                        constexpr std::array<f32, 4> kBendWeights{{0.0f, 0.16f, 0.34f, 0.50f}};
 
                         glm::mat4 segMat = toolMat;
                         for (std::size_t si = 0U; si < 4U; ++si) {
@@ -4645,6 +4768,9 @@ RenderStats Renderer::renderFrame(
                 copperBitInstances_[v].clear();
                 stickInstances_[v].clear();
             }
+            for (std::size_t ri = 0U; ri < kReefPropKindCount; ++ri) {
+                reefPropInstances_[ri].clear();
+            }
             constexpr f32 kMaxPropDistSq = 78.0f * 78.0f;
             const auto gpView = registry.view<const ColumnGroundProps>();
             for (const auto [e, gpCol] : gpView.each()) {
@@ -4671,7 +4797,9 @@ RenderStats Renderer::renderFrame(
                         glm::vec4{prop.scale, 0.0f},
                         glm::vec4{prop.tint, 1.0f},
                     };
-                    if (prop.kind == GroundPropKind::Cobblestone) {
+                    if (isReefPropKind(prop.kind)) {
+                        reefPropInstances_[reefPropKindIndex(prop.kind)].push_back(inst);
+                    } else if (prop.kind == GroundPropKind::Cobblestone) {
                         cobbleInstances_[vIdx].push_back(inst);
                     } else if (prop.kind == GroundPropKind::Flint) {
                         flintInstances_[vIdx].push_back(inst);
@@ -4689,6 +4817,14 @@ RenderStats Renderer::renderFrame(
                     !copperBitInstances_[v].empty() || !stickInstances_[v].empty()) {
                     anyGroundProps = true;
                     break;
+                }
+            }
+            if (!anyGroundProps) {
+                for (std::size_t ri = 0U; ri < kReefPropKindCount; ++ri) {
+                    if (!reefPropInstances_[ri].empty()) {
+                        anyGroundProps = true;
+                        break;
+                    }
                 }
             }
 
@@ -4748,6 +4884,44 @@ RenderStats Renderer::renderFrame(
                 drawVariantBatch(flintVariantMeshes_, flintInstances_, flintPropTex_);
                 drawVariantBatch(copperBitVariantMeshes_, copperBitInstances_, copperBitPropTex_);
                 drawVariantBatch(stickVariantMeshes_, stickInstances_, stickPropTex_);
+
+                // Draw all 6 3D Volumetric Marine Coral Reef & Benthos Props (1 instanced draw call per active species!)
+                for (std::size_t ri = 0U; ri < kReefPropKindCount; ++ri) {
+                    const auto& insts = reefPropInstances_[ri];
+                    InstancedTreeMesh& m = reefPropMeshes_[ri];
+                    if (insts.empty() || m.indexCount == 0U) {
+                        continue;
+                    }
+                    if (insts.size() > m.instanceCapacity) {
+                        m.instanceCapacity = std::max(insts.size(), m.instanceCapacity * 2U);
+                        m.instanceVbo = gl::createBuffer();
+                        glNamedBufferStorage(
+                            m.instanceVbo.id(),
+                            static_cast<GLsizeiptr>(m.instanceCapacity * sizeof(GroundPropGpuInstance)),
+                            nullptr,
+                            GL_DYNAMIC_STORAGE_BIT);
+                        glVertexArrayVertexBuffer(
+                            m.vao.id(),
+                            1,
+                            m.instanceVbo.id(),
+                            0,
+                            static_cast<GLsizei>(sizeof(GroundPropGpuInstance)));
+                    }
+                    glBindTextureUnit(0, reefPropTex_[ri] ? reefPropTex_[ri].id() : whiteTex_.id());
+                    glNamedBufferSubData(
+                        m.instanceVbo.id(),
+                        0,
+                        static_cast<GLsizeiptr>(insts.size() * sizeof(GroundPropGpuInstance)),
+                        insts.data());
+                    glBindVertexArray(m.vao.id());
+                    glDrawElementsInstanced(
+                        GL_TRIANGLES,
+                        static_cast<GLsizei>(m.indexCount),
+                        GL_UNSIGNED_INT,
+                        nullptr,
+                        static_cast<GLsizei>(insts.size()));
+                    stats.trianglesDrawn += (m.indexCount / 3U) * static_cast<u32>(insts.size());
+                }
             }
     }
 
@@ -5185,7 +5359,7 @@ RenderStats Renderer::renderFrame(
     return stats;
 }
 
-void Renderer::flushUiVerts(int framebufferWidth, int framebufferHeight) {
+void Renderer::flushUiVerts(int framebufferWidth, int framebufferHeight, GLuint textureId) {
     if (uiVerts_.empty()) {
         return;
     }
@@ -5213,7 +5387,7 @@ void Renderer::flushUiVerts(int framebufferWidth, int framebufferHeight) {
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-    glBindTextureUnit(0, blockAtlas_.id());
+    glBindTextureUnit(0, (textureId != 0U) ? textureId : blockAtlas_.id());
     glUseProgram(uiProgram_.id());
     glProgramUniform2f(
         uiProgram_.id(),
@@ -5450,6 +5624,9 @@ void Renderer::renderBackHolsteredTools(
             m = glm::translate(m, glm::vec3{0.01f * sideSign, 0.23f, backZ});
             m = glm::rotate(m, glm::radians(-36.0f * sideSign), glm::vec3{0.0f, 0.0f, 1.0f});
             m = glm::translate(m, glm::vec3{0.0f, -0.20f, 0.0f});
+        } else if (bh.tool == ToolKind::FishingRod) {
+            // Stand straight upright along the side of the back and lower down neatly
+            m = glm::translate(m, glm::vec3{0.11f * sideSign, -0.18f, backZ});
         } else {
             // Axe / Pickaxe / Hoe: rotate 90 deg Y so blade/pick head lies 100% flat parallel to back (zero chest poke!)
             m = glm::translate(m, glm::vec3{0.01f * sideSign, 0.24f, backZ});
@@ -5498,6 +5675,53 @@ void Renderer::renderBackHolsteredTools(
     }
 }
 
+void Renderer::updatePlayerSkinTexture(std::span<const u8> rgba64x64) noexcept {
+    if (rgba64x64.size() != kCharacterSkinByteCount) {
+        return;
+    }
+    if (!playerTex_) {
+        playerTex_ = gl::createTexture(GL_TEXTURE_2D);
+        glTextureStorage2D(
+            playerTex_.id(),
+            1,
+            GL_RGBA8,
+            static_cast<GLsizei>(kCharacterSkinWidth),
+            static_cast<GLsizei>(kCharacterSkinHeight));
+        glTextureParameteri(playerTex_.id(), GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTextureParameteri(playerTex_.id(), GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTextureParameteri(playerTex_.id(), GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTextureParameteri(playerTex_.id(), GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    // Recreate cleanly if initial texture had different dimensions or mip levels
+    GLint texW = 0;
+    GLint texH = 0;
+    glGetTextureLevelParameteriv(playerTex_.id(), 0, GL_TEXTURE_WIDTH, &texW);
+    glGetTextureLevelParameteriv(playerTex_.id(), 0, GL_TEXTURE_HEIGHT, &texH);
+    if (texW != static_cast<GLint>(kCharacterSkinWidth) || texH != static_cast<GLint>(kCharacterSkinHeight)) {
+        playerTex_ = gl::createTexture(GL_TEXTURE_2D);
+        glTextureStorage2D(
+            playerTex_.id(),
+            1,
+            GL_RGBA8,
+            static_cast<GLsizei>(kCharacterSkinWidth),
+            static_cast<GLsizei>(kCharacterSkinHeight));
+        glTextureParameteri(playerTex_.id(), GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTextureParameteri(playerTex_.id(), GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTextureParameteri(playerTex_.id(), GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTextureParameteri(playerTex_.id(), GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    glTextureSubImage2D(
+        playerTex_.id(),
+        0,
+        0,
+        0,
+        static_cast<GLsizei>(kCharacterSkinWidth),
+        static_cast<GLsizei>(kCharacterSkinHeight),
+        GL_RGBA,
+        GL_UNSIGNED_BYTE,
+        rgba64x64.data());
+}
+
 void Renderer::renderUiPlayerPreview(
     int framebufferWidth,
     int framebufferHeight,
@@ -5506,8 +5730,15 @@ void Renderer::renderUiPlayerPreview(
     f32 mouseY,
     f32 timeSec,
     const HotbarItem& heldItem,
-    const std::array<BackHolsterSlotRender, 2>& backHolster) {
-    if (!propProgram_ || !playerTex_ || playerBoneMeshes_.empty()) {
+    const std::array<BackHolsterSlotRender, 2>& backHolster,
+    BodyType bodyType,
+    u8 hairStyleIdx,
+    const glm::vec3& hairColor,
+    std::optional<f32> overrideYawDeg) {
+    const bool useFemaleRig = (bodyType == BodyType::Female) && !playerFemaleBoneMeshes_.empty();
+    const BbModelData& activeModel = useFemaleRig ? playerFemaleModel_ : playerModel_;
+    const std::vector<PropGpuMesh>& activeBoneMeshes = useFemaleRig ? playerFemaleBoneMeshes_ : playerBoneMeshes_;
+    if (!propProgram_ || !playerTex_ || activeBoneMeshes.empty()) {
         return;
     }
     const int vpX = std::max(0, static_cast<int>(std::floor(box.x)));
@@ -5528,21 +5759,29 @@ void Renderer::renderUiPlayerPreview(
 
     const f32 aspect = static_cast<f32>(vpW) / static_cast<f32>(vpH);
     const glm::mat4 proj = glm::perspective(glm::radians(30.0f), aspect, 0.1f, 30.0f);
+    const f32 camDistZ = overrideYawDeg.has_value() ? 4.35f : 4.15f;
     const glm::mat4 view = glm::lookAt(
-        glm::vec3{0.0f, 1.02f, 4.15f},
-        glm::vec3{0.0f, 0.94f, 0.0f},
+        glm::vec3{0.0f, 1.04f, camDistZ},
+        glm::vec3{0.0f, 0.96f, 0.0f},
         glm::vec3{0.0f, 1.0f, 0.0f});
     const glm::mat4 vp = proj * view;
     const glm::mat4 noShadowMat = glm::translate(glm::mat4{1.0f}, glm::vec3{0.0f, 0.0f, 5.0f});
 
-    // Minecraft-style smooth mouse cursor look-at tracking!
-    const f32 boxCx = box.x + box.w * 0.5f;
-    const f32 headCy = box.y + box.h * 0.28f;
-    const f32 normX = (mouseX >= 0.0f) ? std::clamp((mouseX - boxCx) / 240.0f, -1.0f, 1.0f) : 0.12f;
-    const f32 normY = (mouseY >= 0.0f) ? std::clamp((mouseY - headCy) / 210.0f, -1.0f, 1.0f) : 0.0f;
-    const f32 bodyYawDeg = 180.0f + normX * 22.0f + std::sin(timeSec * 0.9f) * 2.5f;
-    const f32 headYawDeg = normX * 36.0f;
-    const f32 headPitchDeg = -normY * 26.0f;
+    f32 bodyYawDeg = 180.0f;
+    f32 headYawDeg = 0.0f;
+    f32 headPitchDeg = 0.0f;
+    if (overrideYawDeg.has_value()) {
+        bodyYawDeg = *overrideYawDeg + std::sin(timeSec * 0.85f) * 1.5f;
+    } else {
+        // Minecraft-style smooth mouse cursor look-at tracking for [E] Inventory!
+        const f32 boxCx = box.x + box.w * 0.5f;
+        const f32 headCy = box.y + box.h * 0.28f;
+        const f32 normX = (mouseX >= 0.0f) ? std::clamp((mouseX - boxCx) / 240.0f, -1.0f, 1.0f) : 0.12f;
+        const f32 normY = (mouseY >= 0.0f) ? std::clamp((mouseY - headCy) / 210.0f, -1.0f, 1.0f) : 0.0f;
+        bodyYawDeg = 180.0f + normX * 22.0f + std::sin(timeSec * 0.9f) * 2.5f;
+        headYawDeg = normX * 36.0f;
+        headPitchDeg = -normY * 26.0f;
+    }
 
     const glm::mat4 rootMat = glm::rotate(glm::mat4{1.0f}, glm::radians(bodyYawDeg), glm::vec3{0.0f, 1.0f, 0.0f});
     std::array<BbPoseOverride, 1> overrides{{
@@ -5557,14 +5796,14 @@ void Renderer::renderUiPlayerPreview(
     pose.actionAnim = PlayerActionAnim::None;
     pose.swingProgress01 = 0.0f;
     pose.overrides = overrides;
-    evaluateBbPose(playerModel_, pose, playerBoneMatrices_);
+    evaluateBbPose(activeModel, pose, playerBoneMatrices_);
 
     glUseProgram(propProgram_.id());
     glProgramUniformMatrix4fv(propProgram_.id(), locPropViewProj_, 1, GL_FALSE, glm::value_ptr(vp));
     glProgramUniformMatrix4fv(propProgram_.id(), locPropLightViewProj_, 1, GL_FALSE, glm::value_ptr(noShadowMat));
     const glm::vec3 studioSun = glm::normalize(glm::vec3{0.38f, 0.66f, 0.64f});
     glProgramUniform3fv(propProgram_.id(), locPropSunDir_, 1, glm::value_ptr(studioSun));
-    glProgramUniform3f(propProgram_.id(), locPropCameraPos_, 0.0f, 1.02f, 4.15f);
+    glProgramUniform3f(propProgram_.id(), locPropCameraPos_, 0.0f, 1.04f, camDistZ);
     glProgramUniform1f(propProgram_.id(), locPropFogStart_, 1e6f);
     glProgramUniform1f(propProgram_.id(), locPropFogEnd_, 2e6f);
     glProgramUniform1f(propProgram_.id(), locPropTimeSec_, timeSec);
@@ -5580,8 +5819,8 @@ void Renderer::renderUiPlayerPreview(
     if (propSkyLocs_.pointLightCount >= 0) glProgramUniform1i(propProgram_.id(), propSkyLocs_.pointLightCount, 0);
 
     glBindTextureUnit(0, playerTex_.id());
-    for (std::size_t bi = 0U; bi < playerBoneMeshes_.size(); ++bi) {
-        const PropGpuMesh& boneMesh = playerBoneMeshes_[bi];
+    for (std::size_t bi = 0U; bi < activeBoneMeshes.size(); ++bi) {
+        const PropGpuMesh& boneMesh = activeBoneMeshes[bi];
         if (boneMesh.indexCount == 0U) {
             continue;
         }
@@ -5590,8 +5829,32 @@ void Renderer::renderUiPlayerPreview(
         glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(boneMesh.indexCount), GL_UNSIGNED_INT, nullptr);
     }
 
+    // Draw 3D Hairstyle attached to the "head" bone in the UI Preview!
+    if (hairStyleIdx > 0U && hairStyleIdx < kHairStyleCount && hairMeshes_[hairStyleIdx].indexCount > 0U) {
+        if (const i32 headBoneIdx = activeModel.findBone("head");
+            headBoneIdx >= 0 && static_cast<std::size_t>(headBoneIdx) < playerBoneMatrices_.size()) {
+            const PropGpuMesh& hm = hairMeshes_[hairStyleIdx];
+            glBindTextureUnit(0, hairTex_ ? hairTex_.id() : whiteTex_.id());
+            if (locPropTintColor_ >= 0) {
+                glProgramUniform3fv(propProgram_.id(), locPropTintColor_, 1, glm::value_ptr(hairColor));
+            }
+            glProgramUniformMatrix4fv(
+                propProgram_.id(),
+                locPropModel_,
+                1,
+                GL_FALSE,
+                glm::value_ptr(playerBoneMatrices_[static_cast<std::size_t>(headBoneIdx)]));
+            glBindVertexArray(hm.vao.id());
+            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(hm.indexCount), GL_UNSIGNED_INT, nullptr);
+            if (locPropTintColor_ >= 0) {
+                glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
+            }
+            glBindTextureUnit(0, playerTex_.id());
+        }
+    }
+
     // Show back-holstered tools peeking cleanly behind the shoulders in the [E] Character Preview too!
-    if (const i32 torsoBoneIdx = playerModel_.findBone("torso");
+    if (const i32 torsoBoneIdx = activeModel.findBone("torso");
         torsoBoneIdx >= 0 && static_cast<std::size_t>(torsoBoneIdx) < playerBoneMatrices_.size()) {
         renderBackHolsteredTools(
             playerBoneMatrices_[static_cast<std::size_t>(torsoBoneIdx)],
@@ -5602,7 +5865,7 @@ void Renderer::renderUiPlayerPreview(
     // Also render the player's currently held tool/resource right in their hand in the portrait!
     if (heldItem.isTool() || heldItem.isResource()) {
         const std::size_t tIdx = static_cast<std::size_t>(heldItem.tool);
-        const i32 handBoneIdx = playerModel_.findBone("arm_lower_r");
+        const i32 handBoneIdx = activeModel.findBone("arm_lower_r");
         if (tIdx < toolModels_.size() && handBoneIdx >= 0 &&
             static_cast<std::size_t>(handBoneIdx) < playerBoneMatrices_.size()) {
             const ToolGpuModel& tm = toolModels_[tIdx];
@@ -5698,6 +5961,10 @@ void Renderer::renderMenuScreen(int framebufferWidth, int framebufferHeight, con
         pushUiText(uiVerts_, r.x + (r.w - tw) * 0.5f, r.y + (r.h - th) * 0.5f, scale, label, txt);
     };
 
+    std::optional<UiRect> menuPreviewBox{};
+    CharacterProfile menuPreviewProfile{};
+    bool renderMenuPreview3D = false;
+
     if (menu.mode == MenuScreenMode::MainMenu) {
         const MainMenuLayout layout = computeMainMenuLayout(safeW, safeH);
         const UiRect& p = layout.panel;
@@ -5707,14 +5974,17 @@ void Renderer::renderMenuScreen(int framebufferWidth, int framebufferHeight, con
         constexpr f32 kTitleScale = 3.0f;
         const std::string_view title = "VOXEL ENGINE";
         const f32 titleW = measureUiTextWidth(title, kTitleScale);
-        pushUiText(uiVerts_, p.x + (p.w - titleW) * 0.5f, p.y + 32.0f, kTitleScale, title, kUiText);
+        pushUiText(uiVerts_, p.x + (p.w - titleW) * 0.5f, p.y + 30.0f, kTitleScale, title, kUiText);
 
-        constexpr f32 kSubScale = 1.5f;
-        const std::string_view sub = "3D CUBIC VOXEL WORLD";
+        constexpr f32 kSubScale = 1.40f;
+        const std::string sub = menu.activeCharacterLabel.empty()
+            ? std::string("3D CUBIC VOXEL WORLD")
+            : ("ACTIVE SKIN: " + menu.activeCharacterLabel);
         const f32 subW = measureUiTextWidth(sub, kSubScale);
         pushUiText(uiVerts_, p.x + (p.w - subW) * 0.5f, p.y + 68.0f, kSubScale, sub, kUiTextSub);
 
         drawButton(layout.singlePlayerBtn, "SINGLE PLAYER");
+        drawButton(layout.charactersBtn, "CHARACTERS");
         drawButton(layout.multiPlayerBtn, "MULTI PLAYER");
         drawButton(layout.schematicBtn, "SCHEMATIC");
         drawButton(layout.exitBtn, "EXIT");
@@ -5724,15 +5994,20 @@ void Renderer::renderMenuScreen(int framebufferWidth, int framebufferHeight, con
         pushUiRect(uiVerts_, p.x, p.y, p.w, p.h, kUiBg);
         pushUiBorderRect(uiVerts_, p.x, p.y, p.w, p.h, 1.0f, kUiBorder);
 
-        constexpr f32 kTitleScale = 2.25f;
+        const std::string charBtnLabel = menu.activeCharacterLabel.empty()
+            ? std::string("CHARACTER")
+            : ("SKIN: " + menu.activeCharacterLabel);
+        drawButton(layout.changeCharBtn, charBtnLabel, false, true, 1.25f);
+
+        constexpr f32 kTitleScale = 2.15f;
         const std::string_view title = "SINGLE PLAYER";
         const f32 titleW = measureUiTextWidth(title, kTitleScale);
-        pushUiText(uiVerts_, p.x + (p.w - titleW) * 0.5f, p.y + 20.0f, kTitleScale, title, kUiText);
+        pushUiText(uiVerts_, p.x + (p.w - titleW) * 0.5f + 54.0f, p.y + 22.0f, kTitleScale, title, kUiText);
 
         char countBuf[48]{};
         std::snprintf(countBuf, sizeof(countBuf), "%zu SAVED WORLD%s", menu.worldList.size(), menu.worldList.size() == 1U ? "" : "S");
-        const f32 countW = measureUiTextWidth(countBuf, 1.25f);
-        pushUiText(uiVerts_, p.x + p.w - 22.0f - countW, p.y + 28.0f, 1.25f, countBuf, kUiTextSub);
+        const f32 countW = measureUiTextWidth(countBuf, 1.20f);
+        pushUiText(uiVerts_, p.x + p.w - 22.0f - countW, p.y + 30.0f, 1.20f, countBuf, kUiTextSub);
 
         if (menu.worldList.empty()) {
             const UiRect emptyBox{p.x + 22.0f, p.y + 68.0f, p.w - 44.0f, 300.0f};
@@ -5933,9 +6208,180 @@ void Renderer::renderMenuScreen(int framebufferWidth, int framebufferHeight, con
             menu.loadingElapsedSec);
         const f32 sw = measureUiTextWidth(statsBuf, 1.22f);
         pushUiText(uiVerts_, px + (kPanelW - sw) * 0.5f, footY, 1.22f, statsBuf, kUiTextSub);
+    } else if (menu.mode == MenuScreenMode::CharacterSelect) {
+        const CharacterSelectLayout layout = computeCharacterSelectLayout(safeW, safeH);
+        const UiRect& p = layout.panel;
+        pushUiRect(uiVerts_, p.x, p.y, p.w, p.h, kUiBg);
+        pushUiBorderRect(uiVerts_, p.x, p.y, p.w, p.h, 1.0f, kUiBorder);
+
+        const std::string_view title = menu.characterSelectForPlay ? "SELECT CHARACTER" : "CHARACTERS (SKINS)";
+        pushUiText(uiVerts_, p.x + 22.0f, p.y + 18.0f, 2.2f, title, kUiText);
+        const std::string_view sub = "SHARED ACROSS ALL WORLDS";
+        pushUiText(uiVerts_, p.x + p.w - 22.0f - measureUiTextWidth(sub, 1.25f), p.y + 26.0f, 1.25f, sub, kUiTextSub);
+
+        // Left 3D Turntable Stage
+        pushUiRect(uiVerts_, layout.previewBox.x, layout.previewBox.y, layout.previewBox.w, layout.previewBox.h, glm::vec4{0.04f, 0.04f, 0.05f, 0.92f});
+        pushUiBorderRect(uiVerts_, layout.previewBox.x, layout.previewBox.y, layout.previewBox.w, layout.previewBox.h, 1.0f, kUiBorder);
+        drawButton(layout.rotateLeftBtn, "< ROTATE", false, true, 1.4f);
+        drawButton(layout.rotateRightBtn, "ROTATE >", false, true, 1.4f);
+
+        const bool hasSel = (menu.selectedCharacterIndex >= 0 &&
+                             static_cast<std::size_t>(menu.selectedCharacterIndex) < menu.characterList.size());
+        if (hasSel) {
+            menuPreviewProfile = menu.characterList[static_cast<std::size_t>(menu.selectedCharacterIndex)];
+            menuPreviewBox = layout.previewBox;
+            renderMenuPreview3D = true;
+
+            const std::string badge = menuPreviewProfile.name + "  [" + bodyTypeName(menuPreviewProfile.bodyType) + "]";
+            pushUiText(
+                uiVerts_,
+                layout.previewBox.x + (layout.previewBox.w - measureUiTextWidth(badge, 1.35f)) * 0.5f,
+                layout.previewBox.y + layout.previewBox.h - 24.0f,
+                1.35f,
+                badge,
+                kUiText);
+        }
+
+        // Right Character Roster List
+        const std::size_t startIdx = static_cast<std::size_t>(std::max(0, menu.characterListScroll));
+        for (std::size_t i = 0U; i < CharacterSelectLayout::kMaxVisible; ++i) {
+            const std::size_t idx = startIdx + i;
+            const UiRect& r = layout.rows[i];
+            if (idx >= menu.characterList.size()) {
+                pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, glm::vec4{0.05f, 0.05f, 0.06f, 0.40f});
+                pushUiBorderRect(uiVerts_, r.x, r.y, r.w, r.h, 1.0f, glm::vec4{1.0f, 1.0f, 1.0f, 0.08f});
+                continue;
+            }
+            const CharacterProfile& cp = menu.characterList[idx];
+            const bool selected = (static_cast<i32>(idx) == menu.selectedCharacterIndex);
+            const bool hovered = r.contains(menu.mouseX, menu.mouseY);
+            pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, selected ? glm::vec4{0.22f, 0.22f, 0.26f, 0.92f} : (hovered ? kBtnHov : kBtnDef));
+            pushUiBorderRect(uiVerts_, r.x, r.y, r.w, r.h, selected ? 1.8f : 1.0f, selected ? glm::vec4{1.0f, 1.0f, 1.0f, 0.92f} : (hovered ? kBtnBorderHov : kUiBorder));
+            pushUiText(uiVerts_, r.x + 14.0f, r.y + 11.0f, 1.85f, cp.name, kUiText);
+            char detail[96]{};
+            std::snprintf(
+                detail,
+                sizeof(detail),
+                "%s   |   HAIR: %s   |   TOP: %s",
+                bodyTypeName(cp.bodyType),
+                hairStyleName(cp.hairStyleIdx),
+                topStyleName(cp.topStyleIdx));
+            pushUiText(uiVerts_, r.x + 14.0f, r.y + 36.0f, 1.15f, detail, kUiTextSub);
+        }
+
+        drawButton(layout.continueBtn, menu.characterSelectForPlay ? "CONTINUE TO WORLDS" : "USE CHARACTER", hasSel, hasSel, 1.55f);
+        drawButton(layout.createBtn, "CREATE NEW", false, true, 1.60f);
+        drawButton(layout.editBtn, "EDIT", false, hasSel, 1.50f);
+        const bool canDelete = hasSel && menu.characterList.size() > 1U;
+        drawButton(layout.deleteBtn, menu.confirmDeleteCharacter ? "CONFIRM?" : "DELETE", menu.confirmDeleteCharacter, canDelete, 1.45f);
+        drawButton(layout.backBtn, "BACK", false, true, 1.50f);
+    } else if (menu.mode == MenuScreenMode::CharacterCreator) {
+        const CharacterCreatorLayout layout = computeCharacterCreatorLayout(safeW, safeH);
+        const UiRect& p = layout.panel;
+        const CharacterProfile& ep = menu.editingCharacter;
+        pushUiRect(uiVerts_, p.x, p.y, p.w, p.h, kUiBg);
+        pushUiBorderRect(uiVerts_, p.x, p.y, p.w, p.h, 1.0f, kUiBorder);
+
+        pushUiText(uiVerts_, p.x + 20.0f, p.y + 16.0f, 2.15f, "CHARACTER CREATOR", kUiText);
+        const std::string_view hint = "DRAG PREVIEW TO ROTATE 360";
+        pushUiText(uiVerts_, p.x + p.w - 20.0f - measureUiTextWidth(hint, 1.20f), p.y + 24.0f, 1.20f, hint, kUiTextSub);
+
+        // Left Stage: Live 3D Turntable + Name + Male/Female + Randomize
+        pushUiRect(uiVerts_, layout.previewBox.x, layout.previewBox.y, layout.previewBox.w, layout.previewBox.h, glm::vec4{0.04f, 0.04f, 0.05f, 0.92f});
+        pushUiBorderRect(uiVerts_, layout.previewBox.x, layout.previewBox.y, layout.previewBox.w, layout.previewBox.h, 1.0f, kUiBorder);
+        menuPreviewProfile = ep;
+        menuPreviewBox = layout.previewBox;
+        renderMenuPreview3D = true;
+
+        drawButton(layout.rotateLeftBtn, "< SPIN", false, true, 1.30f);
+        drawButton(layout.rotateRightBtn, "SPIN >", false, true, 1.30f);
+
+        pushUiText(uiVerts_, layout.nameBox.x, layout.nameBox.y - 14.0f, 1.15f, "CHARACTER NAME", kUiTextSub);
+        const bool nameAct = menu.creatorNameFocused;
+        pushUiRect(uiVerts_, layout.nameBox.x, layout.nameBox.y, layout.nameBox.w, layout.nameBox.h, kBtnDef);
+        pushUiBorderRect(uiVerts_, layout.nameBox.x, layout.nameBox.y, layout.nameBox.w, layout.nameBox.h, nameAct ? 1.8f : 1.0f, nameAct ? glm::vec4{1.0f, 1.0f, 1.0f, 0.92f} : kUiBorder);
+        const std::string nameDisp = ep.name + (nameAct && (std::fmod(menu.timeSec, 1.0f) < 0.55f) ? "_" : "");
+        pushUiText(uiVerts_, layout.nameBox.x + 10.0f, layout.nameBox.y + 9.0f, 1.65f, nameDisp, kUiText);
+
+        drawButton(layout.maleBtn, "MALE", ep.bodyType == BodyType::Male, true, 1.50f);
+        drawButton(layout.femaleBtn, "FEMALE", ep.bodyType == BodyType::Female, true, 1.50f);
+        drawButton(layout.randomizeBtn, "RANDOMIZE", false, true, 1.55f);
+
+        // Right Customizer Rows (2D Skin/Clothing Layers + 3D Hair)
+        auto drawSwatches = [&](const auto& rects, u8 activeIdx, auto colorFn) {
+            for (std::size_t i = 0; i < rects.size(); ++i) {
+                const UiRect& sr = rects[i];
+                const glm::vec3 c = colorFn(static_cast<u8>(i));
+                const bool sel = (static_cast<u8>(i) == activeIdx);
+                const bool hov = sr.contains(menu.mouseX, menu.mouseY);
+                pushUiRect(uiVerts_, sr.x, sr.y, sr.w, sr.h, glm::vec4{c, 1.0f});
+                pushUiBorderRect(
+                    uiVerts_, sr.x, sr.y, sr.w, sr.h,
+                    sel ? 2.2f : 1.0f,
+                    sel ? glm::vec4{1.0f, 1.0f, 1.0f, 1.0f} : (hov ? kBtnBorderHov : glm::vec4{1.0f, 1.0f, 1.0f, 0.30f}));
+            }
+        };
+
+        auto drawStyleSelector = [&](f32 labelY, const char* label, const UiRect& prevB, const UiRect& nextB, const char* valText) {
+            pushUiText(uiVerts_, prevB.x, labelY, 1.25f, label, kUiTextSub);
+            drawButton(prevB, "<", false, true, 1.5f);
+            drawButton(nextB, ">", false, true, 1.5f);
+            const UiRect mid{prevB.x + prevB.w + 4.0f, prevB.y, (nextB.x - (prevB.x + prevB.w)) - 8.0f, prevB.h};
+            pushUiRect(uiVerts_, mid.x, mid.y, mid.w, mid.h, glm::vec4{0.05f, 0.05f, 0.06f, 0.85f});
+            pushUiBorderRect(uiVerts_, mid.x, mid.y, mid.w, mid.h, 1.0f, kUiBorder);
+            const f32 tw = measureUiTextWidth(valText, 1.32f);
+            pushUiText(uiVerts_, mid.x + (mid.w - tw) * 0.5f, mid.y + 9.0f, 1.32f, valText, kUiText);
+        };
+
+        // Row 0: Skin Tone
+        pushUiText(uiVerts_, layout.skinSwatches[0].x, layout.skinSwatches[0].y - 18.0f, 1.25f, "SKIN TONE (2D BASE LAYER)", kUiTextSub);
+        drawSwatches(layout.skinSwatches, ep.skinToneIdx, skinToneColor);
+
+        // Row 1: Eyes
+        drawStyleSelector(layout.eyePrevBtn.y - 16.0f, "FACE & EYES (2D LAYER)", layout.eyePrevBtn, layout.eyeNextBtn, eyeStyleName(ep.eyeStyleIdx));
+        drawSwatches(layout.eyeSwatches, ep.eyeColorIdx, eyeColorRgb);
+
+        // Row 2: 3D Hair
+        drawStyleSelector(layout.hairPrevBtn.y - 16.0f, "HAIRSTYLE (3D MODEL)", layout.hairPrevBtn, layout.hairNextBtn, hairStyleName(ep.hairStyleIdx));
+        drawSwatches(layout.hairSwatches, ep.hairColorIdx, hairColorRgb);
+
+        // Row 3: 2D Top
+        drawStyleSelector(layout.topPrevBtn.y - 16.0f, "SHIRT / TOP (2D LAYER)", layout.topPrevBtn, layout.topNextBtn, topStyleName(ep.topStyleIdx));
+        drawSwatches(layout.topSwatches, ep.topColorIdx, clothColorRgb);
+
+        // Row 4: 2D Bottom
+        drawStyleSelector(layout.bottomPrevBtn.y - 16.0f, "PANTS / BOTTOM (2D LAYER)", layout.bottomPrevBtn, layout.bottomNextBtn, bottomStyleName(ep.bottomStyleIdx));
+        drawSwatches(layout.bottomSwatches, ep.bottomColorIdx, clothColorRgb);
+
+        // Row 5: 2D Footwear
+        drawStyleSelector(layout.bootsPrevBtn.y - 16.0f, "FOOTWEAR (2D LAYER)", layout.bootsPrevBtn, layout.bootsNextBtn, bootsStyleName(ep.bootsStyleIdx));
+        drawSwatches(layout.bootsSwatches, ep.bootsColorIdx, clothColorRgb);
+
+        // Row 6: 2D Accessories
+        drawStyleSelector(layout.accPrevBtn.y - 16.0f, "ACCESSORIES (2D OVERLAY)", layout.accPrevBtn, layout.accNextBtn, accessoryStyleName(ep.accessoryIdx));
+
+        drawButton(layout.saveBtn, "SAVE CHARACTER", true, true, 1.70f);
+        drawButton(layout.cancelBtn, "CANCEL", false, true, 1.70f);
     }
 
     flushUiVerts(safeW, safeH);
+
+    // Draw Live 3D Turntable Character Preview on top of the preview stage panel!
+    if (renderMenuPreview3D && menuPreviewBox.has_value()) {
+        renderUiPlayerPreview(
+            safeW,
+            safeH,
+            *menuPreviewBox,
+            menu.mouseX,
+            menu.mouseY,
+            menu.timeSec,
+            HotbarItem{},
+            {},
+            menuPreviewProfile.bodyType,
+            menuPreviewProfile.hairStyleIdx,
+            hairColorRgb(menuPreviewProfile.hairColorIdx),
+            menu.previewYawDeg);
+    }
 }
 
 void Renderer::renderHud(
@@ -6582,7 +7028,7 @@ void Renderer::renderHud(
             pushUiText(uiVerts_, stamX + 6.0f, barY + 4.0f, 1.05f, sBuf, glm::vec4{0.04f, 0.04f, 0.05f, 0.95f});
             pushUiText(uiVerts_, stamX + 5.0f, barY + 3.0f, 1.05f, sBuf, kUiText);
 
-            const std::string_view hint = "LMB HOLD: REEL  |  TURN OPPOSITE TO TIRE FISH  |  RMB: RELEASE";
+            const std::string_view hint = "LMB HOLD: REEL  |  TURN OPPOSITE TO BRAKE & TIRE FISH";
             const f32 htw = measureUiTextWidth(hint, 0.95f);
             pushUiText(uiVerts_, cx - htw * 0.5f, py + kPanH - 17.0f, 0.95f, hint, kUiTextSub);
         }
@@ -7246,7 +7692,10 @@ void Renderer::renderHud(
                 pauseOverlay.mouseY,
                 pauseOverlay.timeSec,
                 playerState.heldItem,
-                playerState.backHolster);
+                playerState.backHolster,
+                playerState.bodyType,
+                playerState.hairStyleIdx,
+                playerState.hairColor);
         }
         if (!uiToolIcons_.empty()) {
             renderUiToolIcons(framebufferWidth, framebufferHeight, uiToolIcons_);
@@ -7697,6 +8146,173 @@ void Renderer::renderHud(
     }
 
     flushUiVerts(framebufferWidth, framebufferHeight);
+
+    // Fullscreen Monochrome World Map Overlay ([M])
+    if (pauseOverlay.mode == MenuScreenMode::None && pauseOverlay.worldMapOpen) {
+        const f32 fbW = static_cast<f32>(framebufferWidth);
+        const f32 fbH = static_cast<f32>(framebufferHeight);
+        const f32 mapSize = std::clamp(std::min(fbW - 100.0f, fbH - 130.0f), 260.0f, 680.0f);
+        const f32 pad = 16.0f;
+        const f32 headerH = 34.0f;
+        const f32 footerH = 26.0f;
+        const f32 panelW = mapSize + pad * 2.0f;
+        const f32 panelH = mapSize + headerH + footerH + pad * 2.0f;
+        const f32 panelX = std::floor((fbW - panelW) * 0.5f);
+        const f32 panelY = std::floor((fbH - panelH) * 0.5f);
+        const f32 mapX = panelX + pad;
+        const f32 mapY = panelY + pad + headerH;
+
+        // 1) Backdrop dim + outer monochrome panel
+        uiVerts_.clear();
+        pushUiRect(uiVerts_, 0.0f, 0.0f, fbW, fbH, glm::vec4{0.0f, 0.0f, 0.0f, 0.42f});
+        pushUiRect(uiVerts_, panelX, panelY, panelW, panelH, kUiBg);
+        pushUiBorderRect(uiVerts_, panelX, panelY, panelW, panelH, 1.0f, kUiBorder);
+        pushUiRect(uiVerts_, mapX, mapY, mapSize, mapSize, glm::vec4{0.04f, 0.05f, 0.06f, 0.96f});
+        flushUiVerts(framebufferWidth, framebufferHeight);
+
+        // 2) Upload & render terrain hillshade texture if ready
+        const i32 cells = pauseOverlay.worldMapCells;
+        const std::size_t expectedPx = (cells > 0)
+            ? static_cast<std::size_t>(cells) * static_cast<std::size_t>(cells)
+            : 0U;
+        if (cells > 0 && pauseOverlay.worldMapColors.size() == expectedPx) {
+            if (worldMapTex_.id() == 0U || worldMapTexCells_ != cells) {
+                worldMapTex_ = gl::createTexture(GL_TEXTURE_2D);
+                glTextureStorage2D(worldMapTex_.id(), 1, GL_RGBA8, cells, cells);
+                glTextureParameteri(worldMapTex_.id(), GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTextureParameteri(worldMapTex_.id(), GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                glTextureParameteri(worldMapTex_.id(), GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTextureParameteri(worldMapTex_.id(), GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                worldMapTexCells_ = cells;
+                worldMapUploadedData_ = nullptr;
+            }
+            const bool needsUpload =
+                (worldMapUploadedData_ != pauseOverlay.worldMapColors.data()) ||
+                (worldMapUploadedOrigin_ != pauseOverlay.worldMapOriginXZ) ||
+                (worldMapUploadedBpc_ != pauseOverlay.worldMapBlocksPerCell);
+            if (needsUpload) {
+                worldMapRgbaScratch_.resize(expectedPx * 4U);
+                for (std::size_t i = 0U; i < expectedPx; ++i) {
+                    const glm::vec4& c = pauseOverlay.worldMapColors[i];
+                    worldMapRgbaScratch_[i * 4U + 0U] = static_cast<u8>(std::clamp(c.r, 0.0f, 1.0f) * 255.0f + 0.5f);
+                    worldMapRgbaScratch_[i * 4U + 1U] = static_cast<u8>(std::clamp(c.g, 0.0f, 1.0f) * 255.0f + 0.5f);
+                    worldMapRgbaScratch_[i * 4U + 2U] = static_cast<u8>(std::clamp(c.b, 0.0f, 1.0f) * 255.0f + 0.5f);
+                    worldMapRgbaScratch_[i * 4U + 3U] = 255U;
+                }
+                glTextureSubImage2D(
+                    worldMapTex_.id(),
+                    0,
+                    0,
+                    0,
+                    cells,
+                    cells,
+                    GL_RGBA,
+                    GL_UNSIGNED_BYTE,
+                    worldMapRgbaScratch_.data());
+                worldMapUploadedData_ = pauseOverlay.worldMapColors.data();
+                worldMapUploadedOrigin_ = pauseOverlay.worldMapOriginXZ;
+                worldMapUploadedBpc_ = pauseOverlay.worldMapBlocksPerCell;
+            }
+
+            uiVerts_.clear();
+            pushUiTexturedQuad(
+                uiVerts_,
+                glm::vec2{mapX, mapY},
+                glm::vec2{mapX + mapSize, mapY},
+                glm::vec2{mapX + mapSize, mapY + mapSize},
+                glm::vec2{mapX, mapY + mapSize},
+                glm::vec2{0.0f, 0.0f},
+                glm::vec2{1.0f, 0.0f},
+                glm::vec2{1.0f, 1.0f},
+                glm::vec2{0.0f, 1.0f},
+                glm::vec4{1.0f, 1.0f, 1.0f, 1.0f});
+            flushUiVerts(framebufferWidth, framebufferHeight, worldMapTex_.id());
+        }
+
+        // 3) Crisp map frame, subtle grid, compass labels, player heading marker, header & footer
+        uiVerts_.clear();
+        pushUiBorderRect(uiVerts_, mapX, mapY, mapSize, mapSize, 1.0f, kUiBorder);
+
+        // Subtle 4x4 grid lines over the map
+        const glm::vec4 gridCol{1.0f, 1.0f, 1.0f, 0.10f};
+        for (i32 g = 1; g < 4; ++g) {
+            const f32 frac = static_cast<f32>(g) * 0.25f;
+            pushUiRect(uiVerts_, mapX + mapSize * frac, mapY, 1.0f, mapSize, gridCol);
+            pushUiRect(uiVerts_, mapX, mapY + mapSize * frac, mapSize, 1.0f, gridCol);
+        }
+
+        // Cardinal compass labels inside map rim
+        pushUiText(uiVerts_, mapX + mapSize * 0.5f - 4.0f, mapY + 6.0f, 1.35f, "N", kUiText);
+        pushUiText(uiVerts_, mapX + mapSize * 0.5f - 4.0f, mapY + mapSize - 16.0f, 1.35f, "S", kUiTextSub);
+        pushUiText(uiVerts_, mapX + 7.0f, mapY + mapSize * 0.5f - 5.0f, 1.35f, "W", kUiTextSub);
+        pushUiText(uiVerts_, mapX + mapSize - 15.0f, mapY + mapSize * 0.5f - 5.0f, 1.35f, "E", kUiTextSub);
+
+        // Player position & look direction arrow (+X right, +Z down)
+        if (cells > 0 && pauseOverlay.worldMapBlocksPerCell > 0.0f) {
+            const f32 spanMeters = static_cast<f32>(cells) * pauseOverlay.worldMapBlocksPerCell;
+            const glm::vec2 uv = (pauseOverlay.worldMapPlayerXZ - pauseOverlay.worldMapOriginXZ) / spanMeters;
+            if (uv.x >= 0.0f && uv.x <= 1.0f && uv.y >= 0.0f && uv.y <= 1.0f) {
+                const glm::vec2 p{mapX + uv.x * mapSize, mapY + uv.y * mapSize};
+                const f32 yawRad = glm::radians(pauseOverlay.worldMapPlayerYawDeg);
+                const glm::vec2 dir{std::cos(yawRad), std::sin(yawRad)};
+                const glm::vec2 perp{-dir.y, dir.x};
+                const glm::vec2 tip = p + dir * 9.5f;
+                const glm::vec2 tailL = p - dir * 5.5f - perp * 5.5f;
+                const glm::vec2 tailR = p - dir * 5.5f + perp * 5.5f;
+                const glm::vec2 notch = p - dir * 2.2f;
+                // Dark outline + crisp white chevron
+                const glm::vec4 outlineCol{0.02f, 0.02f, 0.03f, 0.92f};
+                pushUiThickSegment(uiVerts_, tip, tailL, 3.0f, outlineCol);
+                pushUiThickSegment(uiVerts_, tip, tailR, 3.0f, outlineCol);
+                pushUiThickSegment(uiVerts_, tailL, notch, 2.5f, outlineCol);
+                pushUiThickSegment(uiVerts_, tailR, notch, 2.5f, outlineCol);
+                uiVerts_.push_back(UiVertex{tip, kUiText});
+                uiVerts_.push_back(UiVertex{tailL, kUiText});
+                uiVerts_.push_back(UiVertex{notch, kUiText});
+                uiVerts_.push_back(UiVertex{tip, kUiText});
+                uiVerts_.push_back(UiVertex{notch, kUiText});
+                uiVerts_.push_back(UiVertex{tailR, kUiText});
+            }
+        }
+
+        // Header bar: Title + Player Coordinates + Scale span
+        pushUiText(uiVerts_, mapX, panelY + pad + 8.0f, 1.80f, "WORLD MAP", kUiText);
+        const f32 activeBpc = (pauseOverlay.worldMapViewBlocksPerCell > 0.0f)
+            ? pauseOverlay.worldMapViewBlocksPerCell
+            : 8.0f;
+        const i32 viewSpanM = static_cast<i32>(std::lround(192.0f * activeBpc));
+        char mapInfo[128]{};
+        std::snprintf(
+            mapInfo,
+            sizeof(mapInfo),
+            "X: %.0f  Z: %.0f  |  %s  |  %dM%s",
+            pauseOverlay.worldMapPlayerXZ.x,
+            pauseOverlay.worldMapPlayerXZ.y,
+            biomeName(hudBiome),
+            viewSpanM,
+            pauseOverlay.worldMapBuilding ? "  (SCANNING...)" : "");
+        const f32 infoW = measureUiTextWidth(mapInfo, 1.15f);
+        pushUiText(uiVerts_, mapX + mapSize - infoW, panelY + pad + 11.0f, 1.15f, mapInfo, kUiTextSub);
+
+        // Footer bar: Controls hint + Scale bar
+        const f32 footerY = mapY + mapSize + 10.0f;
+        pushUiText(uiVerts_, mapX, footerY, 1.15f, "[SCROLL] ZOOM   [M / ESC] CLOSE", kUiTextSub);
+
+        // 1/4-map scale bar on bottom-right
+        const f32 barPx = mapSize * 0.25f;
+        const i32 barMeters = static_cast<i32>(std::lround(static_cast<f32>(viewSpanM) * 0.25f));
+        char scaleBuf[32]{};
+        std::snprintf(scaleBuf, sizeof(scaleBuf), "%d M", barMeters);
+        const f32 scaleTextW = measureUiTextWidth(scaleBuf, 1.10f);
+        const f32 barX = mapX + mapSize - barPx;
+        const f32 barY = footerY + 5.0f;
+        pushUiRect(uiVerts_, barX, barY, barPx, 2.0f, kUiText);
+        pushUiRect(uiVerts_, barX, barY - 3.0f, 2.0f, 8.0f, kUiText);
+        pushUiRect(uiVerts_, barX + barPx - 2.0f, barY - 3.0f, 2.0f, 8.0f, kUiText);
+        pushUiText(uiVerts_, barX - scaleTextW - 8.0f, footerY + 1.0f, 1.10f, scaleBuf, kUiTextSub);
+
+        flushUiVerts(framebufferWidth, framebufferHeight);
+    }
 
     // Floating 3D tool / resource / scaffold icon attached to cursor on top of everything when dragging
     if ((pauseOverlay.mode == MenuScreenMode::CreativeInventory ||

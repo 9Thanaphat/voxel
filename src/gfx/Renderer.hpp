@@ -9,6 +9,7 @@
 #include "gfx/GlHandle.hpp"
 #include "gfx/SkySystem.hpp"
 #include "world/Blueprint.hpp"
+#include "world/CharacterProfile.hpp"
 #include "world/ChunkMesher.hpp"
 #include "world/ChunkWorld.hpp"
 #include "world/FishSystem.hpp"
@@ -68,6 +69,8 @@ enum class MenuScreenMode : u8 {
     MultiPlayer = 10,
     DeadRespawn = 11,
     SurvivalInventory = 12,
+    CharacterSelect = 13,
+    CharacterCreator = 14,
 };
 
 struct UiRect {
@@ -84,6 +87,7 @@ struct UiRect {
 struct MainMenuLayout {
     UiRect panel{};
     UiRect singlePlayerBtn{};
+    UiRect charactersBtn{};
     UiRect multiPlayerBtn{};
     UiRect schematicBtn{};
     UiRect exitBtn{};
@@ -92,11 +96,60 @@ struct MainMenuLayout {
 struct SinglePlayerLayout {
     static constexpr std::size_t kMaxVisible = 5U;
     UiRect panel{};
+    UiRect changeCharBtn{};
     std::array<UiRect, kMaxVisible> rows{};
     UiRect playBtn{};
     UiRect createBtn{};
     UiRect deleteBtn{};
     UiRect backBtn{};
+};
+
+struct CharacterSelectLayout {
+    static constexpr std::size_t kMaxVisible = 5U;
+    UiRect panel{};
+    UiRect previewBox{};
+    UiRect rotateLeftBtn{};
+    UiRect rotateRightBtn{};
+    std::array<UiRect, kMaxVisible> rows{};
+    UiRect continueBtn{};
+    UiRect createBtn{};
+    UiRect editBtn{};
+    UiRect deleteBtn{};
+    UiRect backBtn{};
+};
+
+struct CharacterCreatorLayout {
+    UiRect panel{};
+    UiRect previewBox{};
+    UiRect rotateLeftBtn{};
+    UiRect rotateRightBtn{};
+    UiRect nameBox{};
+    UiRect maleBtn{};
+    UiRect femaleBtn{};
+    UiRect randomizeBtn{};
+
+    // Right-hand customizer controls (7 rows)
+    std::array<UiRect, kSkinToneCount> skinSwatches{};
+    UiRect eyePrevBtn{};
+    UiRect eyeNextBtn{};
+    std::array<UiRect, kEyeColorCount> eyeSwatches{};
+    UiRect hairPrevBtn{};
+    UiRect hairNextBtn{};
+    std::array<UiRect, kHairColorCount> hairSwatches{};
+    UiRect topPrevBtn{};
+    UiRect topNextBtn{};
+    std::array<UiRect, kClothColorCount> topSwatches{};
+    UiRect bottomPrevBtn{};
+    UiRect bottomNextBtn{};
+    std::array<UiRect, kClothColorCount> bottomSwatches{};
+    UiRect bootsPrevBtn{};
+    UiRect bootsNextBtn{};
+    std::array<UiRect, kClothColorCount> bootsSwatches{};
+    UiRect accPrevBtn{};
+    UiRect accNextBtn{};
+
+    UiRect saveBtn{};
+    UiRect cancelBtn{};
 };
 
 struct CreateWorldLayout {
@@ -231,6 +284,28 @@ struct MenuUiState {
     std::string_view consoleInput{};
     std::vector<std::string> consoleLog{};
     f32 consoleLogVisibleSec = 0.0f;
+
+    // Fullscreen World Map ([M])
+    bool worldMapOpen = false;
+    bool worldMapBuilding = false;
+    i32 worldMapCells = 0;
+    f32 worldMapBlocksPerCell = 8.0f;     // Scale of the cached image
+    f32 worldMapViewBlocksPerCell = 8.0f; // Requested zoom (may differ while rebuilding)
+    glm::vec2 worldMapOriginXZ{0.0f};     // World XZ of cell (0, 0)
+    std::span<const glm::vec4> worldMapColors{};
+    glm::vec2 worldMapPlayerXZ{0.0f};
+    f32 worldMapPlayerYawDeg = 0.0f;
+
+    // Global Character Select & Character Creator state
+    std::string activeCharacterLabel{};
+    std::vector<CharacterProfile> characterList{};
+    i32 selectedCharacterIndex = 0;
+    i32 characterListScroll = 0;
+    bool confirmDeleteCharacter = false;
+    bool characterSelectForPlay = true; // true = SinglePlayer flow ("CONTINUE TO WORLDS"), false = MainMenu ("DONE")
+    CharacterProfile editingCharacter{};
+    f32 previewYawDeg = 180.0f;
+    bool creatorNameFocused = false;
 };
 
 struct SurvivalInventoryLayout {
@@ -366,25 +441,26 @@ struct ArchitectToolbarLayout {
 [[nodiscard]] inline MainMenuLayout computeMainMenuLayout(int fbW, int fbH) noexcept {
     const f32 cx = static_cast<f32>(fbW) * 0.5f;
     const f32 cy = static_cast<f32>(fbH) * 0.5f;
-    constexpr f32 kPanelW = 380.0f;
-    constexpr f32 kPanelH = 368.0f;
-    constexpr f32 kBtnW = 268.0f;
-    constexpr f32 kBtnH = 46.0f;
+    constexpr f32 kPanelW = 400.0f;
+    constexpr f32 kPanelH = 426.0f;
+    constexpr f32 kBtnW = 282.0f;
+    constexpr f32 kBtnH = 44.0f;
     const f32 px = cx - kPanelW * 0.5f;
     const f32 py = cy - kPanelH * 0.5f;
     const f32 bx = cx - kBtnW * 0.5f;
     return MainMenuLayout{
         UiRect{px, py, kPanelW, kPanelH},
-        UiRect{bx, py + 110.0f, kBtnW, kBtnH},
+        UiRect{bx, py + 114.0f, kBtnW, kBtnH},
         UiRect{bx, py + 170.0f, kBtnW, kBtnH},
-        UiRect{bx, py + 230.0f, kBtnW, kBtnH},
-        UiRect{bx, py + 290.0f, kBtnW, kBtnH},
+        UiRect{bx, py + 226.0f, kBtnW, kBtnH},
+        UiRect{bx, py + 282.0f, kBtnW, kBtnH},
+        UiRect{bx, py + 338.0f, kBtnW, kBtnH},
     };
 }
 
 [[nodiscard]] inline SinglePlayerLayout computeSinglePlayerLayout(int fbW, int fbH) noexcept {
-    constexpr f32 kPanelW = 660.0f;
-    constexpr f32 kPanelH = 486.0f;
+    constexpr f32 kPanelW = 680.0f;
+    constexpr f32 kPanelH = 500.0f;
     constexpr f32 kPad = 22.0f;
     constexpr f32 kRowH = 58.0f;
     constexpr f32 kRowGap = 8.0f;
@@ -393,10 +469,11 @@ struct ArchitectToolbarLayout {
 
     SinglePlayerLayout out{};
     out.panel = UiRect{px, py, kPanelW, kPanelH};
+    out.changeCharBtn = UiRect{px + kPad, py + 16.0f, 224.0f, 34.0f};
     for (std::size_t i = 0; i < SinglePlayerLayout::kMaxVisible; ++i) {
         out.rows[i] = UiRect{
             px + kPad,
-            py + 68.0f + static_cast<f32>(i) * (kRowH + kRowGap),
+            py + 72.0f + static_cast<f32>(i) * (kRowH + kRowGap),
             kPanelW - kPad * 2.0f,
             kRowH,
         };
@@ -409,6 +486,100 @@ struct ArchitectToolbarLayout {
     out.createBtn = UiRect{px + kPad + halfW + 10.0f, btnY1, halfW, 40.0f};
     out.deleteBtn = UiRect{px + kPad, btnY2, halfW, 38.0f};
     out.backBtn   = UiRect{px + kPad + halfW + 10.0f, btnY2, halfW, 38.0f};
+    return out;
+}
+
+[[nodiscard]] inline CharacterSelectLayout computeCharacterSelectLayout(int fbW, int fbH) noexcept {
+    constexpr f32 kPanelW = 860.0f;
+    constexpr f32 kPanelH = 548.0f;
+    constexpr f32 kPad = 22.0f;
+    constexpr f32 kStageW = 300.0f;
+    const f32 px = (static_cast<f32>(fbW) - kPanelW) * 0.5f;
+    const f32 py = (static_cast<f32>(fbH) - kPanelH) * 0.5f;
+
+    CharacterSelectLayout out{};
+    out.panel = UiRect{px, py, kPanelW, kPanelH};
+    out.previewBox = UiRect{px + kPad, py + 64.0f, kStageW, 396.0f};
+    out.rotateLeftBtn  = UiRect{px + kPad, py + 470.0f, (kStageW - 10.0f) * 0.5f, 36.0f};
+    out.rotateRightBtn = UiRect{px + kPad + (kStageW - 10.0f) * 0.5f + 10.0f, py + 470.0f, (kStageW - 10.0f) * 0.5f, 36.0f};
+
+    const f32 rx = px + kPad + kStageW + 18.0f;
+    const f32 rw = kPanelW - kPad * 2.0f - kStageW - 18.0f;
+    constexpr f32 kRowH = 58.0f;
+    constexpr f32 kRowGap = 8.0f;
+    for (std::size_t i = 0; i < CharacterSelectLayout::kMaxVisible; ++i) {
+        out.rows[i] = UiRect{rx, py + 64.0f + static_cast<f32>(i) * (kRowH + kRowGap), rw, kRowH};
+    }
+
+    const f32 btnY1 = py + kPanelH - 106.0f;
+    const f32 btnY2 = py + kPanelH - 56.0f;
+    const f32 halfW = (rw - 10.0f) * 0.5f;
+    const f32 thirdW = (rw - 20.0f) / 3.0f;
+    out.continueBtn = UiRect{rx, btnY1, halfW, 42.0f};
+    out.createBtn   = UiRect{rx + halfW + 10.0f, btnY1, halfW, 42.0f};
+    out.editBtn     = UiRect{rx, btnY2, thirdW, 38.0f};
+    out.deleteBtn   = UiRect{rx + thirdW + 10.0f, btnY2, thirdW, 38.0f};
+    out.backBtn     = UiRect{rx + (thirdW + 10.0f) * 2.0f, btnY2, thirdW, 38.0f};
+    return out;
+}
+
+[[nodiscard]] inline CharacterCreatorLayout computeCharacterCreatorLayout(int fbW, int fbH) noexcept {
+    constexpr f32 kPanelW = 940.0f;
+    constexpr f32 kPanelH = 604.0f;
+    constexpr f32 kPad = 20.0f;
+    constexpr f32 kStageW = 300.0f;
+    const f32 px = (static_cast<f32>(fbW) - kPanelW) * 0.5f;
+    const f32 py = (static_cast<f32>(fbH) - kPanelH) * 0.5f;
+
+    CharacterCreatorLayout out{};
+    out.panel = UiRect{px, py, kPanelW, kPanelH};
+    out.previewBox = UiRect{px + kPad, py + 58.0f, kStageW, 344.0f};
+    const f32 halfStage = (kStageW - 10.0f) * 0.5f;
+    out.rotateLeftBtn  = UiRect{px + kPad, py + 410.0f, halfStage, 30.0f};
+    out.rotateRightBtn = UiRect{px + kPad + halfStage + 10.0f, py + 410.0f, halfStage, 30.0f};
+    out.nameBox        = UiRect{px + kPad, py + 462.0f, kStageW, 34.0f};
+    out.maleBtn        = UiRect{px + kPad, py + 506.0f, halfStage, 34.0f};
+    out.femaleBtn      = UiRect{px + kPad + halfStage + 10.0f, py + 506.0f, halfStage, 34.0f};
+    out.randomizeBtn   = UiRect{px + kPad, py + 550.0f, kStageW, 36.0f};
+
+    const f32 rx = px + kPad + kStageW + 20.0f;
+    const f32 rw = kPanelW - kPad * 2.0f - kStageW - 20.0f;
+
+    auto layoutSwatches = [](auto& arr, f32 sx, f32 sy, f32 sw, f32 sh, f32 gap) noexcept {
+        for (std::size_t i = 0; i < arr.size(); ++i) {
+            arr[i] = UiRect{sx + static_cast<f32>(i) * (sw + gap), sy, sw, sh};
+        }
+    };
+
+    // Row 0: Skin Tone (8 swatches)
+    layoutSwatches(out.skinSwatches, rx, py + 80.0f, 36.0f, 24.0f, 6.0f);
+
+    // Helper for Style Selector (< VALUE >) + Color Swatches on right
+    auto layoutRow = [&](f32 rowY, UiRect& prevB, UiRect& nextB) noexcept {
+        prevB = UiRect{rx, rowY, 32.0f, 30.0f};
+        nextB = UiRect{rx + 216.0f, rowY, 32.0f, 30.0f};
+    };
+
+    layoutRow(py + 132.0f, out.eyePrevBtn, out.eyeNextBtn);
+    layoutSwatches(out.eyeSwatches, rx + 260.0f, py + 135.0f, 28.0f, 24.0f, 5.0f);
+
+    layoutRow(py + 196.0f, out.hairPrevBtn, out.hairNextBtn);
+    layoutSwatches(out.hairSwatches, rx + 260.0f, py + 199.0f, 21.0f, 24.0f, 4.0f);
+
+    layoutRow(py + 260.0f, out.topPrevBtn, out.topNextBtn);
+    layoutSwatches(out.topSwatches, rx + 260.0f, py + 263.0f, 21.0f, 24.0f, 4.0f);
+
+    layoutRow(py + 324.0f, out.bottomPrevBtn, out.bottomNextBtn);
+    layoutSwatches(out.bottomSwatches, rx + 260.0f, py + 327.0f, 21.0f, 24.0f, 4.0f);
+
+    layoutRow(py + 388.0f, out.bootsPrevBtn, out.bootsNextBtn);
+    layoutSwatches(out.bootsSwatches, rx + 260.0f, py + 391.0f, 21.0f, 24.0f, 4.0f);
+
+    layoutRow(py + 452.0f, out.accPrevBtn, out.accNextBtn);
+
+    const f32 halfAct = (rw - 12.0f) * 0.5f;
+    out.saveBtn   = UiRect{rx, py + 542.0f, halfAct, 44.0f};
+    out.cancelBtn = UiRect{rx + halfAct + 12.0f, py + 542.0f, halfAct, 44.0f};
     return out;
 }
 
@@ -796,6 +967,11 @@ struct PlayerRenderState {
     glm::vec3 combatFeedbackColor{1.0f, 0.90f, 0.36f};
     CombatAnimPose combatPose{};
     FishingRenderState fishing{};
+
+    // Active global character appearance (Male/Female rig + 3D head-attached hair!)
+    BodyType bodyType = BodyType::Male;
+    u8 hairStyleIdx = 1U;
+    glm::vec3 hairColor{0.32f, 0.21f, 0.14f};
 };
 
 struct PropGpuMesh {
@@ -851,6 +1027,9 @@ public:
     [[nodiscard]] WaterGpuMesh uploadWaterMesh(const WaterMeshData& meshData) const;
     void updateDynamicWaterMesh(const WaterMeshData& meshData);
 
+    /// Uploads a freshly composited 64x64 RGBA8 2D layered character skin directly into `playerTex_` (DSA).
+    void updatePlayerSkinTexture(std::span<const u8> rgba64x64) noexcept;
+
     /// Uploads a 64x64 R8 mask of which (cx, cz) near chunk columns are currently loaded on GPU.
     void updateLoadedColumnMask(const std::array<u8, 64U * 64U>& mask, ColumnCoord origin) const noexcept;
 
@@ -898,7 +1077,7 @@ public:
     [[nodiscard]] bool hasLastRodTipWorldPos() const noexcept { return hasLastRodTipWorldPos_; }
 
 private:
-    void flushUiVerts(int framebufferWidth, int framebufferHeight);
+    void flushUiVerts(int framebufferWidth, int framebufferHeight, GLuint textureId = 0U);
 
     struct UiToolIconDraw {
         glm::vec2 center{0.0f};
@@ -916,7 +1095,11 @@ private:
         f32 mouseY,
         f32 timeSec,
         const HotbarItem& heldItem,
-        const std::array<BackHolsterSlotRender, 2>& backHolster);
+        const std::array<BackHolsterSlotRender, 2>& backHolster,
+        BodyType bodyType = BodyType::Male,
+        u8 hairStyleIdx = 1U,
+        const glm::vec3& hairColor = glm::vec3{0.32f, 0.21f, 0.14f},
+        std::optional<f32> overrideYawDeg = std::nullopt);
     void renderBackHolsteredTools(
         const glm::mat4& torsoMat,
         const std::array<BackHolsterSlotRender, 2>& backHolster,
@@ -1127,8 +1310,12 @@ private:
     std::array<gl::Texture, 10> firewoodTextures_{};
     BbModelData playerModel_{};
     std::vector<PropGpuMesh> playerBoneMeshes_{};
+    BbModelData playerFemaleModel_{};
+    std::vector<PropGpuMesh> playerFemaleBoneMeshes_{};
     std::vector<glm::mat4> playerBoneMatrices_{};
     gl::Texture playerTex_;
+    std::array<PropGpuMesh, kHairStyleCount> hairMeshes_{};
+    gl::Texture hairTex_;
     BbModelData skeletonModel_{};
     std::vector<PropGpuMesh> skeletonBoneMeshes_{};
     std::vector<glm::vec3> skeletonBoneLocalCenter_{};
@@ -1168,6 +1355,10 @@ private:
     std::array<std::vector<GroundPropGpuInstance>, 4> flintInstances_{};
     std::array<std::vector<GroundPropGpuInstance>, 4> copperBitInstances_{};
     std::array<std::vector<GroundPropGpuInstance>, 4> stickInstances_{};
+    // 6 Volumetric 3D Marine Coral Reef & Benthos Props (BrainCoral, TableCoral, TubeSponge, GiantClam, SeaUrchin, Starfish)
+    std::array<gl::Texture, 6> reefPropTex_{};
+    std::array<InstancedTreeMesh, 6> reefPropMeshes_{};
+    std::array<std::vector<GroundPropGpuInstance>, 6> reefPropInstances_{};
     GLint locGroundPropViewProj_ = -1;
     GLint locGroundPropLightViewProj_ = -1;
     GLint locGroundPropSunDir_ = -1;
@@ -1196,6 +1387,12 @@ private:
     std::vector<DebugLineVertex> fishingLineVerts_;
     std::vector<UiToolIconDraw> uiToolIcons_;
     gl::Texture whiteTex_;
+    gl::Texture worldMapTex_;
+    i32 worldMapTexCells_ = 0;
+    const glm::vec4* worldMapUploadedData_ = nullptr;
+    glm::vec2 worldMapUploadedOrigin_{0.0f};
+    f32 worldMapUploadedBpc_ = 0.0f;
+    std::vector<u8> worldMapRgbaScratch_;
 
     GLint locViewProj_ = -1;
     GLint locLightViewProj_ = -1;

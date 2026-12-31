@@ -69,6 +69,8 @@ private:
         MultiPlayer = 10,
         DeadRespawn = 11,
         SurvivalInventory = 12,
+        CharacterSelect = 13,
+        CharacterCreator = 14,
     };
 
     enum class CameraMode : u8 {
@@ -94,6 +96,7 @@ private:
         glm::vec3 boxMax{0.0f};
         f32 distance = 0.0f;
         const char* name = "GRASS";
+        i32 layer = 0;
     };
 
     struct CampfireEntity {
@@ -230,6 +233,7 @@ private:
         glm::vec3 boxMax{0.0f};
         f32 distance = 0.0f;
         TreeSpecies species = TreeSpecies::Oak;
+        f32 baseTrunkRadius = 0.45f;
         f32 chopProgress = 0.0f;
         u8 chopCount = 0U;
         bool stumpOnly = false;
@@ -302,6 +306,8 @@ private:
     void pasteSchematicByIndex(std::size_t idx);
     void clearSchematicPad();
     void toggleTopDownMode();
+    void requestWorldMapRebuild();
+    void updateWorldMap();
     [[nodiscard]] std::optional<glm::ivec3> pickTopDownGridCell() const noexcept;
     std::size_t bakeCastleZone(const glm::ivec3& c0, const glm::ivec3& c1, bool addCornerRoofs = false);
     std::size_t bakeStructureStroke(ZoneStroke stroke);
@@ -404,6 +410,9 @@ private:
     void clearPlantsInCell(const glm::ivec3& blockPos, f32 minY, f32 maxY) noexcept;
     bool breakVoxelBlock(const glm::ivec3& blockPos);
     void startPlayerAction(PlayerActionAnim kind, f32 durationSec) noexcept;
+    void openCharacterSelectMenu(bool forSinglePlayerPlay);
+    void openCharacterCreatorMenu(std::optional<std::size_t> editIndex);
+    void applyCharacterSkinToGpu(const CharacterProfile& profile);
 
     AppConfig config_{};
 
@@ -445,6 +454,22 @@ private:
     glm::vec2 topDownCenterXZ_{12.0f, 12.0f};
     f32 topDownHeight_ = 28.0f;
     i32 topDownBaseY_ = 1;
+
+    // Fullscreen World Map ([M]) generated asynchronously from the pure-CPU TerrainGenerator
+    struct WorldMapImage {
+        i32 cells = 0;
+        f32 blocksPerCell = 0.0f;
+        glm::vec2 originXZ{0.0f};
+        std::vector<glm::vec4> colors;
+    };
+    bool worldMapOpen_ = false;
+    bool worldMapDirty_ = false;
+    bool worldMapBuilding_ = false;
+    f32 worldMapBlocksPerCell_ = 8.0f;
+    WorldMapImage worldMapImage_{};
+    std::mutex worldMapMutex_;
+    std::optional<WorldMapImage> worldMapPending_;
+    std::jthread worldMapWorker_; // Declared after its mutex/result so it is joined first
     std::vector<glm::ivec3> architectWaypoints_;
     std::optional<ActiveNodeDrag> activeNodeDrag_;
     std::unordered_map<RegionCoord, bool, RegionCoordHash> evaluatedSettlementRegions_;
@@ -489,6 +514,21 @@ private:
 
     // Single Player World Manager & Survival Mode state
     std::filesystem::path worldsDir_{"worlds"};
+    std::filesystem::path charactersDir_{"characters"};
+    CharacterLayerBank characterLayerBank_{};
+    CharacterRoster characterRoster_{};
+    i32 selectedCharacterIndex_ = 0;
+    i32 characterListScroll_ = 0;
+    bool confirmDeleteCharacter_ = false;
+    bool characterSelectForPlay_ = true;
+    f32 lastCharRowClickSec_ = -10.0f;
+    i32 lastCharRowClickIdx_ = -1;
+    CharacterProfile editingCharacter_{};
+    std::optional<std::size_t> editingCharacterIndex_{};
+    bool creatorNameFocused_ = false;
+    f32 previewYawDeg_ = 180.0f;
+    bool draggingCharPreview_ = false;
+    f32 lastPreviewDragX_ = 0.0f;
     std::vector<WorldMetadata> savedWorlds_;
     i32 selectedWorldIndex_ = -1;
     i32 worldListScroll_ = 0;
@@ -556,6 +596,8 @@ private:
     f32 elapsedSec_ = 0.0f;
     f32 smoothedFogDensity_ = 0.0055f;
     f32 smoothedFogBaseY_ = 16.0f;
+    glm::vec3 smoothedUnderwaterTint_{0.08f, 0.20f, 0.24f};
+    bool underwaterTintInit_ = false;
     f32 smoothedWindSpeedMs_ = 8.5f;
     f32 smoothedWindShelter_ = 0.0f;
     f32 smoothedAirTempC_ = 18.0f;

@@ -1107,12 +1107,18 @@ std::vector<TreePlacement> generateColumnTrees(
             const f32 forestVal = column.forestDensity[idx];
             const BiomeId biome = column.biome[idx];
 
+            if (column.isSulfideRim[idx] != 0U) {
+                continue;
+            }
             // Allow Swamp Cypress & Willow to root right in shallow calm water (depth <= 0.75m)!
             const bool shallowSwampWater = (column.hasWater[idx] != 0U) &&
                                            (biome == BiomeId::Swamp) &&
                                            (column.waterDepth[idx] <= 0.75f) &&
                                            (slopeVal < 0.45f);
             if (!shallowSwampWater) {
+                if (!isPlantableLandBlock(column.surfaceBlock[idx])) {
+                    continue;
+                }
                 if (column.hasWater[idx] != 0U || column.isRiverBed[idx] != 0U) {
                     continue;
                 }

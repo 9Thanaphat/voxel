@@ -98,6 +98,7 @@ add_library(voxel_world STATIC
     src/world/Chunk.cpp
     src/world/ChunkMesher.cpp
     src/world/GrassSystem.cpp
+    src/world/RavineSystem.cpp
     src/world/RiverHydrology.cpp
     src/world/TerrainGenerator.cpp
     src/world/ChunkWorld.cpp
@@ -115,6 +116,7 @@ add_library(voxel_world STATIC
     src/world/OreDepositSystem.cpp
     src/world/GroundPropSystem.cpp
     src/world/WorldStorage.cpp
+    src/world/CharacterProfile.cpp
     src/world/MeleeCombat.cpp
     src/world/FishSystem.cpp
     src/world/FishingSystem.cpp

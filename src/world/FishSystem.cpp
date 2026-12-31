@@ -173,7 +173,7 @@ bool FishSystem::trySpawnSchoolAt(
         return false;
     }
     const WaterForceSample ws = sampleWater(wx, wz);
-    if (!ws.hasWater) {
+    if (!ws.hasWater || ws.poolType == WaterPoolType::SulfideAcid) {
         return false;
     }
     const f32 bedY = resolveActualBedY(wx, wz, ws, isSolidBlock);
@@ -204,7 +204,7 @@ bool FishSystem::trySpawnSchoolAt(
         const f32 fx = wx + std::cos(ang) * rad;
         const f32 fz = wz + std::sin(ang) * rad;
         const WaterForceSample fws = sampleWater(fx, fz);
-        if (!fws.hasWater) {
+        if (!fws.hasWater || fws.poolType == WaterPoolType::SulfideAcid) {
             continue;
         }
         const f32 fBedY = resolveActualBedY(fx, fz, fws, isSolidBlock);
@@ -276,7 +276,7 @@ void FishSystem::update(
             const f32 wx = focusPos.x + std::cos(ang) * dist;
             const f32 wz = focusPos.z + std::sin(ang) * dist;
             const WaterForceSample ws = sampleWater(wx, wz);
-            if (!ws.hasWater || ws.depth < 0.35f) {
+            if (!ws.hasWater || ws.depth < 0.35f || ws.poolType == WaterPoolType::SulfideAcid) {
                 continue;
             }
             const BiomeId biome = sampleBiome(wx, wz);
@@ -548,7 +548,7 @@ u64 FishSystem::spawnAttractedFallbackFish(
         return 0ULL;
     }
     const WaterForceSample centerWs = sampleWater(bobberPos.x, bobberPos.z);
-    if (!centerWs.hasWater) {
+    if (!centerWs.hasWater || centerWs.poolType == WaterPoolType::SulfideAcid) {
         return 0ULL;
     }
     const BiomeId biome = sampleBiome(bobberPos.x, bobberPos.z);
@@ -575,7 +575,7 @@ u64 FishSystem::spawnAttractedFallbackFish(
         const f32 wx = bobberPos.x + std::cos(ang) * dist;
         const f32 wz = bobberPos.z + std::sin(ang) * dist;
         const WaterForceSample ws = sampleWater(wx, wz);
-        if (!ws.hasWater || ws.depth < 0.35f) {
+        if (!ws.hasWater || ws.depth < 0.35f || ws.poolType == WaterPoolType::SulfideAcid) {
             continue;
         }
         const f32 bedY = resolveActualBedY(wx, wz, ws, isSolidBlock);

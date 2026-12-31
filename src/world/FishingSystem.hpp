@@ -228,6 +228,7 @@ private:
     // Catch landing leap arc
     glm::vec3 catchStartPos_{0.0f};
     f32 catchAnimTimer_ = 0.0f;
+    f32 postActionCooldownSec_ = 0.0f;
     static constexpr f32 kCatchAnimDurationSec = 0.50f;
 };
 

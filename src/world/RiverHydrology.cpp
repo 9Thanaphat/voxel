@@ -1,636 +1,467 @@
 #include "world/RiverHydrology.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstdint>
-#include <limits>
-#include <queue>
 
 namespace voxel {
 
 namespace {
 
-constexpr i32 kPadMeters = 256; // +256m border overlap (512m shared watershed) so rivers & lakes connect seamlessly!
-constexpr i32 kPadCells = kPadMeters / kRiverGridStep;
-constexpr i32 kCoreCells = kRiverRegionSize / kRiverGridStep;
-constexpr i32 kGridDim = kCoreCells + kPadCells * 2; // 128 x 128 coarse cells
-constexpr i32 kGridTotal = kGridDim * kGridDim;
+[[nodiscard]] constexpr u64 splitMix64(u64 x) noexcept {
+    x += 0x9E3779B97F4A7C15ULL;
+    x = (x ^ (x >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+    x = (x ^ (x >> 27U)) * 0x94D049BB133111EBULL;
+    return x ^ (x >> 31U);
+}
 
-constexpr std::array<std::pair<i32, i32>, 8> kD8Offsets{{
-    { 1,  0}, { 1,  1}, { 0,  1}, {-1,  1},
-    {-1,  0}, {-1, -1}, { 0, -1}, { 1, -1},
-}};
-constexpr std::array<f32, 8> kD8Dist{{
-    1.0f, 1.41421356f, 1.0f, 1.41421356f,
-    1.0f, 1.41421356f, 1.0f, 1.41421356f,
-}};
+[[nodiscard]] inline u64 hash2D(i32 x, i32 z, u64 seed) noexcept {
+    u64 h = seed ^ (static_cast<u64>(static_cast<u32>(x)) * 0xBF58476D1CE4E5B9ULL)
+                 ^ (static_cast<u64>(static_cast<u32>(z)) * 0x94D049BB133111EBULL);
+    return splitMix64(h);
+}
+
+[[nodiscard]] inline f32 hash01(u64 h) noexcept {
+    return static_cast<f32>((h >> 40U) & 0xFFFFFFULL) / 16777215.0f;
+}
 
 [[nodiscard]] inline f32 smoothstep01(f32 t) noexcept {
     const f32 c = std::clamp(t, 0.0f, 1.0f);
     return c * c * (3.0f - 2.0f * c);
 }
 
-[[nodiscard]] inline u64 hash2D(i32 x, i32 z, u64 seed) noexcept {
-    u64 h = seed ^ (static_cast<u64>(static_cast<u32>(x)) * 0xBF58476D1CE4E5B9ULL)
-                 ^ (static_cast<u64>(static_cast<u32>(z)) * 0x94D049BB133111EBULL);
-    h = (h ^ (h >> 30U)) * 0xBF58476D1CE4E5B9ULL;
-    h = (h ^ (h >> 27U)) * 0x94D049BB133111EBULL;
-    return h ^ (h >> 31U);
+[[nodiscard]] inline f32 smoothstep(f32 e0, f32 e1, f32 x) noexcept {
+    return smoothstep01((x - e0) / std::max(e1 - e0, 1e-5f));
 }
 
-[[nodiscard]] inline f32 smoothNoise2D(f32 x, f32 z, u64 seed) noexcept {
-    const i32 xi = static_cast<i32>(std::floor(x));
-    const i32 zi = static_cast<i32>(std::floor(z));
-    const f32 fx = x - static_cast<f32>(xi);
-    const f32 fz = z - static_cast<f32>(zi);
-    const f32 ux = fx * fx * (3.0f - 2.0f * fx);
-    const f32 uz = fz * fz * (3.0f - 2.0f * fz);
-    auto sample = [seed](i32 ix, i32 iz) noexcept -> f32 {
-        return (static_cast<f32>(hash2D(ix, iz, seed) & 0xFFFFFFU) / static_cast<f32>(0x800000U)) - 1.0f;
-    };
-    const f32 a = sample(xi, zi);
-    const f32 b = sample(xi + 1, zi);
-    const f32 c = sample(xi, zi + 1);
-    const f32 d = sample(xi + 1, zi + 1);
-    const f32 ab = a + (b - a) * ux;
-    const f32 cd = c + (d - c) * ux;
-    return ab + (cd - ab) * uz;
+/// C2 Quintic-interpolated 2D value noise in [0..1] (smooth first & second derivatives -> zero kinks in rivers!).
+[[nodiscard]] inline f32 quinticNoise01(f32 x, f32 z, u64 seed) noexcept {
+    const i32 ix = static_cast<i32>(std::floor(x));
+    const i32 iz = static_cast<i32>(std::floor(z));
+    const f32 fx = x - static_cast<f32>(ix);
+    const f32 fz = z - static_cast<f32>(iz);
+    const f32 u = fx * fx * fx * (fx * (fx * 6.0f - 15.0f) + 10.0f);
+    const f32 v = fz * fz * fz * (fz * (fz * 6.0f - 15.0f) + 10.0f);
+
+    const f32 a = hash01(hash2D(ix,     iz,     seed));
+    const f32 b = hash01(hash2D(ix + 1, iz,     seed));
+    const f32 c = hash01(hash2D(ix,     iz + 1, seed));
+    const f32 d = hash01(hash2D(ix + 1, iz + 1, seed));
+    const f32 ab = a + (b - a) * u;
+    const f32 cd = c + (d - c) * u;
+    return ab + (cd - ab) * v;
 }
 
-/// Continuous 2D organic meander domain-warp that bends straight 45/90-deg D8 river paths
-/// into sweeping, natural winding rivers with 100% C0 continuity across region & chunk seams!
-inline void applyRiverMeanderWarp(f32 wx, f32 wz, f32& outX, f32& outZ) noexcept {
-    const f32 ox1 = smoothNoise2D(wx * 0.011f, wz * 0.011f, 0x243F6A8885A308D3ULL);
-    const f32 oz1 = smoothNoise2D(wx * 0.011f + 37.2f, wz * 0.011f - 19.7f, 0x13198A2E03707344ULL);
-    const f32 ox2 = smoothNoise2D(wx * 0.026f, wz * 0.026f, 0xA4093822299F31D0ULL);
-    const f32 oz2 = smoothNoise2D(wx * 0.026f - 14.5f, wz * 0.026f + 29.1f, 0x082EFA98EC4E6C89ULL);
-    outX = wx + ox1 * 10.5f + ox2 * 3.2f;
-    outZ = wz + oz1 * 10.5f + oz2 * 3.2f;
+[[nodiscard]] inline f32 quinticSigned(f32 x, f32 z, u64 seed) noexcept {
+    return quinticNoise01(x, z, seed) * 2.0f - 1.0f;
+}
+
+/// Evaluates the 3-level domain-warped Main Continental River scalar field R_main(wx, wz) in [-1..1].
+/// Zero-contour (R_main == 0) traces sweeping, natural S-curve rivers with ZERO 45/90-deg grid artifacts!
+[[nodiscard]] inline f32 evalMainRiverField(f32 wx, f32 wz, u64 seed) noexcept {
+    // Level 1: Broad continental valley sweeps (~1,450m wavelength)
+    const f32 w1x = quinticSigned(wx * 0.00068f, wz * 0.00068f, seed ^ 0x243F6A8885A308D3ULL) * 220.0f;
+    const f32 w1z = quinticSigned(wx * 0.00068f + 31.4f, wz * 0.00068f - 17.9f, seed ^ 0x13198A2E03707344ULL) * 220.0f;
+    const f32 q1x = wx + w1x;
+    const f32 q1z = wz + w1z;
+
+    // Level 2: Classic meandering S-bends (~420m wavelength)
+    const f32 w2x = quinticSigned(q1x * 0.00235f, q1z * 0.00235f, seed ^ 0xA4093822299F31D0ULL) * 56.0f;
+    const f32 w2z = quinticSigned(q1x * 0.00235f - 19.2f, q1z * 0.00235f + 43.7f, seed ^ 0x082EFA98EC4E6C89ULL) * 56.0f;
+    const f32 q2x = q1x + w2x;
+    const f32 q2z = q1z + w2z;
+
+    // Level 3: Gentle natural shoreline & bank waviness (~135m wavelength)
+    const f32 w3x = quinticSigned(q2x * 0.0072f, q2z * 0.0072f, seed ^ 0x452821E638D01377ULL) * 12.0f;
+    const f32 w3z = quinticSigned(q2x * 0.0072f + 11.3f, q2z * 0.0072f - 23.8f, seed ^ 0xBE5466CF34E90C6CULL) * 12.0f;
+
+    // Primary continental river ridge-zero contour (~1,750m spacing between major rivers)
+    return quinticSigned((q2x + w3x) * 0.00057f, (q2z + w3z) * 0.00057f, seed ^ 0x6A09E667F3BCC908ULL);
+}
+
+/// Evaluates the independent domain-warped Tributary Stream / Mountain Brook contour field R_trib(wx, wz).
+[[nodiscard]] inline f32 evalTribRiverField(f32 wx, f32 wz, u64 seed) noexcept {
+    // Rotate coordinate frame by 53 degrees so tributaries meet main rivers at natural branching angles!
+    const f32 rx = wx * 0.6018f - wz * 0.7986f;
+    const f32 rz = wx * 0.7986f + wz * 0.6018f;
+
+    const f32 w1x = quinticSigned(rx * 0.00145f, rz * 0.00145f, seed ^ 0xBB67AE8584CAA73BULL) * 78.0f;
+    const f32 w1z = quinticSigned(rx * 0.00145f + 22.7f, rz * 0.00145f - 15.3f, seed ^ 0x3C6EF372FE94F82BULL) * 78.0f;
+    const f32 qx = rx + w1x;
+    const f32 qz = rz + w1z;
+
+    const f32 w2x = quinticSigned(qx * 0.0052f, qz * 0.0052f, seed ^ 0xA54FF53A5F1D36F1ULL) * 16.0f;
+    const f32 w2z = quinticSigned(qx * 0.0052f - 9.4f, qz * 0.0052f + 18.6f, seed ^ 0x510E527FADE682D1ULL) * 16.0f;
+
+    return quinticSigned((qx + w2x) * 0.00138f, (qz + w2z) * 0.00138f, seed ^ 0x9B05688C2B3E6C1FULL);
+}
+
+struct ContourHit {
+    f32 signedDistM = 1e6f; // Signed Euclidean distance in meters (+right, -left)
+    f32 distM = 1e6f;
+    glm::vec2 tangent{1.0f, 0.0f}; // Unit flow tangent along contour
+    f32 curvature = 0.0f;          // [-1..+1] signed bend curvature for Point-Bar vs Cutbank
+};
+
+template <typename FieldFn>
+[[nodiscard]] inline ContourHit evaluateContour(FieldFn&& fn, f32 wx, f32 wz, f32 minGrad) noexcept {
+    constexpr f32 kEps = 4.0f;
+    const f32 fC  = fn(wx, wz);
+    const f32 fPX = fn(wx + kEps, wz);
+    const f32 fMX = fn(wx - kEps, wz);
+    const f32 fPZ = fn(wx, wz + kEps);
+    const f32 fMZ = fn(wx, wz - kEps);
+
+    const f32 dFx = (fPX - fMX) / (2.0f * kEps);
+    const f32 dFz = (fPZ - fMZ) / (2.0f * kEps);
+    const f32 gradMag = std::hypot(dFx, dFz);
+    const f32 safeGrad = std::max(gradMag, minGrad);
+
+    ContourHit out{};
+    out.signedDistM = fC / safeGrad;
+    out.distM = std::abs(out.signedDistM);
+
+    if (gradMag > 1e-6f) {
+        const f32 nx = dFx / gradMag;
+        const f32 nz = dFz / gradMag;
+        out.tangent = glm::vec2{-nz, nx};
+
+        // Approximate bend curvature from Laplacian of scalar field along tangent
+        const f32 d2x = (fPX - 2.0f * fC + fMX) / (kEps * kEps);
+        const f32 d2z = (fPZ - 2.0f * fC + fMZ) / (kEps * kEps);
+        const f32 lap = d2x + d2z;
+        out.curvature = std::clamp(lap / std::max(gradMag * 0.025f, 1e-5f), -1.0f, 1.0f);
+    }
+    return out;
 }
 
 } // namespace
 
-WaterForceSample RiverRegion::sampleRiverAt(f32 wx, f32 wz, f32 rawTerrainY) const noexcept {
+RiverHydrologyCache::RiverHydrologyCache(
+    f32 seaLevelY,
+    HeightEvalFn heightEval,
+    i32 worldSeed,
+    ContEvalFn contEval)
+    : seaLevelY_(seaLevelY),
+      seed_(splitMix64(static_cast<u64>(static_cast<u32>(worldSeed)) ^ 0x5A8279996ED9EBA1ULL)),
+      heightEval_(std::move(heightEval)),
+      contEval_(std::move(contEval)) {}
+
+WaterForceSample RiverHydrologyCache::sampleWater(f32 wx, f32 wz, f32 rawTerrainY) const {
+    const f32 cont = contEval_
+        ? contEval_(wx, wz)
+        : std::clamp((rawTerrainY - seaLevelY_) / 45.0f, -0.5f, 0.8f);
+    return sampleWaterWithCont(wx, wz, rawTerrainY, cont);
+}
+
+WaterForceSample RiverHydrologyCache::sampleWaterWithCont(
+    f32 wx,
+    f32 wz,
+    f32 rawTerrainY,
+    f32 cont) const noexcept {
     WaterForceSample out{};
-    // Query using meander-warped coordinates so straight D8 segments curve organically!
-    const f32 localX = wx - static_cast<f32>(coord.x * kRiverRegionSize);
-    const f32 localZ = wz - static_cast<f32>(coord.z * kRiverRegionSize);
-    const i32 bx = std::clamp(static_cast<i32>(std::floor(localX / static_cast<f32>(kRiverSpatialCell))),
-                              0, kRiverSpatialDim - 1);
-    const i32 bz = std::clamp(static_cast<i32>(std::floor(localZ / static_cast<f32>(kRiverSpatialCell))),
-                              0, kRiverSpatialDim - 1);
+    const f32 oceanSurfaceY = seaLevelY_ + 0.35f;
 
-    const auto& bin = spatialBins[static_cast<std::size_t>(bx + bz * kRiverSpatialDim)];
-    if (bin.empty()) {
-        return out;
-    }
+    // -------------------------------------------------------------------------
+    // 1. MAIN CONTINENTAL MEANDERING RIVERS + INLAND LAKE SWELLS + DELTAS
+    // -------------------------------------------------------------------------
+    const f32 landMask = smoothstep(-0.04f, 0.015f, cont);
+    f32 mainDistM = 1e6f;
+    f32 mainHalfW = 12.0f;
+    f32 mainWaterY = oceanSurfaceY;
+    glm::vec2 mainFlowDir{1.0f, 0.0f};
 
-    f32 bestNormDist = 1e9f;
-    f32 bestDist = 1e9f;
-    f32 bestHalfW = 2.0f;
-    f32 bestBankMargin = 3.5f;
-    f32 bestValleyMargin = 0.0f;
+    if (landMask > 0.01f) {
+        const ContourHit mainHit = evaluateContour(
+            [this](f32 x, f32 z) noexcept { return evalMainRiverField(x, z, seed_); },
+            wx, wz, 0.00034f);
+        mainDistM = mainHit.distM;
 
-    // Smooth inverse-distance blend across nearby segments eliminates straight Voronoi seams at D8 joints!
-    f32 weightSum = 0.0f;
-    f32 surfYSum = 0.0f;
-    f32 depthSum = 0.0f;
-    f32 dischargeSum = 0.0f;
-    f32 powerSum = 0.0f;
-    f32 speedSum = 0.0f;
-    glm::vec3 flowSum{0.0f};
-    bool anyWaterfall = false;
-
-    const f32 oceanSurfaceY = seaLevelY + 0.35f;
-
-    for (const u32 segIdx : bin) {
-        const RiverSegment& seg = segments[segIdx];
-        const f32 abx = seg.end.x - seg.start.x;
-        const f32 abz = seg.end.z - seg.start.z;
-        const f32 abLenSq = abx * abx + abz * abz;
-        const f32 apx = wx - seg.start.x;
-        const f32 apz = wz - seg.start.z;
-        const f32 t = (abLenSq > 1e-5f)
-            ? std::clamp((apx * abx + apz * abz) / abLenSq, 0.0f, 1.0f)
-            : 0.0f;
-        const f32 cx = seg.start.x + abx * t;
-        const f32 cz = seg.start.z + abz * t;
-        const f32 d = std::hypot(wx - cx, wz - cz);
-        const f32 halfW = std::max(seg.width * 0.5f, 1.2f);
-        const f32 bankMargin = std::clamp(halfW * 1.15f, 3.5f, 8.5f);
-        // Broad U-shaped floodplain valley envelope around major rivers (eliminates narrow ditch look!)
-        const f32 valleyScale = smoothstep01((seg.dischargeQ - 8.0f) / 30.0f);
-        const f32 valleyMargin = valleyScale * std::clamp(halfW * 3.6f, 16.0f, 38.0f);
-        const f32 influenceR = halfW + bankMargin + valleyMargin + 4.5f;
-        if (d > influenceR) {
-            continue;
-        }
-        const f32 normD = d / halfW;
-        if (normD < bestNormDist) {
-            bestNormDist = normD;
-            bestDist = d;
-            bestHalfW = halfW;
-            bestBankMargin = bankMargin;
-            bestValleyMargin = valleyMargin;
-        }
-
-        // Smooth weighting for hydraulic & surface elevation fields
-        const f32 falloff = 1.0f - smoothstep01(d / influenceR);
-        const f32 w = (falloff * falloff) / (normD * normD + 0.08f);
-        const f32 segSurfY = std::max(oceanSurfaceY, seg.start.y + (seg.end.y - seg.start.y) * t);
-
-        glm::vec3 dir = seg.end - seg.start;
-        const f32 dirLen = std::sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
-        if (dirLen > 1e-4f) {
-            dir /= dirLen;
-        } else {
-            dir = glm::vec3{1.0f, 0.0f, 0.0f};
-        }
-
-        weightSum += w;
-        surfYSum += segSurfY * w;
-        depthSum += seg.depth * w;
-        dischargeSum += seg.dischargeQ * w;
-        powerSum += seg.hydraulicPowerKw * w;
-        speedSum += seg.speedMs * w;
-        flowSum += (dir * seg.speedMs) * w;
-        if (seg.isWaterfall && normD <= 1.15f) {
-            anyWaterfall = true;
-        }
-    }
-
-    if (weightSum <= 1e-6f) {
-        return out;
-    }
-
-    const f32 invW = 1.0f / weightSum;
-    const f32 surfY = std::max(oceanSurfaceY, surfYSum * invW);
-    const f32 blendedDepth = depthSum * invW;
-    const f32 blendedQ = dischargeSum * invW;
-    const f32 blendedPower = powerSum * invW;
-    const f32 blendedSpeed = speedSum * invW;
-    const glm::vec3 blendedFlow = flowSum * invW;
-
-    // Riparian moisture halo around rivers (makes grass lush green along river valleys!)
-    out.riparianFactor = 1.0f - smoothstep01((bestDist - bestHalfW) / (bestBankMargin + bestValleyMargin * 0.45f + 5.0f));
-
-    const f32 outerValleyDist = bestHalfW + bestBankMargin + bestValleyMargin;
-    if (bestDist < outerValleyDist) {
-        const f32 u = bestDist / std::max(bestHalfW, 0.5f);
-        if (u <= 1.0f) {
-            // Inside river channel: smooth U-shaped carved bed well below waterSurfaceY (prevents voxel tops poking through!)
-            const f32 bedProfile = 1.0f - u * u;
-            const f32 targetBedY = surfY - std::max(0.75f, blendedDepth * (0.55f + 0.45f * bedProfile));
-            out.carvedBedY = std::min(rawTerrainY, targetBedY);
-            out.bankBlend = (out.carvedBedY < rawTerrainY - 0.02f) ? 1.0f : 0.0f;
-            out.hasWater = true;
-            out.isRiver = true;
-            out.isWaterfall = anyWaterfall;
-            out.waterSurfaceY = surfY;
-            out.depth = std::max(0.25f, surfY - out.carvedBedY);
-
-            // Parabolic cross-channel velocity profile: fastest in center, slower near banks
-            const f32 centerFactor = 0.55f + 0.45f * (1.0f - u * u);
-            out.flowVelocity = blendedFlow * centerFactor;
-            if (anyWaterfall) {
-                out.flowVelocity.y = std::min(out.flowVelocity.y, -5.5f);
+        // Orient flow tangent downhill toward lower continentalness (always flows TO the ocean!)
+        mainFlowDir = mainHit.tangent;
+        if (contEval_) {
+            const f32 cFwd = contEval_(wx + mainFlowDir.x * 24.0f, wz + mainFlowDir.y * 24.0f);
+            if (cFwd > cont) {
+                mainFlowDir = -mainFlowDir;
             }
-            out.dischargeQ = blendedQ;
-            out.hydraulicPowerKw = blendedPower;
-            const f32 speedFoam = std::clamp((blendedSpeed - 2.6f) / 4.5f, 0.0f, 0.85f);
-            const f32 bankFoam = smoothstep01((u - 0.78f) / 0.22f) * 0.35f;
-            out.foam = anyWaterfall
-                ? 0.95f
-                : std::clamp(std::max(speedFoam, bankFoam), 0.0f, 1.0f);
-        } else if (bestDist < bestHalfW + bestBankMargin) {
-            // Smooth riverbank slope transitioning from water edge up to natural floodplain terrace.
-            const f32 bt = smoothstep01((bestDist - bestHalfW) / bestBankMargin);
-            const f32 edgeBedY = surfY + 0.28f;
-            const f32 valleyShoulderY = (bestValleyMargin > 1.0f)
-                ? std::min(rawTerrainY, surfY + 2.4f + std::max(0.0f, rawTerrainY - (surfY + 2.4f)) * 0.28f)
-                : rawTerrainY;
-            const f32 bankTargetY = edgeBedY + (valleyShoulderY - edgeBedY) * bt;
-            out.carvedBedY = std::min(rawTerrainY, bankTargetY);
-            out.bankBlend = (out.carvedBedY < rawTerrainY - 0.05f) ? (1.0f - bt * 0.65f) : 0.0f;
-        } else if (bestValleyMargin > 1.0f) {
-            // Broad U-shaped macro river valley smoothly blending floodplain terrace into hillsides!
-            const f32 vt = smoothstep01((bestDist - (bestHalfW + bestBankMargin)) / bestValleyMargin);
-            const f32 valleyShoulderY = std::min(rawTerrainY, surfY + 2.4f + std::max(0.0f, rawTerrainY - (surfY + 2.4f)) * 0.28f);
-            const f32 valleyTargetY = valleyShoulderY + (rawTerrainY - valleyShoulderY) * vt;
-            out.carvedBedY = std::min(rawTerrainY, valleyTargetY);
-            out.bankBlend = (out.carvedBedY < rawTerrainY - 0.08f) ? ((1.0f - vt) * 0.35f) : 0.0f;
+        }
+
+        // Smooth continuous river width: 17-24m inland -> 26-44m mid-continent -> 48-68m coastal estuary/delta!
+        const f32 coastProximity = 1.0f - smoothstep(0.01f, 0.62f, cont);
+        const f32 widthVar = 0.82f + 0.36f * quinticNoise01(wx * 0.0017f, wz * 0.0017f, seed_ ^ 0x1F83D9ABULL);
+        const f32 estuaryFlare = (1.0f - smoothstep(-0.01f, 0.06f, cont)) * 13.0f;
+        const f32 baseHalfW = (8.5f + coastProximity * 13.5f) * widthVar + estuaryFlare;
+
+        // Organic River-Fed Inland Basin Lake Swells (80..220m wide curved lakes along lowland valleys!)
+        const f32 lakeNoise = quinticNoise01(wx * 0.00078f, wz * 0.00078f, seed_ ^ 0x5BE0CD19ULL);
+        const f32 lakeSwell = smoothstep(0.66f, 0.86f, lakeNoise) *
+                              smoothstep(0.04f, 0.16f, cont) *
+                              (1.0f - smoothstep(62.0f, 125.0f, rawTerrainY));
+        mainHalfW = (baseHalfW + lakeSwell * 64.0f) * landMask;
+        const bool isLakeZone = (lakeSwell > 0.22f);
+
+        // Silky-smooth longitudinal river water elevation (sea-level on lowlands, ultra-gentle rise deep inland)
+        mainWaterY = oceanSurfaceY + smoothstep(0.32f, 0.88f, cont) * 8.0f;
+
+        // Valley vs Gorge envelope: gentle wide floodplain in lowlands, steep dramatic River Gorge in high mountains!
+        const f32 cutAboveWater = rawTerrainY - mainWaterY;
+        const f32 gorgeStrength = smoothstep(26.0f, 68.0f, cutAboveWater);
+        const f32 bankMargin = std::clamp(mainHalfW * 0.72f, 7.5f, 18.0f) * (1.0f - 0.38f * gorgeStrength);
+        const f32 valleyMargin = std::clamp(mainHalfW * 2.5f + 32.0f, 44.0f, 108.0f) * (1.0f - 0.62f * gorgeStrength);
+        const f32 totalOuterR = mainHalfW + bankMargin + valleyMargin;
+
+        if (mainDistM < totalOuterR) {
+            out.channelWidth = mainHalfW * 2.0f;
+            out.riparianFactor = (1.0f - smoothstep(mainHalfW, mainHalfW + bankMargin + valleyMargin * 0.45f, mainDistM)) *
+                                 (1.0f - 0.60f * gorgeStrength);
+
+            // Natural wooded island inside wide inland lake swells or river deltas!
+            f32 islandLift = 0.0f;
+            if ((isLakeZone || estuaryFlare > 4.0f) && mainHalfW > 24.0f && mainDistM < mainHalfW * 0.56f) {
+                const f32 islN = quinticNoise01(wx * 0.015f, wz * 0.015f, seed_ ^ 0x766A0ABBULL);
+                const f32 centerMask = 1.0f - smoothstep(mainHalfW * 0.20f, mainHalfW * 0.56f, mainDistM);
+                islandLift = smoothstep(0.62f, 0.82f, islN) * centerMask * 7.5f;
+            }
+
+            const f32 sideNorm = mainHit.signedDistM / std::max(mainHalfW, 1.0f);
+            const f32 sideDot = sideNorm * mainHit.curvature; // >0 outer Cutbank, <0 inner Point Bar
+            const f32 asymStrength = (1.0f - 0.70f * gorgeStrength) * (1.0f - 0.75f * lakeSwell);
+
+            if (mainDistM <= mainHalfW) {
+                const f32 thalwegShift = mainHit.curvature * 0.30f * asymStrength;
+                const f32 uShifted = std::clamp(std::abs(sideNorm - thalwegShift) / (1.0f + std::abs(thalwegShift)), 0.0f, 1.0f);
+                const f32 bedProfile = 1.0f - uShifted * uShifted;
+                const f32 maxDepth = std::clamp(2.8f + mainHalfW * 0.22f + lakeSwell * 5.0f, 3.0f, 14.0f);
+                const f32 targetBed = mainWaterY - std::max(0.55f, maxDepth * (0.28f + 0.72f * bedProfile)) + islandLift;
+
+                out.carvedBedY = std::min(rawTerrainY, targetBed);
+                out.bankBlend = (out.carvedBedY < rawTerrainY - 0.02f) ? 1.0f : 0.0f;
+
+                if (out.carvedBedY < mainWaterY - 0.12f) {
+                    out.hasWater = true;
+                    out.isRiver = !isLakeZone;
+                    out.isInlandLake = isLakeZone;
+                    out.waterSurfaceY = mainWaterY;
+                    out.depth = std::max(0.20f, mainWaterY - out.carvedBedY);
+                    const f32 speed = isLakeZone
+                        ? 0.25f
+                        : std::clamp(1.2f + 1.4f * (1.0f - uShifted * uShifted) + gorgeStrength * 1.4f, 0.8f, 4.5f);
+                    out.flowVelocity = glm::vec3{mainFlowDir.x * speed, 0.0f, mainFlowDir.y * speed};
+                    out.dischargeQ = isLakeZone ? 0.0f : std::clamp(mainHalfW * maxDepth * speed * 1.15f, 18.0f, 950.0f);
+                    out.hydraulicPowerKw = isLakeZone ? 0.0f : (9.81f * out.dischargeQ * 0.18f);
+                    const f32 bankFoam = smoothstep(0.76f, 1.0f, mainDistM / std::max(mainHalfW, 1.0f)) * 0.26f;
+                    const f32 rapidFoam = gorgeStrength * smoothstep(2.2f, 4.2f, speed) * 0.55f;
+                    out.foam = std::clamp(std::max(bankFoam, rapidFoam), 0.0f, 1.0f);
+
+                    if (!isLakeZone && sideDot < -0.15f && mainDistM > mainHalfW * 0.45f) {
+                        out.pointBarFactor = smoothstep(-0.15f, -0.65f, sideDot) *
+                                             smoothstep(mainHalfW * 0.45f, mainHalfW, mainDistM) * asymStrength;
+                    }
+                } else {
+                    // Emergent island top inside lake/delta!
+                    out.pointBarFactor = 0.45f;
+                    out.riparianFactor = 1.0f;
+                }
+            } else if (mainDistM < mainHalfW + bankMargin) {
+                const f32 bankT = (mainDistM - mainHalfW) / std::max(bankMargin, 0.5f);
+                const bool isInnerPointBar = !isLakeZone && (sideDot < -0.18f) && (gorgeStrength < 0.45f);
+                const f32 bt = isInnerPointBar
+                    ? std::pow(smoothstep01(bankT), 1.60f)
+                    : (gorgeStrength > 0.35f ? std::pow(smoothstep01(bankT), 0.65f) : smoothstep01(bankT));
+                const f32 edgeY = mainWaterY + (isInnerPointBar ? 0.12f : 0.35f);
+                const f32 shoulderY = std::min(
+                    rawTerrainY,
+                    mainWaterY + 2.6f + std::max(0.0f, rawTerrainY - (mainWaterY + 2.6f)) * (0.20f + 0.55f * gorgeStrength));
+                const f32 bankY = edgeY + (shoulderY - edgeY) * bt;
+                out.carvedBedY = std::min(rawTerrainY, bankY);
+                out.bankBlend = (out.carvedBedY < rawTerrainY - 0.04f) ? (1.0f - bt * 0.55f) : 0.0f;
+                if (isInnerPointBar) {
+                    out.pointBarFactor = (1.0f - smoothstep01(bankT)) * smoothstep(-0.18f, -0.65f, sideDot) * asymStrength;
+                }
+                if (gorgeStrength > 0.15f && out.carvedBedY < rawTerrainY - 3.5f) {
+                    out.gorgeWallFactor = gorgeStrength * (1.0f - bankT * 0.30f);
+                }
+            } else {
+                const f32 vt = smoothstep01((mainDistM - (mainHalfW + bankMargin)) / std::max(valleyMargin, 1.0f));
+                const f32 shoulderY = std::min(
+                    rawTerrainY,
+                    mainWaterY + 2.6f + std::max(0.0f, rawTerrainY - (mainWaterY + 2.6f)) * (0.20f + 0.55f * gorgeStrength));
+                const f32 valleyY = shoulderY + (rawTerrainY - shoulderY) * vt;
+                out.carvedBedY = std::min(rawTerrainY, valleyY);
+                out.bankBlend = (out.carvedBedY < rawTerrainY - 0.06f) ? ((1.0f - vt) * 0.45f) : 0.0f;
+                if (gorgeStrength > 0.22f && out.carvedBedY < rawTerrainY - 5.0f) {
+                    out.gorgeWallFactor = gorgeStrength * (1.0f - vt) * 0.72f;
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. ORGANIC TAPERED TRIBUTARY STREAMS & MOUNTAIN BROOKS (ZERO blunt stubs!)
+    //    Strictly inland (cont > 0.05 -> never runs perched along a coastal beach!)
+    // -------------------------------------------------------------------------
+    if (cont > 0.05f && rawTerrainY < seaLevelY_ + 112.0f && mainDistM < 420.0f) {
+        const f32 corridorTaper = 1.0f - smoothstep(110.0f, 390.0f, mainDistM);
+        const f32 altTaper = 1.0f - smoothstep(68.0f, 112.0f, rawTerrainY);
+        const f32 coastTaper = smoothstep(0.05f, 0.14f, cont);
+        const f32 tribStrength = corridorTaper * altTaper * coastTaper;
+
+        if (tribStrength > 0.04f) {
+            const ContourHit tribHit = evaluateContour(
+                [this](f32 x, f32 z) noexcept { return evalTribRiverField(x, z, seed_); },
+                wx, wz, 0.00075f);
+
+            // Continuous headwater taper: shrinks smoothly to 0m so tributaries NEVER end in blunt stubs!
+            const f32 tribHalfW = (1.1f + 3.9f * smoothstep(0.10f, 0.95f, tribStrength)) *
+                                  smoothstep(0.04f, 0.36f, tribStrength);
+            const f32 tribBank = std::clamp(tribHalfW * 1.45f + 2.5f, 3.0f, 11.0f);
+            const f32 tribValley = tribBank * 2.2f;
+            const f32 tribOuter = tribHalfW + tribBank + tribValley;
+
+            if (tribHalfW > 0.65f && tribHit.distM < tribOuter) {
+                // Smooth tributary water elevation anchored to mainWaterY at confluence, gently climbing away from it!
+                const f32 headRise = smoothstep(mainHalfW + 25.0f, 360.0f, mainDistM) *
+                                     std::clamp((rawTerrainY - mainWaterY) * 0.12f, 0.0f, 6.5f);
+                const f32 tribWaterY = mainWaterY + headRise;
+
+                // Orient tributary flow toward the main river!
+                glm::vec2 tDir = tribHit.tangent;
+                const f32 dPlus = std::abs(evalMainRiverField(wx + tDir.x * 16.0f, wz + tDir.y * 16.0f, seed_));
+                const f32 dHere = std::abs(evalMainRiverField(wx, wz, seed_));
+                if (dPlus > dHere) {
+                    tDir = -tDir;
+                }
+
+                const f32 tRip = 1.0f - smoothstep(tribHalfW, tribOuter, tribHit.distM);
+                out.riparianFactor = std::max(out.riparianFactor, tRip * 0.88f);
+
+                if (tribHit.distM <= tribHalfW) {
+                    const f32 u = tribHit.distM / std::max(tribHalfW, 0.5f);
+                    const f32 tDepth = std::clamp(0.75f + tribHalfW * 0.34f, 0.70f, 2.6f);
+                    const f32 tBed = tribWaterY - std::max(0.40f, tDepth * (0.35f + 0.65f * (1.0f - u * u)));
+                    const f32 curBed = (out.bankBlend > 0.01f) ? out.carvedBedY : rawTerrainY;
+                    out.carvedBedY = std::min(curBed, tBed);
+                    out.bankBlend = (out.carvedBedY < rawTerrainY - 0.02f) ? 1.0f : out.bankBlend;
+
+                    // Inside main river channel, main river keeps its smooth surface; outside, tributary owns it!
+                    if (!out.hasWater) {
+                        out.hasWater = true;
+                        out.isRiver = true;
+                        out.isStream = (tribHalfW <= 3.1f);
+                        out.waterSurfaceY = tribWaterY;
+                        out.depth = std::max(0.22f, tribWaterY - out.carvedBedY);
+                        out.channelWidth = tribHalfW * 2.0f;
+                        const f32 spd = std::clamp(1.3f + (1.0f - u * u) * 1.1f + (headRise * 0.08f), 1.0f, 3.8f);
+                        out.flowVelocity = glm::vec3{tDir.x * spd, 0.0f, tDir.y * spd};
+                        out.dischargeQ = std::clamp(tribHalfW * tDepth * spd * 1.05f, 1.2f, 42.0f);
+                        out.hydraulicPowerKw = 9.81f * out.dischargeQ * 0.16f;
+                        out.foam = std::clamp(smoothstep(0.72f, 1.0f, u) * 0.34f + (out.isStream ? 0.18f : 0.08f), 0.0f, 0.85f);
+                    } else {
+                        // Confluence zone: keep depth & blend foam smoothly with zero vertical step!
+                        out.depth = std::max(out.depth, out.waterSurfaceY - out.carvedBedY);
+                    }
+                } else {
+                    const f32 bt = smoothstep(tribHalfW, tribOuter, tribHit.distM);
+                    const f32 targetBankY = tribWaterY + 0.30f + std::max(0.0f, rawTerrainY - (tribWaterY + 0.30f)) * bt;
+                    const f32 curBed = (out.bankBlend > 0.01f) ? out.carvedBedY : rawTerrainY;
+                    if (targetBankY < curBed) {
+                        out.carvedBedY = targetBankY;
+                        out.bankBlend = std::max(out.bankBlend, (1.0f - bt) * 0.72f);
+                    }
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. GRID-FREE GLACIAL ALPINE TARNS (Highland cirque lakes 36..88m wide!)
+    // -------------------------------------------------------------------------
+    if (!out.hasWater && cont > 0.18f && rawTerrainY > seaLevelY_ + 40.0f && rawTerrainY < seaLevelY_ + 145.0f && mainDistM > 140.0f) {
+        constexpr f32 kTarnCell = 640.0f;
+        const i32 baseCx = static_cast<i32>(std::floor(wx / kTarnCell));
+        const i32 baseCz = static_cast<i32>(std::floor(wz / kTarnCell));
+        for (i32 dz = -1; dz <= 1 && !out.hasWater; ++dz) {
+            for (i32 dx = -1; dx <= 1 && !out.hasWater; ++dx) {
+                const i32 cx = baseCx + dx;
+                const i32 cz = baseCz + dz;
+                const u64 h = hash2D(cx, cz, seed_ ^ 0xA24BAED4963EE407ULL);
+                if (hash01(h) > 0.24f) {
+                    continue;
+                }
+                const f32 centerX = (static_cast<f32>(cx) + 0.24f + 0.52f * hash01(splitMix64(h ^ 0x11ULL))) * kTarnCell;
+                const f32 centerZ = (static_cast<f32>(cz) + 0.24f + 0.52f * hash01(splitMix64(h ^ 0x22ULL))) * kTarnCell;
+                const f32 rx = 18.0f + 22.0f * hash01(splitMix64(h ^ 0x33ULL));
+                const f32 rz = 16.0f + 20.0f * hash01(splitMix64(h ^ 0x44ULL));
+                const f32 relX = wx - centerX;
+                const f32 relZ = wz - centerZ;
+                const f32 maxR = std::max(rx, rz) + 28.0f;
+                if (std::abs(relX) > maxR || std::abs(relZ) > maxR) {
+                    continue;
+                }
+                // Check center terrain is in the highland cirque band (and relatively flat, not a sheer peak!)
+                const f32 centerH = heightEval_ ? heightEval_(centerX, centerZ) : rawTerrainY;
+                if (centerH < seaLevelY_ + 42.0f || centerH > seaLevelY_ + 135.0f) {
+                    continue;
+                }
+                const f32 ang = hash01(splitMix64(h ^ 0x55ULL)) * 3.14159265f;
+                const f32 ca = std::cos(ang);
+                const f32 sa = std::sin(ang);
+                const f32 lx = (relX * ca + relZ * sa) / rx;
+                const f32 lz = (-relX * sa + relZ * ca) / rz;
+                const f32 warp = quinticSigned(wx * 0.032f, wz * 0.032f, seed_ ^ 0xC1059ED8ULL) * 0.22f;
+                const f32 rNorm = std::hypot(lx, lz) + warp;
+                if (rNorm >= 1.55f) {
+                    continue;
+                }
+                const f32 tarnWaterY = centerH - 1.5f;
+                const f32 rimLiftY = tarnWaterY + 1.2f;
+                if (rNorm < 1.0f) {
+                    const f32 bowl = std::pow(1.0f - rNorm * rNorm, 0.55f);
+                    const f32 maxD = 3.5f + 5.5f * hash01(splitMix64(h ^ 0x66ULL));
+                    const f32 bedY = tarnWaterY - std::max(0.45f, maxD * bowl);
+                    out.carvedBedY = std::min(rawTerrainY, bedY);
+                    out.bankBlend = 1.0f;
+                    out.hasWater = true;
+                    out.isPerchedLake = true;
+                    out.waterSurfaceY = tarnWaterY;
+                    out.depth = std::max(0.25f, tarnWaterY - out.carvedBedY);
+                    out.riparianFactor = 1.0f;
+                    out.flowVelocity = glm::vec3{0.12f, 0.0f, 0.08f};
+                    out.foam = (out.depth < 0.70f) ? (1.0f - out.depth / 0.70f) * 0.28f : 0.0f;
+                } else {
+                    // Gently grade outer cirque shore so tarn water ALWAYS sits neatly in a natural mountain bowl
+                    const f32 t = smoothstep(1.0f, 1.55f, rNorm);
+                    const f32 shoreY = rimLiftY + (rawTerrainY - rimLiftY) * t;
+                    out.carvedBedY = shoreY;
+                    out.bankBlend = (1.0f - t) * 0.85f;
+                    out.riparianFactor = std::max(out.riparianFactor, (1.0f - t) * 0.80f);
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. SEA-LEVEL OCEAN & COASTAL BAYS (Seamless merger at oceanSurfaceY!)
+    // -------------------------------------------------------------------------
+    const f32 effBedY = (out.bankBlend > 0.01f) ? out.carvedBedY : rawTerrainY;
+    if (effBedY < oceanSurfaceY - 0.10f) {
+        if (!out.hasWater || out.waterSurfaceY <= oceanSurfaceY) {
+            out.hasWater = true;
+            out.waterSurfaceY = oceanSurfaceY;
+            out.depth = std::max(0.15f, oceanSurfaceY - effBedY);
+            if (!out.isRiver && !out.isInlandLake) {
+                out.flowVelocity = glm::vec3{0.35f, 0.0f, 0.18f};
+                out.dischargeQ = 0.0f;
+                out.hydraulicPowerKw = 0.0f;
+                out.foam = (out.depth < 0.85f) ? (1.0f - out.depth / 0.85f) * 0.45f : 0.0f;
+                if (cont < 0.035f) {
+                    out.poolType = WaterPoolType::SaltWater;
+                }
+            }
         }
     }
 
     return out;
-}
-
-f32 RiverRegion::samplePerchedLakeY(f32 wx, f32 wz) const noexcept {
-    if (perchedLakeSurfaceY.empty()) {
-        return -1e6f;
-    }
-    const f32 localX = wx - static_cast<f32>(coord.x * kRiverRegionSize);
-    const f32 localZ = wz - static_cast<f32>(coord.z * kRiverRegionSize);
-    const i32 gx = std::clamp(static_cast<i32>(std::floor(localX / static_cast<f32>(kRiverGridStep))),
-                              0, kLakeGridDim - 1);
-    const i32 gz = std::clamp(static_cast<i32>(std::floor(localZ / static_cast<f32>(kRiverGridStep))),
-                              0, kLakeGridDim - 1);
-    return perchedLakeSurfaceY[static_cast<std::size_t>(gx + gz * kLakeGridDim)];
-}
-
-RiverHydrologyCache::RiverHydrologyCache(f32 seaLevelY, HeightEvalFn heightEval)
-    : seaLevelY_(seaLevelY),
-      heightEval_(std::move(heightEval)) {}
-
-std::shared_ptr<const RiverRegion> RiverHydrologyCache::getOrBuildRegion(RegionCoord coord) {
-    {
-        std::shared_lock lock(mutex_);
-        if (const auto it = regions_.find(coord); it != regions_.end()) {
-            return it->second;
-        }
-    }
-    auto built = buildRegion(coord);
-    {
-        std::unique_lock lock(mutex_);
-        // Prevent unbounded RAM growth when flying far across the world
-        if (regions_.size() > 36U) {
-            for (auto it = regions_.begin(); it != regions_.end();) {
-                if (std::abs(it->first.x - coord.x) > 3 || std::abs(it->first.z - coord.z) > 3) {
-                    it = regions_.erase(it);
-                } else {
-                    ++it;
-                }
-            }
-        }
-        auto [it, inserted] = regions_.emplace(coord, std::move(built));
-        return it->second;
-    }
-}
-
-WaterForceSample RiverHydrologyCache::sampleWater(f32 wx, f32 wz, f32 rawTerrainY) {
-    // Apply smooth 2D meander domain-warp before region lookup so rivers wind organically
-    // with zero seams across chunk or 512m region boundaries!
-    f32 qwx = wx;
-    f32 qwz = wz;
-    applyRiverMeanderWarp(wx, wz, qwx, qwz);
-
-    const RegionCoord rc{
-        floorDiv(static_cast<i32>(std::floor(qwx)), kRiverRegionSize),
-        floorDiv(static_cast<i32>(std::floor(qwz)), kRiverRegionSize),
-    };
-    const auto region = getOrBuildRegion(rc);
-    WaterForceSample sample = region->sampleRiverAt(qwx, qwz, rawTerrainY);
-
-    // Check perched highland / alpine tarn lakes at unwarped (wx, wz).
-    // Strictly test rawTerrainY (NOT river-carved effBedY!) so the lake shoreline ALWAYS follows
-    // the organic 1m terrain contour and NEVER snaps along an 8m hydrology grid cell edge!
-    const RegionCoord rawRc{
-        floorDiv(static_cast<i32>(std::floor(wx)), kRiverRegionSize),
-        floorDiv(static_cast<i32>(std::floor(wz)), kRiverRegionSize),
-    };
-    const auto rawRegion = (rawRc == rc) ? region : getOrBuildRegion(rawRc);
-    const f32 perchedY = rawRegion->samplePerchedLakeY(wx, wz);
-    const f32 effBedY = (sample.bankBlend > 0.01f) ? sample.carvedBedY : rawTerrainY;
-    if (perchedY > seaLevelY_ + 16.0f && rawTerrainY < perchedY - 0.15f) {
-        if (!sample.hasWater || perchedY > sample.waterSurfaceY) {
-            sample.hasWater = true;
-            sample.isPerchedLake = true;
-            sample.waterSurfaceY = perchedY;
-            sample.depth = std::max(0.20f, perchedY - effBedY);
-            sample.riparianFactor = std::max(sample.riparianFactor, 0.85f);
-            if (!sample.isRiver) {
-                sample.flowVelocity = glm::vec3{0.18f, 0.0f, 0.12f};
-                sample.dischargeQ = 0.0f;
-                sample.hydraulicPowerKw = 0.0f;
-                sample.foam = (sample.depth < 0.70f) ? (1.0f - sample.depth / 0.70f) * 0.35f : 0.0f;
-            }
-        }
-    }
-
-    // Check sea-level ocean / lowland lakes below seaLevelY (takes over where river empties into sea/lake!)
-    const f32 oceanSurfaceY = seaLevelY_ + 0.35f;
-    if (effBedY < oceanSurfaceY - 0.10f) {
-        if (!sample.hasWater || sample.waterSurfaceY <= oceanSurfaceY) {
-            sample.hasWater = true;
-            sample.waterSurfaceY = oceanSurfaceY;
-            sample.depth = std::max(0.15f, oceanSurfaceY - effBedY);
-            if (!sample.isRiver) {
-                // Gentle coastal water drift
-                sample.flowVelocity = glm::vec3{0.35f, 0.0f, 0.18f};
-                sample.dischargeQ = 0.0f;
-                sample.hydraulicPowerKw = 0.0f;
-                sample.foam = (sample.depth < 0.85f) ? (1.0f - sample.depth / 0.85f) * 0.45f : 0.0f;
-            }
-        }
-    }
-    return sample;
-}
-
-std::shared_ptr<const RiverRegion> RiverHydrologyCache::buildRegion(RegionCoord coord) const {
-    auto region = std::make_shared<RiverRegion>();
-    region->coord = coord;
-    region->seaLevelY = seaLevelY_;
-
-    const f32 originX = static_cast<f32>(coord.x * kRiverRegionSize - kPadMeters);
-    const f32 originZ = static_cast<f32>(coord.z * kRiverRegionSize - kPadMeters);
-
-    auto cellIdx = [](i32 x, i32 z) noexcept -> std::size_t {
-        return static_cast<std::size_t>(x + z * kGridDim);
-    };
-
-    // 1. Sample macro terrain height on 96x96 (8m spacing) grid
-    std::vector<f32> rawH(static_cast<std::size_t>(kGridTotal), 0.0f);
-    for (i32 z = 0; z < kGridDim; ++z) {
-        for (i32 x = 0; x < kGridDim; ++x) {
-            const f32 wx = originX + (static_cast<f32>(x) + 0.5f) * static_cast<f32>(kRiverGridStep);
-            const f32 wz = originZ + (static_cast<f32>(z) + 0.5f) * static_cast<f32>(kRiverGridStep);
-            rawH[cellIdx(x, z)] = heightEval_(wx, wz);
-        }
-    }
-
-    // 2. Priority-Flood depression filling (Barnes 2014) -> guarantees every cell drains downhill to sea/border!
-    struct FloodNode {
-        f32 elev = 0.0f;
-        i32 x = 0;
-        i32 z = 0;
-        bool operator>(const FloodNode& o) const noexcept { return elev > o.elev; }
-    };
-    std::priority_queue<FloodNode, std::vector<FloodNode>, std::greater<FloodNode>> pq;
-    std::vector<f32> filledH = rawH;
-    std::vector<u8> visited(static_cast<std::size_t>(kGridTotal), 0U);
-
-    for (i32 z = 0; z < kGridDim; ++z) {
-        for (i32 x = 0; x < kGridDim; ++x) {
-            const std::size_t idx = cellIdx(x, z);
-            const bool isBorder = (x == 0 || z == 0 || x == kGridDim - 1 || z == kGridDim - 1);
-            const bool isOcean = (rawH[idx] <= seaLevelY_);
-            if (isBorder || isOcean) {
-                visited[idx] = 1U;
-                pq.push(FloodNode{filledH[idx], x, z});
-            }
-        }
-    }
-
-    constexpr f32 kEpsSlope = 0.015f;
-    while (!pq.empty()) {
-        const FloodNode cur = pq.top();
-        pq.pop();
-        for (const auto [dx, dz] : kD8Offsets) {
-            const i32 nx = cur.x + dx;
-            const i32 nz = cur.z + dz;
-            if (nx < 0 || nz < 0 || nx >= kGridDim || nz >= kGridDim) {
-                continue;
-            }
-            const std::size_t nIdx = cellIdx(nx, nz);
-            if (visited[nIdx] != 0U) {
-                continue;
-            }
-            visited[nIdx] = 1U;
-            if (filledH[nIdx] <= cur.elev + kEpsSlope) {
-                filledH[nIdx] = cur.elev + kEpsSlope;
-            }
-            pq.push(FloodNode{filledH[nIdx], nx, nz});
-        }
-    }
-
-    // 2b. Extract genuine Perched Highland / Alpine Tarn Lakes from enclosed natural mountain bowls!
-    //     Connected depressions above seaLevelY + 26m with depth >= 2.6m and area >= 6 cells (~384 m^2)
-    //     that do NOT touch the outer grid border become elevated alpine tarn lakes.
-    region->perchedLakeSurfaceY.assign(
-        static_cast<std::size_t>(RiverRegion::kLakeGridDim * RiverRegion::kLakeGridDim),
-        -1e6f);
-    std::vector<f32> cellLakeY(static_cast<std::size_t>(kGridTotal), -1e6f);
-    {
-        std::vector<u8> lakeVis(static_cast<std::size_t>(kGridTotal), 0U);
-        std::vector<i32> basinCells;
-        basinCells.reserve(128);
-        for (i32 z = 1; z < kGridDim - 1; ++z) {
-            for (i32 x = 1; x < kGridDim - 1; ++x) {
-                const std::size_t idx = cellIdx(x, z);
-                if (lakeVis[idx] != 0U) {
-                    continue;
-                }
-                const f32 dep = filledH[idx] - rawH[idx];
-                if (rawH[idx] <= seaLevelY_ + 26.0f || dep < 2.6f) {
-                    continue;
-                }
-                // Flood-fill this connected highland basin
-                basinCells.clear();
-                std::queue<i32> q;
-                const i32 startId = x + z * kGridDim;
-                lakeVis[idx] = 1U;
-                q.push(startId);
-                f32 minRimY = filledH[idx];
-                bool touchesOuterBorder = false;
-                while (!q.empty()) {
-                    const i32 cur = q.front();
-                    q.pop();
-                    basinCells.push_back(cur);
-                    minRimY = std::min(minRimY, filledH[static_cast<std::size_t>(cur)]);
-                    const i32 cx = cur % kGridDim;
-                    const i32 cz = cur / kGridDim;
-                    if (cx <= 1 || cz <= 1 || cx >= kGridDim - 2 || cz >= kGridDim - 2) {
-                        touchesOuterBorder = true;
-                    }
-                    for (const auto [dx, dz] : kD8Offsets) {
-                        const i32 nx = cx + dx;
-                        const i32 nz = cz + dz;
-                        if (nx <= 0 || nz <= 0 || nx >= kGridDim - 1 || nz >= kGridDim - 1) {
-                            continue;
-                        }
-                        const std::size_t nIdx = cellIdx(nx, nz);
-                        if (lakeVis[nIdx] != 0U) {
-                            continue;
-                        }
-                        if (rawH[nIdx] > seaLevelY_ + 22.0f && (filledH[nIdx] - rawH[nIdx]) >= 1.4f) {
-                            lakeVis[nIdx] = 1U;
-                            q.push(nx + nz * kGridDim);
-                        }
-                    }
-                }
-                if (!touchesOuterBorder && basinCells.size() >= 6U) {
-                    const f32 lakeSurfY = minRimY - 0.45f;
-                    for (const i32 cell : basinCells) {
-                        cellLakeY[static_cast<std::size_t>(cell)] = lakeSurfY;
-                        const i32 cx = (cell % kGridDim) - kPadCells;
-                        const i32 cz = (cell / kGridDim) - kPadCells;
-                        // Write into 3x3 halo of core grid cells so rawTerrainY smoothly clips the shoreline
-                        for (i32 oz = -1; oz <= 1; ++oz) {
-                            for (i32 ox = -1; ox <= 1; ++ox) {
-                                const i32 lx = cx + ox;
-                                const i32 lz = cz + oz;
-                                if (lx >= 0 && lz >= 0 &&
-                                    lx < RiverRegion::kLakeGridDim && lz < RiverRegion::kLakeGridDim) {
-                                    f32& slot = region->perchedLakeSurfaceY[static_cast<std::size_t>(
-                                        lx + lz * RiverRegion::kLakeGridDim)];
-                                    slot = std::max(slot, lakeSurfY);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // 3. D8 steepest-descent flow direction & topological Flow Accumulation (Q)
-    std::vector<i8> flowDir(static_cast<std::size_t>(kGridTotal), -1);
-    std::vector<u16> inDegree(static_cast<std::size_t>(kGridTotal), 0U);
-    for (i32 z = 1; z < kGridDim - 1; ++z) {
-        for (i32 x = 1; x < kGridDim - 1; ++x) {
-            const std::size_t idx = cellIdx(x, z);
-            if (rawH[idx] <= seaLevelY_) {
-                continue;
-            }
-            f32 bestSlope = 0.0f;
-            i8 bestDir = -1;
-            for (i8 d = 0; d < 8; ++d) {
-                const auto [dx, dz] = kD8Offsets[static_cast<std::size_t>(d)];
-                const std::size_t nIdx = cellIdx(x + dx, z + dz);
-                const f32 slope = (filledH[idx] - filledH[nIdx]) / kD8Dist[static_cast<std::size_t>(d)];
-                if (slope > bestSlope) {
-                    bestSlope = slope;
-                    bestDir = d;
-                }
-            }
-            flowDir[idx] = bestDir;
-            if (bestDir >= 0) {
-                const auto [dx, dz] = kD8Offsets[static_cast<std::size_t>(bestDir)];
-                ++inDegree[cellIdx(x + dx, z + dz)];
-            }
-        }
-    }
-
-    // 3b. Compute strictly monotonic downhill nodeWaterY over the D8 graph in topological order
-    //     so adjacent segments share exact C0 water height and river mouths meet oceanSurfaceY seamlessly!
-    const f32 oceanSurfaceY = seaLevelY_ + 0.35f;
-    std::vector<f32> nodeWaterY(static_cast<std::size_t>(kGridTotal), oceanSurfaceY);
-    for (i32 i = 0; i < kGridTotal; ++i) {
-        const std::size_t u = static_cast<std::size_t>(i);
-        if (rawH[u] <= seaLevelY_) {
-            nodeWaterY[u] = oceanSurfaceY;
-        } else if (cellLakeY[u] > seaLevelY_) {
-            // Sync river outlet elevation seamlessly with the perched alpine lake surface!
-            nodeWaterY[u] = cellLakeY[u];
-        } else {
-            nodeWaterY[u] = std::max(oceanSurfaceY, std::min(rawH[u], filledH[u]) - 0.85f);
-        }
-    }
-
-    std::vector<f32> accum(static_cast<std::size_t>(kGridTotal), 1.0f);
-    std::queue<i32> topo;
-    for (i32 i = 0; i < kGridTotal; ++i) {
-        if (inDegree[static_cast<std::size_t>(i)] == 0U) {
-            topo.push(i);
-        }
-    }
-    while (!topo.empty()) {
-        const i32 cur = topo.front();
-        topo.pop();
-        const i8 d = flowDir[static_cast<std::size_t>(cur)];
-        if (d < 0) {
-            continue;
-        }
-        const i32 cx = cur % kGridDim;
-        const i32 cz = cur / kGridDim;
-        const auto [dx, dz] = kD8Offsets[static_cast<std::size_t>(d)];
-        const i32 next = (cx + dx) + (cz + dz) * kGridDim;
-        accum[static_cast<std::size_t>(next)] += accum[static_cast<std::size_t>(cur)];
-        nodeWaterY[static_cast<std::size_t>(next)] = std::min(
-            nodeWaterY[static_cast<std::size_t>(next)],
-            nodeWaterY[static_cast<std::size_t>(cur)]);
-        if (--inDegree[static_cast<std::size_t>(next)] == 0U) {
-            topo.push(next);
-        }
-    }
-
-    // 4. Extract major river & primary tributary segments where upstream catchment >= threshold
-    //    (High threshold avoids cluttered parallel ditches across broad flat plains!)
-    constexpr f32 kMinAccum = 82.0f; // ~5,250 m^2 catchment -> only genuine major rivers & main tributaries!
-    const f32 regMinX = static_cast<f32>(coord.x * kRiverRegionSize);
-    const f32 regMinZ = static_cast<f32>(coord.z * kRiverRegionSize);
-
-    for (i32 z = 1; z < kGridDim - 1; ++z) {
-        for (i32 x = 1; x < kGridDim - 1; ++x) {
-            const std::size_t idx = cellIdx(x, z);
-            const f32 acc = accum[idx];
-            const i8 d = flowDir[idx];
-            if (acc < kMinAccum || d < 0) {
-                continue;
-            }
-            const auto [dx, dz] = kD8Offsets[static_cast<std::size_t>(d)];
-            const i32 nx = x + dx;
-            const i32 nz = z + dz;
-            const std::size_t nIdx = cellIdx(nx, nz);
-
-            const f32 sx = originX + (static_cast<f32>(x) + 0.5f) * static_cast<f32>(kRiverGridStep);
-            const f32 sz = originZ + (static_cast<f32>(z) + 0.5f) * static_cast<f32>(kRiverGridStep);
-            const f32 ex = originX + (static_cast<f32>(nx) + 0.5f) * static_cast<f32>(kRiverGridStep);
-            const f32 ez = originZ + (static_cast<f32>(nz) + 0.5f) * static_cast<f32>(kRiverGridStep);
-
-            // Monotonic shared node water elevation (zero step at segment joints or river mouth!)
-            const f32 y0 = nodeWaterY[idx];
-            const f32 y1 = nodeWaterY[nIdx];
-
-            const f32 runLen = kD8Dist[static_cast<std::size_t>(d)] * static_cast<f32>(kRiverGridStep);
-            const f32 dropY = std::max(0.0f, y0 - y1);
-            const f32 slope = dropY / std::max(runLen, 1.0f);
-
-            // Physical hydraulic scaling from drainage area -> discharge Q, width, depth, velocity, power
-            const f32 effAcc = std::max(1.0f, acc - kMinAccum * 0.65f);
-            const f32 dischargeQ = std::clamp(0.42f * std::pow(effAcc, 0.80f), 2.2f, 180.0f);
-            const f32 width = std::clamp(2.8f + 1.30f * std::pow(dischargeQ, 0.42f), 4.0f, 18.0f);
-            const f32 depth = std::clamp(0.95f + 0.36f * std::pow(dischargeQ, 0.32f), 1.1f, 4.4f);
-            const bool isWaterfall = (dropY >= 2.2f);
-
-            // Manning-style open-channel flow speed (m/s)
-            const f32 manningSpeed = 2.4f * std::pow(depth, 0.66f) * std::sqrt(std::max(slope, 0.012f));
-            const f32 speedMs = std::clamp(isWaterfall ? (manningSpeed + 3.8f) : manningSpeed, 1.1f, 13.5f);
-            // Hydraulic power P = rho * g * Q * dH (in kW, rho=1000 kg/m^3, g=9.81 -> 9.81 * Q * dH_eff)
-            const f32 effectiveHead = std::max(dropY, 0.15f + 0.05f * speedMs * speedMs);
-            const f32 powerKw = 9.81f * dischargeQ * effectiveHead * 0.22f;
-
-            // Keep only segments whose full valley influence overlaps this 512m x 512m region
-            const f32 halfW = std::max(width * 0.5f, 1.2f);
-            const f32 bankMargin = std::clamp(halfW * 1.15f, 3.5f, 8.5f);
-            const f32 valleyScale = smoothstep01((dischargeQ - 8.0f) / 30.0f);
-            const f32 valleyMargin = valleyScale * std::clamp(halfW * 3.6f, 16.0f, 38.0f);
-            const f32 pad = halfW + bankMargin + valleyMargin + 6.0f;
-            const f32 segMinX = std::min(sx, ex) - pad;
-            const f32 segMaxX = std::max(sx, ex) + pad;
-            const f32 segMinZ = std::min(sz, ez) - pad;
-            const f32 segMaxZ = std::max(sz, ez) + pad;
-            if (segMaxX < regMinX || segMinX > regMinX + static_cast<f32>(kRiverRegionSize) ||
-                segMaxZ < regMinZ || segMinZ > regMinZ + static_cast<f32>(kRiverRegionSize)) {
-                continue;
-            }
-
-            const u32 segId = static_cast<u32>(region->segments.size());
-            region->segments.push_back(RiverSegment{
-                glm::vec3{sx, y0, sz},
-                glm::vec3{ex, y1, ez},
-                width,
-                depth,
-                dischargeQ,
-                speedMs,
-                powerKw,
-                isWaterfall,
-            });
-
-            const i32 bx0 = std::clamp(static_cast<i32>(std::floor((segMinX - regMinX) / static_cast<f32>(kRiverSpatialCell))), 0, kRiverSpatialDim - 1);
-            const i32 bx1 = std::clamp(static_cast<i32>(std::floor((segMaxX - regMinX) / static_cast<f32>(kRiverSpatialCell))), 0, kRiverSpatialDim - 1);
-            const i32 bz0 = std::clamp(static_cast<i32>(std::floor((segMinZ - regMinZ) / static_cast<f32>(kRiverSpatialCell))), 0, kRiverSpatialDim - 1);
-            const i32 bz1 = std::clamp(static_cast<i32>(std::floor((segMaxZ - regMinZ) / static_cast<f32>(kRiverSpatialCell))), 0, kRiverSpatialDim - 1);
-            for (i32 bz = bz0; bz <= bz1; ++bz) {
-                for (i32 bx = bx0; bx <= bx1; ++bx) {
-                    region->spatialBins[static_cast<std::size_t>(bx + bz * kRiverSpatialDim)].push_back(segId);
-                }
-            }
-        }
-    }
-
-    return region;
 }
 
 } // namespace voxel

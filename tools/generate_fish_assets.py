@@ -89,28 +89,29 @@ def build_species_texture(spec):
                 c = lerp_col(mid, belly, (vt - 0.46) / 0.54)
             c = shade(c, 1.0 + n)
 
-            # Species-specific markings
+            # Species-specific markings (keep eye neighborhood x<=4, y in 3..7 clear of dark spots!)
+            near_eye = (x <= 4 and 3 <= y <= 7)
             if pattern == "lateral_stripe":
                 if 6 <= y <= 8:
                     c = lerp_col(c, accent, 0.78)
             elif pattern == "pink_band":
                 if 6 <= y <= 9:
                     c = lerp_col(c, accent, 0.72)
-                if y <= 5 and det_hash(x, y, seed + 11) > 0.68:
-                    c = shade(back, 0.55)
+                if y <= 4 and not near_eye and det_hash(x, y, seed + 11) > 0.72:
+                    c = shade(back, 0.62)
             elif pattern == "tiger_bars":
-                if x in (4, 5, 8, 9, 12, 13) and y <= 11:
+                if x in (5, 6, 9, 10, 13, 14) and y <= 11:
                     c = lerp_col(c, accent, 0.78)
             elif pattern == "salmon_spawn":
-                if 4 <= y <= 11 and x >= 3:
+                if 4 <= y <= 11 and x >= 4:
                     c = lerp_col(c, accent, 0.58)
-                if y <= 4 and det_hash(x, y, seed + 7) > 0.66:
-                    c = shade(back, 0.52)
+                if y <= 3 and not near_eye and det_hash(x, y, seed + 7) > 0.70:
+                    c = shade(back, 0.62)
             elif pattern == "mottled_catfish":
-                if det_hash(x // 2, y // 2, seed + 19) > 0.55 and y <= 11:
-                    c = lerp_col(c, accent, 0.45)
+                if not near_eye and det_hash(x // 2, y // 2, seed + 19) > 0.58 and y <= 11:
+                    c = lerp_col(c, accent, 0.42)
             elif pattern == "reef_bands":
-                if x in (3, 4, 9, 10, 14):
+                if x in (4, 5, 10, 11, 14):
                     c = accent + (255,)
             elif pattern == "sand_speckle":
                 r = det_hash(x, y, seed + 31)
@@ -119,8 +120,8 @@ def build_species_texture(spec):
                 elif r < 0.22:
                     c = shade(back, 0.76)
             elif pattern == "cod_spots":
-                if y <= 9 and det_hash(x, y, seed + 41) > 0.62:
-                    c = lerp_col(c, accent, 0.62)
+                if y <= 9 and not near_eye and det_hash(x, y, seed + 41) > 0.66:
+                    c = lerp_col(c, accent, 0.58)
                 if y == 7:
                     c = lerp_col(c, belly, 0.65)
             elif pattern == "tuna_sleek":
@@ -130,19 +131,18 @@ def build_species_texture(spec):
                 if 6 <= y <= 10 and x >= 7:
                     c = lerp_col(c, accent, 0.65)
 
-            # Gill line around x == 4
-            if x == 4 and 4 <= y <= 11 and pattern != "sand_speckle":
-                c = shade(c, 0.72)
+            # Subtle gill slit at x == 4
+            if x == 4 and 5 <= y <= 10 and pattern != "sand_speckle":
+                c = shade(c, 0.78)
 
             px[y][x] = c
 
-    # Crisp fish eye near nose (x=1..2, y=4..6)
+    # Single crisp, well-proportioned 2x2 pixel-art eye near snout (x=1..2, y=5..6)
     if pattern != "sand_speckle":
-        for dy in (4, 5, 6):
-            for dx in (1, 2, 3):
-                px[dy][dx] = (eye_ring[0], eye_ring[1], eye_ring[2], 255)
-        px[5][2] = (14, 16, 20, 255)
-        px[4][2] = (245, 248, 255, 255)  # specular glint
+        px[5][1] = (236, 238, 242, 255)                  # front bright iris glint
+        px[6][1] = (eye_ring[0], eye_ring[1], eye_ring[2], 255)
+        px[5][2] = (16, 18, 22, 255)                     # crisp dark pupil
+        px[6][2] = (22, 25, 30, 255)
 
     # 2) Dorsal Back [16..31, 0..7] & Belly [16..31, 8..15]
     for y in range(8):
@@ -155,16 +155,16 @@ def build_species_texture(spec):
                     c = accent + (255,)
                 elif r < 0.24:
                     c = shade(back, 0.75)
-            elif pattern in ("pink_band", "cod_spots", "mottled_catfish") and det_hash(x, y, seed + 61) > 0.70:
-                c = shade(back, 0.65)
+            elif pattern in ("pink_band", "cod_spots", "mottled_catfish") and det_hash(x, y, seed + 61) > 0.72:
+                c = shade(back, 0.72)
             px[y][x] = c
 
-    # Flounder paired dorsal eyes on top back (near v=6 -> front +Z snout when mapped on up face)!
+    # Flounder: EXACTLY ONE pair of small dorsal eyes near front (+Z -> y=5..6) on body_center only!
     if pattern == "sand_speckle":
-        px[5][21] = (232, 226, 200, 255)
-        px[6][21] = (16, 18, 22, 255)
-        px[5][26] = (232, 226, 200, 255)
-        px[6][26] = (16, 18, 22, 255)
+        px[5][21] = (228, 222, 198, 255)
+        px[6][21] = (18, 20, 24, 255)
+        px[5][26] = (228, 222, 198, 255)
+        px[6][26] = (18, 20, 24, 255)
 
     for y in range(8, 16):
         for x in range(16, 32):
@@ -265,6 +265,16 @@ def make_cube(name, frm, to, rot=(0, 0, 0), origin=(0, 0, 0), uv_region="body"):
     elif uv_region == "flatbody":
         faces = {
             "up":    {"uv": [16, 0, 31, 7], "texture": 0},
+            "down":  {"uv": [16, 8, 31, 15], "texture": 0},
+            "east":  {"uv": [0, 16, 15, 22], "texture": 0},
+            "west":  {"uv": [0, 16, 15, 22], "texture": 0},
+            "north": {"uv": [0, 16, 15, 22], "texture": 0},
+            "south": {"uv": [0, 16, 15, 22], "texture": 0},
+        }
+    elif uv_region == "flatnose":
+        # Clean eye-free sandy snout so Sand Flounder never duplicates its dorsal eyes!
+        faces = {
+            "up":    {"uv": [16, 0, 31, 4], "texture": 0},
             "down":  {"uv": [16, 8, 31, 15], "texture": 0},
             "east":  {"uv": [0, 16, 15, 22], "texture": 0},
             "west":  {"uv": [0, 16, 15, 22], "texture": 0},
@@ -484,7 +494,7 @@ write_bbmodel("fish_flat", [
     make_cube("body_center", [-2.20, -0.38, -2.50], [2.20, 0.38,  3.20], uv_region="flatbody"),
     make_cube("wing_l",      [ 1.90, -0.24, -1.80], [3.35, 0.24,  2.10], uv_region="pec"),
     make_cube("wing_r",      [-3.35, -0.24, -1.80], [-1.90, 0.24, 2.10], uv_region="pec"),
-    make_cube("nose_cap",    [-1.25, -0.30,  3.05], [1.25, 0.30,  4.10], uv_region="flatbody"),
+    make_cube("nose_cap",    [-1.25, -0.30,  3.05], [1.25, 0.30,  4.10], uv_region="flatnose"),
     make_cube("tail_fin",    [-1.35, -0.20, -4.30], [1.35, 0.20, -2.35], uv_region="fin"),
 ], png_cache["sand_flounder.png"], "sand_flounder.png")
 
