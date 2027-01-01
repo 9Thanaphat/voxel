@@ -916,96 +916,17 @@ std::optional<BlockHit> ChunkWorld::raycastBlock(
     auto testShapeAabb = [&](i32 bx, i32 by, i32 bz, BlockId id) noexcept -> std::optional<BlockHit> {
         const glm::vec3 voxelBase{static_cast<f32>(bx), static_cast<f32>(by), static_cast<f32>(bz)};
 
-        // 1) 45-degree Pitched Roof exact analytical ray-slope intersection
-        if (isRoof(id)) {
-            const glm::vec3 roofBase = voxelBase + glm::vec3{0.0f, blockYOffset(id), 0.0f};
-            const glm::vec3 bMin = roofBase;
-            const glm::vec3 bMax = roofBase + glm::vec3{1.0f};
-            f32 tEnter = 0.0f, tExit = 0.0f;
-            glm::ivec3 boxNormal{0, 1, 0};
-            if (!intersectBox(bMin, bMax, tEnter, tExit, boxNormal)) {
-                return std::nullopt;
-            }
-            const BlockId nbN = getBlock(bx, by, bz - 1);
-            const BlockId nbS = getBlock(bx, by, bz + 1);
-            const BlockId nbW = getBlock(bx - 1, by, bz);
-            const BlockId nbE = getBlock(bx + 1, by, bz);
-            const CornerKind ck = resolveDirectionalCorner(id, nbN, nbS, nbW, nbE);
-            const BlockShape rShape = blockShape(id);
-
-            const glm::vec3 lo = origin - roofBase;
-            f32 ou = 0.0f, ov = 0.0f, du = 0.0f, dv = 0.0f;
-            localXZToDirectionalUv(rShape, lo.x, lo.z, ou, ov);
-            // Direction transforms linearly (difference from origin transform at 0,0)
-            f32 zU = 0.0f, zV = 0.0f, dU1 = 0.0f, dV1 = 0.0f;
-            localXZToDirectionalUv(rShape, 0.0f, 0.0f, zU, zV);
-            localXZToDirectionalUv(rShape, d.x, d.z, dU1, dV1);
-            du = dU1 - zU;
-            dv = dV1 - zV;
-
-            auto clipPlane = [](f32& t0, f32& t1, f32 val0, f32 rate, f32 rhs, bool& hitPlane) noexcept -> bool {
-                // Keep points satisfying val0 + rate * t <= rhs
-                constexpr f32 kEps = 1e-6f;
-                if (std::abs(rate) < kEps) {
-                    return val0 <= rhs + kEps;
-                }
-                const f32 tInt = (rhs - val0) / rate;
-                if (rate > 0.0f) {
-                    t1 = std::min(t1, tInt);
-                } else {
-                    if (tInt > t0) {
-                        t0 = tInt;
-                        hitPlane = true;
-                    }
-                }
-                return t0 <= t1 + 1e-5f;
-            };
-
-            f32 bestT = maxDistance + 1.0f;
-            bool bestHitSlope = false;
-            auto testInterval = [&](bool useBack, bool useLeft, bool useRight) noexcept {
-                f32 t0 = tEnter;
-                f32 t1 = tExit;
-                bool hitS = false;
-                if (useBack  && !clipPlane(t0, t1, lo.y + ov, d.y + dv, 1.0f, hitS)) return;
-                if (useLeft  && !clipPlane(t0, t1, lo.y + ou, d.y + du, 1.0f, hitS)) return;
-                if (useRight && !clipPlane(t0, t1, lo.y - ou, d.y - du, 0.0f, hitS)) return;
-                if (t0 >= 0.0f && t0 <= maxDistance && t0 < bestT) {
-                    bestT = t0;
-                    bestHitSlope = hitS;
-                }
-            };
-
-            switch (ck) {
-                case CornerKind::Straight:   testInterval(true, false, false); break;
-                case CornerKind::OuterLeft:  testInterval(true, true, false);  break;
-                case CornerKind::OuterRight: testInterval(true, false, true);  break;
-                case CornerKind::InnerLeft:
-                    testInterval(true, false, false);
-                    testInterval(false, true, false);
-                    break;
-                case CornerKind::InnerRight:
-                    testInterval(true, false, false);
-                    testInterval(false, false, true);
-                    break;
-            }
-
-            if (bestT > maxDistance) {
-                return std::nullopt;
-            }
-            glm::ivec3 hitNormal = boxNormal;
-            if (bestHitSlope) {
-                const glm::vec3 hp = (origin + d * bestT) - roofBase;
-                i32 fx = 0, fz = -1;
-                directionalFacingXZ(rShape, fx, fz);
-                hitNormal = (hp.y >= 0.48f) ? glm::ivec3{0, 1, 0} : glm::ivec3{-fx, 0, -fz};
-            }
-            return BlockHit{glm::ivec3{bx, by, bz}, hitNormal, id, bMin, bMax, bestT};
-        }
-
-        // 2) Sub-box shapes: Wall (auto-corners), Stair (auto-corners), Full, Slab, VertSlab
+        // 1) Sub-box shapes: Roof (4-tier voxel stepped + auto hip/valley), Wall, Pillar, Stair, Full, Slab, VertSlab
         BlockBoxList boxes{};
-        if (isWall(id)) {
+        if (isRoof(id)) {
+            const CornerKind ck = resolveDirectionalCorner(
+                id,
+                getBlock(bx, by, bz - 1),
+                getBlock(bx, by, bz + 1),
+                getBlock(bx - 1, by, bz),
+                getBlock(bx + 1, by, bz));
+            boxes = resolveRoofCollisionBoxes(id, ck);
+        } else if (isWall(id)) {
             boxes = resolveWallBoxes(
                 id,
                 getBlock(bx, by, bz - 1),

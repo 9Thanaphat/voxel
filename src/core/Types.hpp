@@ -628,11 +628,11 @@ struct BlockLocalBounds {
 };
 
 struct BlockBoxList {
-    BlockLocalBounds boxes[5]{};
+    BlockLocalBounds boxes[8]{};
     u8 count = 0U;
 
     constexpr void push(const BlockLocalBounds& b) noexcept {
-        if (count < 5U) {
+        if (count < 8U) {
             boxes[count++] = b;
         }
     }
@@ -982,7 +982,55 @@ constexpr void localXZToDirectionalUv(BlockShape shape, f32 lx, f32 lz, f32& out
     return out;
 }
 
-/// Exact analytical height in [0..1] of a 45-degree Pitched Roof (including Hip & Valley corners) at local (lx, lz).
+/// Height tier in {1, 2, 3, 4} (each tier = 0.25m) of a 4-tier Voxel Stepped Roof cell (iu, iv in 0..3).
+[[nodiscard]] constexpr i32 roofVoxelTier(CornerKind corner, i32 iu, i32 iv) noexcept {
+    const i32 backH  = 4 - iv;
+    const i32 leftH  = 4 - iu;
+    const i32 rightH = iu + 1;
+    switch (corner) {
+        case CornerKind::Straight:   return backH;
+        case CornerKind::OuterLeft:  return (backH < leftH)  ? backH : leftH;
+        case CornerKind::OuterRight: return (backH < rightH) ? backH : rightH;
+        case CornerKind::InnerLeft:  return (backH > leftH)  ? backH : leftH;
+        case CornerKind::InnerRight: return (backH > rightH) ? backH : rightH;
+    }
+    return backH;
+}
+
+/// Resolves exact horizontal voxel tier sub-boxes (4-7 boxes) for a 4-tier Voxel Stepped Roof.
+[[nodiscard]] constexpr BlockBoxList resolveRoofCollisionBoxes(BlockId id, CornerKind corner) noexcept {
+    BlockBoxList out{};
+    const BlockShape sh = blockShape(id);
+    const f32 yOff = blockYOffset(id);
+    out.push(BlockLocalBounds{0.0f, yOff, 0.0f, 1.0f, yOff + 0.25f, 1.0f});
+    for (i32 k = 1; k < 4; ++k) {
+        const f32 y0 = yOff + static_cast<f32>(k) * 0.25f;
+        const f32 y1 = yOff + static_cast<f32>(k + 1) * 0.25f;
+        const f32 span = static_cast<f32>(4 - k) * 0.25f; // 0.75, 0.50, 0.25
+        switch (corner) {
+            case CornerKind::Straight:
+                out.push(directionalBoxToLocal(sh, 0.0f, 1.0f, y0, y1, 0.0f, span));
+                break;
+            case CornerKind::OuterLeft:
+                out.push(directionalBoxToLocal(sh, 0.0f, span, y0, y1, 0.0f, span));
+                break;
+            case CornerKind::OuterRight:
+                out.push(directionalBoxToLocal(sh, 1.0f - span, 1.0f, y0, y1, 0.0f, span));
+                break;
+            case CornerKind::InnerLeft:
+                out.push(directionalBoxToLocal(sh, 0.0f, 1.0f, y0, y1, 0.0f, span));
+                out.push(directionalBoxToLocal(sh, 0.0f, span, y0, y1, span, 1.0f));
+                break;
+            case CornerKind::InnerRight:
+                out.push(directionalBoxToLocal(sh, 0.0f, 1.0f, y0, y1, 0.0f, span));
+                out.push(directionalBoxToLocal(sh, 1.0f - span, 1.0f, y0, y1, span, 1.0f));
+                break;
+        }
+    }
+    return out;
+}
+
+/// Exact stepped voxel surface height in {0.25, 0.50, 0.75, 1.00} of a 4-tier Voxel Roof at local (lx, lz).
 [[nodiscard]] constexpr f32 roofSurfaceY(
     BlockShape shape,
     CornerKind corner,
@@ -990,17 +1038,11 @@ constexpr void localXZToDirectionalUv(BlockShape shape, f32 lx, f32 lz, f32& out
     f32 lz) noexcept {
     f32 u = 0.0f, v = 0.0f;
     localXZToDirectionalUv(shape, lx, lz, u, v);
-    const f32 cu = (u < 0.0f) ? 0.0f : ((u > 1.0f) ? 1.0f : u);
-    const f32 cv = (v < 0.0f) ? 0.0f : ((v > 1.0f) ? 1.0f : v);
-    const f32 backSlope = 1.0f - cv;
-    switch (corner) {
-        case CornerKind::Straight:   return backSlope;
-        case CornerKind::OuterLeft:  return (backSlope < (1.0f - cu)) ? backSlope : (1.0f - cu);
-        case CornerKind::OuterRight: return (backSlope < cu) ? backSlope : cu;
-        case CornerKind::InnerLeft:  return (backSlope > (1.0f - cu)) ? backSlope : (1.0f - cu);
-        case CornerKind::InnerRight: return (backSlope > cu) ? backSlope : cu;
-    }
-    return backSlope;
+    const f32 cu = (u < 0.0f) ? 0.0f : ((u > 0.9999f) ? 0.9999f : u);
+    const f32 cv = (v < 0.0f) ? 0.0f : ((v > 0.9999f) ? 0.9999f : v);
+    const i32 iu = static_cast<i32>(cu * 4.0f);
+    const i32 iv = static_cast<i32>(cv * 4.0f);
+    return static_cast<f32>(roofVoxelTier(corner, iu, iv)) * 0.25f;
 }
 
 [[nodiscard]] constexpr f32 blockMinHeight(BlockId id) noexcept {

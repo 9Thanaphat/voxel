@@ -54,7 +54,7 @@ struct CraftRecipe {
 }
 
 /// Starter Survival crafting recipes (Tools require a 2.0s hold-to-craft bar!).
-inline constexpr std::array<CraftRecipe, 10> kSurvivalRecipes{{
+inline constexpr std::array<CraftRecipe, 11> kSurvivalRecipes{{
     CraftRecipe{
         "FLINT KNIFE",
         CraftCategory::Tools,
@@ -85,6 +85,14 @@ inline constexpr std::array<CraftRecipe, 10> kSurvivalRecipes{{
         HotbarItem::fromTool(ToolKind::FishingRod, MetalType::Flint),
         2.0f,
         {makeResourceIng(ToolKind::Stick, 3U, "STICK"), {}, {}},
+        1U,
+    },
+    CraftRecipe{
+        "PAINTBRUSH",
+        CraftCategory::Tools,
+        HotbarItem::fromTool(ToolKind::Paintbrush, MetalType::Flint),
+        1.5f,
+        {makeResourceIng(ToolKind::Stick, 1U, "STICK"), {}, {}},
         1U,
     },
     CraftRecipe{

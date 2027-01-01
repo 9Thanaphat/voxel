@@ -116,6 +116,7 @@ add_library(voxel_world STATIC
     src/world/ThermoSystem.cpp
     src/world/SoilSystem.cpp
     src/world/CropSystem.cpp
+    src/world/PaintOverlaySystem.cpp
     src/world/Schematic.cpp
     src/world/ProceduralStructure.cpp
     src/world/VoronoiFracture.cpp

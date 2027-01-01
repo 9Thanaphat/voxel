@@ -29,9 +29,10 @@ enum class ToolKind : u8 {
     CopperNugget = 15,
     FishingRod = 16,
     RawFish = 17,
+    Paintbrush = 18,
 };
 
-inline constexpr u8 kMaxToolKind = static_cast<u8>(ToolKind::RawFish);
+inline constexpr u8 kMaxToolKind = static_cast<u8>(ToolKind::Paintbrush);
 
 /// Metal / Alloy material enum designed for future smelting & alloy mixing.
 /// All 5 metal tools (Axe, Pickaxe, Shovel, Hoe, Sword) share the exact same
@@ -115,6 +116,7 @@ struct MetalMaterialInfo {
         case ToolKind::CopperNugget:  return "COPPER NUGGET";
         case ToolKind::FishingRod:    return "SIMPLE FISHING ROD";
         case ToolKind::RawFish:       return "RAW FISH";
+        case ToolKind::Paintbrush:    return "PAINTBRUSH";
         case ToolKind::None:          break;
     }
     return "";
@@ -139,7 +141,7 @@ struct MetalMaterialInfo {
 }
 
 [[nodiscard]] constexpr bool isSpecialFixedNameTool(ToolKind kind) noexcept {
-    return isFireStarterTool(kind) || isTorchTool(kind) || kind == ToolKind::FishingRod;
+    return isFireStarterTool(kind) || isTorchTool(kind) || kind == ToolKind::FishingRod || kind == ToolKind::Paintbrush;
 }
 
 [[nodiscard]] constexpr bool isBackHolsterTool(ToolKind kind) noexcept {
@@ -409,6 +411,7 @@ struct HotbarItem {
     out.push_back(HotbarItem::fromTool(ToolKind::TorchUnlit, MetalType::Flint));
     out.push_back(HotbarItem::fromTool(ToolKind::TorchLit, MetalType::Flint));
     out.push_back(HotbarItem::fromTool(ToolKind::FishingRod, MetalType::Flint));
+    out.push_back(HotbarItem::fromTool(ToolKind::Paintbrush, MetalType::Flint));
     out.push_back(HotbarItem::fromResource(ToolKind::RawFish, 1U));
     out.push_back(HotbarItem::fromResource(ToolKind::Cobblestone, 1U));
     out.push_back(HotbarItem::fromResource(ToolKind::Flint, 1U));

@@ -760,26 +760,12 @@ void pushUiIsometricBlockIcon(
         }
     };
 
-    // 1) 45-degree Pitched Roof 3D Isometric Prism
+    // 1) 4-Tier Voxel Stepped Roof 3D Isometric Icon (bottom-to-top painter's order!)
     if (isRoof(rawId)) {
-        const glm::vec2 p001 = iso(0.0f, 0.0f, 1.0f);
-        const glm::vec2 p101 = iso(1.0f, 0.0f, 1.0f);
-        const glm::vec2 p100 = iso(1.0f, 0.0f, 0.0f);
-        const glm::vec2 p110 = iso(1.0f, 1.0f, 0.0f);
-        const glm::vec2 p010 = iso(0.0f, 1.0f, 0.0f);
-
-        const auto uvSlope = tileUvRect(info.topTile, 0.0f, 1.0f, 0.0f, 1.0f);
-        pushUiTexturedQuad(
-            verts, p001, p101, p110, p010,
-            uvSlope[0], uvSlope[1], uvSlope[2], uvSlope[3],
-            glm::vec4{info.topTint * 1.02f, 1.0f});
-
-        // Right gable triangle (+X face)
-        const auto uvSide = tileUvRect(info.sideTile, 0.0f, 1.0f, 0.0f, 1.0f);
-        const glm::vec4 gCol{sideTint * 0.64f, 1.0f};
-        verts.push_back(UiVertex{p101, gCol, uvSide[0]});
-        verts.push_back(UiVertex{p100, gCol, uvSide[1]});
-        verts.push_back(UiVertex{p110, gCol, uvSide[2]});
+        drawIsoBox(BlockLocalBounds{0.0f, 0.00f, 0.00f, 1.0f, 0.25f, 1.00f});
+        drawIsoBox(BlockLocalBounds{0.0f, 0.25f, 0.00f, 1.0f, 0.50f, 0.75f});
+        drawIsoBox(BlockLocalBounds{0.0f, 0.50f, 0.00f, 1.0f, 0.75f, 0.50f});
+        drawIsoBox(BlockLocalBounds{0.0f, 0.75f, 0.00f, 1.0f, 1.00f, 0.25f});
         return;
     }
 
@@ -1398,6 +1384,19 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
     locWaterRipples_ = glGetUniformLocation(waterProgram_.id(), "u_WaterRipples[0]");
     waterSkyLocs_ = querySkyUniformLocs(waterProgram_.id());
 
+    // Per-block 16x16 Pixel Paint Overlay shader (greedy merged quads with full sun/shadow/point lights/fog!)
+    paintOverlayProgram_ = gl::loadShaderProgram(
+        assetsDir / "shaders" / "paint_overlay.vert",
+        assetsDir / "shaders" / "paint_overlay.frag");
+    locPaintViewProj_ = glGetUniformLocation(paintOverlayProgram_.id(), "u_ViewProj");
+    locPaintLightViewProj_ = glGetUniformLocation(paintOverlayProgram_.id(), "u_LightViewProj");
+    locPaintSunDir_ = glGetUniformLocation(paintOverlayProgram_.id(), "u_SunDir");
+    locPaintCameraPos_ = glGetUniformLocation(paintOverlayProgram_.id(), "u_CameraPos");
+    locPaintTimeSec_ = glGetUniformLocation(paintOverlayProgram_.id(), "u_TimeSec");
+    locPaintFogStart_ = glGetUniformLocation(paintOverlayProgram_.id(), "u_FogStart");
+    locPaintFogEnd_ = glGetUniformLocation(paintOverlayProgram_.id(), "u_FogEnd");
+    paintOverlaySkyLocs_ = querySkyUniformLocs(paintOverlayProgram_.id());
+
     // 2048x2048 OpenGL 4.6 DSA Directional Sun Shadow Map + Hardware PCF (pure depth-only opaque pass!)
     shadowBlockProgram_ = gl::loadShaderProgram(
         assetsDir / "shaders" / "shadow_block.vert",
@@ -2009,7 +2008,7 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
             return m;
         };
 
-        const std::array<std::pair<ToolKind, const char*>, 12> kToolFiles{{
+        const std::array<std::pair<ToolKind, const char*>, 13> kToolFiles{{
             {ToolKind::FlintKnife,    "flint_knife.bbmodel"},
             {ToolKind::FlintAxe,      "flint_axe.bbmodel"},
             {ToolKind::MetalAxe,      "metal_axe.bbmodel"},
@@ -2022,6 +2021,7 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
             {ToolKind::TorchUnlit,    "torch.bbmodel"},
             {ToolKind::TorchLit,      "torch.bbmodel"},
             {ToolKind::RawFish,       "raw_fish.bbmodel"},
+            {ToolKind::Paintbrush,    "paintbrush.bbmodel"},
         }};
 
         const std::filesystem::path toolsDir = assetsDir / "models" / "tools";
@@ -2550,6 +2550,46 @@ WaterGpuMesh Renderer::uploadWaterMesh(const WaterMeshData& meshData) const {
 
 void Renderer::updateDynamicWaterMesh(const WaterMeshData& meshData) {
     dynamicWaterMesh_ = uploadWaterMesh(meshData);
+}
+
+void Renderer::updatePaintOverlayMesh(const PaintOverlayMeshData& meshData) {
+    PropGpuMesh gpu{};
+    if (meshData.vertices.empty() || meshData.indices.empty()) {
+        paintOverlayMesh_ = std::move(gpu);
+        return;
+    }
+    gpu.vao = gl::createVertexArray();
+    gpu.vbo = gl::createBuffer();
+    gpu.ebo = gl::createBuffer();
+    gpu.indexCount = static_cast<u32>(meshData.indices.size());
+
+    glNamedBufferStorage(
+        gpu.vbo.id(),
+        static_cast<GLsizeiptr>(meshData.vertices.size() * sizeof(PaintOverlayVertex)),
+        meshData.vertices.data(),
+        0);
+    glNamedBufferStorage(
+        gpu.ebo.id(),
+        static_cast<GLsizeiptr>(meshData.indices.size() * sizeof(u32)),
+        meshData.indices.data(),
+        0);
+
+    glVertexArrayVertexBuffer(gpu.vao.id(), 0, gpu.vbo.id(), 0, static_cast<GLsizei>(sizeof(PaintOverlayVertex)));
+    glVertexArrayElementBuffer(gpu.vao.id(), gpu.ebo.id());
+
+    glEnableVertexArrayAttrib(gpu.vao.id(), 0);
+    glVertexArrayAttribFormat(gpu.vao.id(), 0, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(PaintOverlayVertex, position)));
+    glVertexArrayAttribBinding(gpu.vao.id(), 0, 0);
+
+    glEnableVertexArrayAttrib(gpu.vao.id(), 1);
+    glVertexArrayAttribFormat(gpu.vao.id(), 1, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(PaintOverlayVertex, normal)));
+    glVertexArrayAttribBinding(gpu.vao.id(), 1, 0);
+
+    glEnableVertexArrayAttrib(gpu.vao.id(), 2);
+    glVertexArrayAttribFormat(gpu.vao.id(), 2, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(PaintOverlayVertex, color)));
+    glVertexArrayAttribBinding(gpu.vao.id(), 2, 0);
+
+    paintOverlayMesh_ = std::move(gpu);
 }
 
 void Renderer::updateLoadedColumnMask(const std::array<u8, 64U * 64U>& mask, ColumnCoord origin) const noexcept {
@@ -3431,6 +3471,32 @@ RenderStats Renderer::renderFrame(
     }
     glEnable(GL_CULL_FACE);
 
+    // Pass 1.5: Per-Block 16x16 Pixel Paint Overlays (1 draw call, polygon-offset flush on top of block meshes!)
+    if (paintOverlayMesh_.indexCount > 0U) {
+        glUseProgram(paintOverlayProgram_.id());
+        glBindTextureUnit(4, shadowDepthTex_.id());
+        glProgramUniformMatrix4fv(paintOverlayProgram_.id(), locPaintViewProj_, 1, GL_FALSE, glm::value_ptr(viewProj));
+        glProgramUniformMatrix4fv(paintOverlayProgram_.id(), locPaintLightViewProj_, 1, GL_FALSE, glm::value_ptr(lightViewProj));
+        glProgramUniform3fv(paintOverlayProgram_.id(), locPaintSunDir_, 1, glm::value_ptr(sunDir));
+        glProgramUniform3fv(paintOverlayProgram_.id(), locPaintCameraPos_, 1, glm::value_ptr(camTransform.position));
+        glProgramUniform1f(paintOverlayProgram_.id(), locPaintTimeSec_, timeSec);
+        glProgramUniform1f(paintOverlayProgram_.id(), locPaintFogStart_, fogEnd * 0.52f);
+        glProgramUniform1f(paintOverlayProgram_.id(), locPaintFogEnd_, fogEnd);
+        uploadSkyUniforms(paintOverlayProgram_.id(), paintOverlaySkyLocs_, sky, pointLights);
+
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_FALSE);
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(-2.5f, -6.0f);
+        glBindVertexArray(paintOverlayMesh_.vao.id());
+        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(paintOverlayMesh_.indexCount), GL_UNSIGNED_INT, nullptr);
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+        stats.trianglesDrawn += paintOverlayMesh_.indexCount / 3U;
+    }
+
     // Pass 2: Distant Multi-Tier Voxel LOD Rings (frustum-culled & sorted front-to-back for Early-Z!)
     const auto lodView = registry.view<const LodTileTag, const LodGpuMesh>();
     if (lodView.begin() != lodView.end()) {
@@ -4219,36 +4285,13 @@ RenderStats Renderer::renderFrame(
 
             evaluateBbPose(activePlayerModel, pose, playerBoneMatrices_);
 
-            const bool isFpsHorizontal = playerState.hideHead &&
-                (playerState.swimBlend > 0.15f || playerState.diveBlend > 0.15f || playerState.proneBlend > 0.15f);
-            const bool hasRightHandVisual = playerState.heldItem.isTool() || playerState.heldItem.isResource() ||
-                playerState.heldItem.isBlock() || (playerState.swingProgress01 > 0.0f);
-            const bool hasLeftHandVisual = (playerState.combatShieldName != nullptr) ||
-                (playerState.fireAction != FireActionKind::None) ||
-                (playerState.equipPhase != EquipAnimPhase::None);
-
             for (std::size_t bi = 0; bi < activeBoneMeshes.size(); ++bi) {
                 const PropGpuMesh& boneMesh = activeBoneMeshes[bi];
                 if (boneMesh.indexCount == 0U) {
                     continue;
                 }
-                if (playerState.hideHead) {
-                    const std::string& bn = activePlayerModel.bones[bi].name;
-                    // Clean First-Person view: hide head, torso, pelvis, shoulders & legs so looking straight down,
-                    // digging/bridging, high FOV, or diving underwater is NEVER blocked by body geometry!
-                    // (All bones + hair + back-holstered tools remain 100% visible in Third-Person [F5].)
-                    if (bn == "head" || bn == "torso" || bn == "pelvis" ||
-                        bn == "arm_upper_l" || bn == "arm_upper_r" ||
-                        bn == "leg_upper_l" || bn == "leg_upper_r" ||
-                        bn == "leg_lower_l" || bn == "leg_lower_r") {
-                        continue;
-                    }
-                    if (bn == "arm_lower_l" && (!hasLeftHandVisual || isFpsHorizontal)) {
-                        continue;
-                    }
-                    if (bn == "arm_lower_r" && isFpsHorizontal && !hasRightHandVisual) {
-                        continue;
-                    }
+                if (playerState.hideHead && activePlayerModel.bones[bi].name == "head") {
+                    continue;
                 }
                 glBindVertexArray(boneMesh.vao.id());
                 glProgramUniformMatrix4fv(
@@ -4382,13 +4425,13 @@ RenderStats Renderer::renderFrame(
                             }
                             wristRollDeg = 0.0f;
                         } else if (playerState.actionAnim == PlayerActionAnim::ShovelDig) {
-                            // Matches shovel_dig keyframes (0.00 -> 0.22 -> 0.36 plunge -> 0.45 lift -> 0.54 side-flick -> 0.72s)
+                            // Matches smooth 0.62s shovel_dig: neutral(0) -> cock/aim down -> plunge into dirt -> scoop lift -> recover!
                             constexpr std::array<glm::vec3, 6> kShovelWrist{{
-                                {0.000f,   6.0f,  0.0f},
-                                {0.306f,  18.0f,  0.0f},
-                                {0.500f,  22.0f,  0.0f},
-                                {0.625f, -14.0f, 16.0f},
-                                {0.750f, -26.0f, 36.0f},
+                                {0.000f,   0.0f,  0.0f},
+                                {0.226f, -62.0f,  0.0f},
+                                {0.484f, -94.0f,  0.0f},
+                                {0.726f, -86.0f, 16.0f},
+                                {0.880f, -32.0f,  6.0f},
                                 {1.000f,   0.0f,  0.0f},
                             }};
                             sampleCurve(p, kShovelWrist, 6U, wristPitchDeg, wristRollDeg);
@@ -4550,6 +4593,9 @@ RenderStats Renderer::renderFrame(
                                     glProgramUniform3f(propProgram_.id(), locPropTintColor_, 2.10f * fl, 1.15f * fl, 0.30f * fl);
                                 } else if (playerState.heldItem.tool == ToolKind::TorchUnlit) {
                                     glProgramUniform3f(propProgram_.id(), locPropTintColor_, 0.30f, 0.25f, 0.22f);
+                                } else if (playerState.heldItem.tool == ToolKind::Paintbrush) {
+                                    const glm::vec3 tip = playerState.paintBrushTipColor;
+                                    glProgramUniform3f(propProgram_.id(), locPropTintColor_, tip.r, tip.g, tip.b);
                                 } else if (hasTex && (isFlintOnlyTool(playerState.heldItem.tool) || isFireStarterTool(playerState.heldItem.tool))) {
                                     glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
                                 } else if (hasTex) {
@@ -5778,6 +5824,13 @@ void Renderer::renderUiToolIcons(
                     glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.95f, 1.05f, 0.28f);
                 } else if (ic.tool == ToolKind::TorchUnlit) {
                     glProgramUniform3f(propProgram_.id(), locPropTintColor_, 0.30f, 0.25f, 0.22f);
+                } else if (ic.tool == ToolKind::Paintbrush) {
+                    glProgramUniform3f(
+                        propProgram_.id(),
+                        locPropTintColor_,
+                        activePaintIconTipColor_.r,
+                        activePaintIconTipColor_.g,
+                        activePaintIconTipColor_.b);
                 } else if (hasTex && (isFlintOnlyTool(ic.tool) || isFireStarterTool(ic.tool))) {
                     glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
                 } else if (hasTex) {
@@ -6114,6 +6167,13 @@ void Renderer::renderUiPlayerPreview(
                         glProgramUniform3f(propProgram_.id(), locPropTintColor_, 2.0f, 1.10f, 0.30f);
                     } else if (heldItem.tool == ToolKind::TorchUnlit) {
                         glProgramUniform3f(propProgram_.id(), locPropTintColor_, 0.30f, 0.25f, 0.22f);
+                    } else if (heldItem.tool == ToolKind::Paintbrush) {
+                        glProgramUniform3f(
+                            propProgram_.id(),
+                            locPropTintColor_,
+                            activePaintIconTipColor_.r,
+                            activePaintIconTipColor_.g,
+                            activePaintIconTipColor_.b);
                     } else if (hasTex && (isFlintOnlyTool(heldItem.tool) || isFireStarterTool(heldItem.tool))) {
                         glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
                     } else {
@@ -6622,6 +6682,7 @@ void Renderer::renderHud(
     constexpr glm::vec4 kUiBorder{1.0f, 1.0f, 1.0f, 0.24f};
     constexpr glm::vec4 kUiText{1.0f, 1.0f, 1.0f, 0.96f};
     constexpr glm::vec4 kUiTextSub{0.76f, 0.76f, 0.78f, 0.88f};
+    activePaintIconTipColor_ = playerState.paintBrushTipColor;
 
     char xyzLine[96]{};
     std::snprintf(
@@ -8272,6 +8333,219 @@ void Renderer::renderHud(
         pushUiRect(uiVerts_, tx, ty, tw, th, kUiBg);
         pushUiBorderRect(uiVerts_, tx, ty, tw, th, 1.0f, kUiBorder);
         pushUiText(uiVerts_, tx + 11.0f, ty + 8.0f, kHintScale, hint, kUiTextSub);
+    }
+
+    auto drawCheckerSwatch = [&](f32 sx, f32 sy, f32 sw, f32 sh) {
+        constexpr glm::vec4 kChkA{0.82f, 0.82f, 0.86f, 0.95f};
+        constexpr glm::vec4 kChkB{0.34f, 0.34f, 0.38f, 0.95f};
+        constexpr i32 kCols = 4;
+        constexpr i32 kRows = 3;
+        const f32 cw = sw / static_cast<f32>(kCols);
+        const f32 ch = sh / static_cast<f32>(kRows);
+        for (i32 r = 0; r < kRows; ++r) {
+            for (i32 c = 0; c < kCols; ++c) {
+                pushUiRect(
+                    uiVerts_,
+                    sx + static_cast<f32>(c) * cw,
+                    sy + static_cast<f32>(r) * ch,
+                    cw + 0.5f,
+                    ch + 0.5f,
+                    ((r + c) % 2 == 0) ? kChkA : kChkB);
+            }
+        }
+        // Subtle crisp red-white diagonal erase slash across checkerboard
+        pushUiThickSegment(
+            uiVerts_,
+            glm::vec2{sx + 3.0f, sy + sh - 3.0f},
+            glm::vec2{sx + sw - 3.0f, sy + 3.0f},
+            1.8f,
+            glm::vec4{0.92f, 0.24f, 0.24f, 0.92f});
+    };
+
+    // Active Paintbrush compact HUD badge above hotbar (shows live swatch, opacity, mode & [R] shortcut)
+    if (pauseOverlay.mode == MenuScreenMode::None &&
+        !pauseOverlay.hideHud &&
+        !pauseOverlay.paintMenuOpen &&
+        !pauseOverlay.radialWheelOpen &&
+        !pauseOverlay.worldMapOpen &&
+        !pauseOverlay.topDownArchitectActive &&
+        playerState.heldItem.isTool() &&
+        playerState.heldItem.tool == ToolKind::Paintbrush) {
+        const std::size_t colIdx = static_cast<std::size_t>(
+            std::clamp(pauseOverlay.paintColorIndex, 0, static_cast<i32>(kPaintPaletteCount) - 1));
+        const PaintSwatch& sw = kPaintPalette[colIdx];
+        const f32 op = std::clamp(pauseOverlay.paintOpacity, 0.10f, 1.0f);
+        const i32 opPct = static_cast<i32>(std::lround(op * 100.0f));
+        char brushHud[144]{};
+        if (sw.isEraser()) {
+            std::snprintf(
+                brushHud,
+                sizeof(brushHud),
+                "%s  |  SIZE: %s  |  [R] PALETTE",
+                sw.name,
+                paintBrushModeName(pauseOverlay.paintBrushMode));
+        } else {
+            std::snprintf(
+                brushHud,
+                sizeof(brushHud),
+                "%s %d%%  |  SIZE: %s  |  [R] PALETTE",
+                sw.name,
+                opPct,
+                paintBrushModeName(pauseOverlay.paintBrushMode));
+        }
+        constexpr f32 kBScale = 1.35f;
+        const f32 txtW = measureUiTextWidth(brushHud, kBScale);
+        constexpr f32 kSwBox = 16.0f;
+        const f32 pillW = txtW + kSwBox + 30.0f;
+        constexpr f32 kPillH = 26.0f;
+        const HotbarLayout hb = computeHotbarLayout(framebufferWidth, framebufferHeight);
+        const f32 px = cx - pillW * 0.5f;
+        const f32 py = hb.bar.y - kPillH - 36.0f;
+        pushUiRect(uiVerts_, px, py, pillW, kPillH, kUiBg);
+        pushUiBorderRect(uiVerts_, px, py, pillW, kPillH, 1.0f, kUiBorder);
+        const f32 sx = px + 8.0f;
+        const f32 sy = py + (kPillH - kSwBox) * 0.5f;
+        if (sw.isEraser()) {
+            drawCheckerSwatch(sx, sy, kSwBox, kSwBox);
+        } else {
+            if (op < 0.99f) {
+                drawCheckerSwatch(sx, sy, kSwBox, kSwBox);
+            }
+            const glm::vec4 c = sw.toVec4();
+            pushUiRect(uiVerts_, sx, sy, kSwBox, kSwBox, glm::vec4{c.r, c.g, c.b, op});
+        }
+        pushUiBorderRect(uiVerts_, sx, sy, kSwBox, kSwBox, 1.0f, glm::vec4{1.0f, 1.0f, 1.0f, 0.55f});
+        pushUiText(uiVerts_, sx + kSwBox + 9.0f, py + 8.0f, kBScale, brushHud, kUiText);
+    }
+
+    // [R] Paintbrush Size, Opacity & Color Palette Studio Overlay (unified monochrome theme)
+    if (pauseOverlay.mode == MenuScreenMode::None && pauseOverlay.paintMenuOpen) {
+        constexpr glm::vec4 kDimBackdrop{0.01f, 0.01f, 0.02f, 0.42f};
+        constexpr glm::vec4 kBtnDef{0.09f, 0.09f, 0.11f, 0.80f};
+        constexpr glm::vec4 kBtnHov{0.22f, 0.22f, 0.25f, 0.92f};
+        constexpr glm::vec4 kBtnAct{0.26f, 0.26f, 0.30f, 0.96f};
+        constexpr glm::vec4 kBdrAct{1.0f, 1.0f, 1.0f, 0.92f};
+
+        pushUiRect(
+            uiVerts_,
+            0.0f,
+            0.0f,
+            static_cast<f32>(framebufferWidth),
+            static_cast<f32>(framebufferHeight),
+            kDimBackdrop);
+
+        const PaintMenuLayout pm = computePaintMenuLayout(framebufferWidth, framebufferHeight);
+        pushUiRect(uiVerts_, pm.panel.x, pm.panel.y, pm.panel.w, pm.panel.h, kUiBg);
+        pushUiBorderRect(uiVerts_, pm.panel.x, pm.panel.y, pm.panel.w, pm.panel.h, 1.2f, kUiBorder);
+
+        pushUiText(uiVerts_, pm.panel.x + 18.0f, pm.panel.y + 15.0f, 1.75f, "PAINTBRUSH PALETTE", kUiText);
+
+        // Close [X] button
+        const bool closeHov = pm.closeBtn.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
+        pushUiRect(uiVerts_, pm.closeBtn.x, pm.closeBtn.y, pm.closeBtn.w, pm.closeBtn.h, closeHov ? kBtnHov : kBtnDef);
+        pushUiBorderRect(uiVerts_, pm.closeBtn.x, pm.closeBtn.y, pm.closeBtn.w, pm.closeBtn.h, 1.0f, closeHov ? kBdrAct : kUiBorder);
+        const f32 xw = measureUiTextWidth("X", 1.5f);
+        pushUiText(uiVerts_, pm.closeBtn.x + (pm.closeBtn.w - xw) * 0.5f, pm.closeBtn.y + 6.0f, 1.5f, "X", kUiText);
+
+        // Section 1: Brush Size selector (1 PX / 2 PX / 4 PX / FACE / BLOCK)
+        pushUiText(uiVerts_, pm.panel.x + 18.0f, pm.panel.y + 44.0f, 1.25f, "BRUSH SIZE", kUiTextSub);
+        for (i32 i = 0; i < kPaintBrushModeCount; ++i) {
+            const UiRect& r = pm.sizeBtns[static_cast<std::size_t>(i)];
+            const bool active = (static_cast<i32>(pauseOverlay.paintBrushMode) == i);
+            const bool hov = r.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
+            pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, active ? kBtnAct : (hov ? kBtnHov : kBtnDef));
+            pushUiBorderRect(uiVerts_, r.x, r.y, r.w, r.h, active ? 1.6f : 1.0f, active ? kBdrAct : (hov ? kBdrAct : kUiBorder));
+            const char* lbl = paintBrushModeName(static_cast<PaintBrushMode>(i));
+            const f32 lw = measureUiTextWidth(lbl, 1.40f);
+            pushUiText(uiVerts_, r.x + (r.w - lw) * 0.5f, r.y + 10.0f, 1.40f, lbl, (active || hov) ? kUiText : kUiTextSub);
+        }
+
+        // Section 2: Opacity Slider (10% .. 100%, lets underlying block texture shine through!)
+        const f32 op = std::clamp(pauseOverlay.paintOpacity, 0.10f, 1.0f);
+        const i32 opPct = static_cast<i32>(std::lround(op * 100.0f));
+        char opLbl[48]{};
+        std::snprintf(opLbl, sizeof(opLbl), "OPACITY: %d%%", opPct);
+        pushUiText(uiVerts_, pm.panel.x + 18.0f, pm.panel.y + 104.0f, 1.25f, opLbl, kUiText);
+        {
+            const UiRect& tr = pm.opacityTrack;
+            const f32 frac = std::clamp((op - 0.10f) / 0.90f, 0.0f, 1.0f);
+            const bool trHov = tr.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
+            pushUiRect(uiVerts_, tr.x, tr.y + 5.0f, tr.w, 8.0f, kBtnDef);
+            pushUiRect(uiVerts_, tr.x, tr.y + 5.0f, tr.w * frac, 8.0f, glm::vec4{0.84f, 0.84f, 0.88f, 0.90f});
+            pushUiBorderRect(uiVerts_, tr.x, tr.y + 5.0f, tr.w, 8.0f, 1.0f, trHov ? kBdrAct : kUiBorder);
+            const f32 knobX = tr.x + tr.w * frac - 6.0f;
+            pushUiRect(uiVerts_, knobX, tr.y + 1.0f, 12.0f, 16.0f, kUiText);
+            pushUiBorderRect(uiVerts_, knobX, tr.y + 1.0f, 12.0f, 16.0f, 1.0f, glm::vec4{0.05f, 0.05f, 0.07f, 0.92f});
+        }
+
+        // Section 3: 32-Swatch Color Palette (Index 0 = Transparent Eraser)
+        pushUiText(uiVerts_, pm.panel.x + 18.0f, pm.panel.y + 150.0f, 1.25f, "COLOR PALETTE  (FIRST SWATCH = CLEAR / ERASE)", kUiTextSub);
+        const i32 selColorIdx = std::clamp(pauseOverlay.paintColorIndex, 0, static_cast<i32>(kPaintPaletteCount) - 1);
+        i32 hoveredSwatch = -1;
+        for (std::size_t i = 0U; i < kPaintPaletteCount; ++i) {
+            const UiRect& r = pm.colorSwatches[i];
+            const PaintSwatch& sw = kPaintPalette[i];
+            const bool active = (static_cast<i32>(i) == selColorIdx);
+            const bool hov = r.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
+            if (hov) {
+                hoveredSwatch = static_cast<i32>(i);
+            }
+            if (sw.isEraser()) {
+                drawCheckerSwatch(r.x + 2.0f, r.y + 2.0f, r.w - 4.0f, r.h - 4.0f);
+            } else {
+                pushUiRect(uiVerts_, r.x + 2.0f, r.y + 2.0f, r.w - 4.0f, r.h - 4.0f, sw.toVec4());
+            }
+            pushUiBorderRect(
+                uiVerts_,
+                r.x,
+                r.y,
+                r.w,
+                r.h,
+                active ? 2.4f : (hov ? 1.8f : 1.0f),
+                active ? kBdrAct : (hov ? glm::vec4{1.0f, 1.0f, 1.0f, 0.72f} : kUiBorder));
+        }
+
+        // Footer: Live translucent preview swatch (over checkerboard!) + name + controls guide
+        const std::size_t shownIdx = static_cast<std::size_t>((hoveredSwatch >= 0) ? hoveredSwatch : selColorIdx);
+        const PaintSwatch& shownSw = kPaintPalette[shownIdx];
+        const f32 footY = pm.panel.y + pm.panel.h - 46.0f;
+        const f32 swBox = 24.0f;
+        if (shownSw.isEraser()) {
+            drawCheckerSwatch(pm.panel.x + 18.0f, footY + 4.0f, swBox, swBox);
+        } else {
+            if (op < 0.99f) {
+                drawCheckerSwatch(pm.panel.x + 18.0f, footY + 4.0f, swBox, swBox);
+            }
+            const glm::vec4 c = shownSw.toVec4();
+            pushUiRect(uiVerts_, pm.panel.x + 18.0f, footY + 4.0f, swBox, swBox, glm::vec4{c.r, c.g, c.b, op});
+        }
+        pushUiBorderRect(uiVerts_, pm.panel.x + 18.0f, footY + 4.0f, swBox, swBox, 1.2f, kBdrAct);
+
+        char footTitle[112]{};
+        if (shownSw.isEraser()) {
+            std::snprintf(
+                footTitle,
+                sizeof(footTitle),
+                "%s  |  SIZE: %s",
+                shownSw.name,
+                paintBrushModeName(pauseOverlay.paintBrushMode));
+        } else {
+            std::snprintf(
+                footTitle,
+                sizeof(footTitle),
+                "%s  (%d%%)  |  SIZE: %s",
+                shownSw.name,
+                opPct,
+                paintBrushModeName(pauseOverlay.paintBrushMode));
+        }
+        pushUiText(uiVerts_, pm.panel.x + 52.0f, footY + 4.0f, 1.40f, footTitle, kUiText);
+        pushUiText(
+            uiVerts_,
+            pm.panel.x + 52.0f,
+            footY + 21.0f,
+            1.15f,
+            "LMB: PAINT/ERASE  |  RMB: PICK COLOR  |  [R] OR ESC: CLOSE",
+            kUiTextSub);
     }
 
     // Pause Overlay (when ESC is pressed during gameplay)

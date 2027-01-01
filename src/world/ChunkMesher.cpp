@@ -505,7 +505,7 @@ ChunkMeshData buildChunkMesh(
                 }
 
                 // ---------------------------------------------------------------
-                // 45-degree Pitched Roof (Straight + Auto Hip / Valley Corners!)
+                // 4-Tier Voxel Stepped Roof (Pure Orthogonal Voxel Tiers + Auto Hip / Valley Corners!)
                 // ---------------------------------------------------------------
                 if (isRoof(id)) {
                     const BlockShape rShape = blockShape(id);
@@ -514,6 +514,7 @@ ChunkMeshData buildChunkMesh(
                     const BlockId nbW = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x - 1, y, z);
                     const BlockId nbE = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x + 1, y, z);
                     const BlockId nbD = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x, y - 1, z);
+                    const BlockId nbU = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x, y + 1, z);
                     const CornerKind corner = resolveDirectionalCorner(id, nbN, nbS, nbW, nbE);
 
                     i32 fx = 0, fz = -1;
@@ -545,11 +546,17 @@ ChunkMeshData buildChunkMesh(
                     auto sameShiftRoof = [roofShifted](BlockId nb) noexcept -> bool {
                         return isRoof(nb) && (isHalfYShifted(nb) == roofShifted);
                     };
+                    auto isOppositeRoof = [&](BlockId nb) noexcept -> bool {
+                        if (!sameShiftRoof(nb)) return false;
+                        i32 nfx = 0, nfz = 0;
+                        directionalFacingXZ(blockShape(nb), nfx, nfz);
+                        return nfx == -fx && nfz == -fz;
+                    };
 
-                    auto emitTri = [&](
-                        const glm::vec3& p0, const glm::vec3& p1, const glm::vec3& p2,
-                        const glm::vec2& uv0, const glm::vec2& uv1, const glm::vec2& uv2,
-                        const glm::vec3& nrm, i32 appearanceFace, f32 ao0, f32 ao1, f32 ao2) {
+                    auto emitQuad = [&](
+                        const glm::vec3& p0, const glm::vec3& p1, const glm::vec3& p2, const glm::vec3& p3,
+                        const glm::vec2& uv0, const glm::vec2& uv1, const glm::vec2& uv2, const glm::vec2& uv3,
+                        const glm::vec3& nrm, i32 appearanceFace, f32 ao0, f32 ao1, f32 ao2, f32 ao3) {
                         const FaceUvInfo uvInfo = faceAppearance(id, appearanceFace);
                         const bool faceUsesSoil = useSoilTint || (baseBlock(id) == BlockId::Grass && appearanceFace == 1);
                         const glm::vec3 faceTintCol = faceUsesSoil ? soilCol : biomeCol;
@@ -569,28 +576,21 @@ ChunkMeshData buildChunkMesh(
                         mesh.vertices.push_back(ChunkVertex{p0, nrm, toAtlas(uv0), faceTintCol, faceTintMode, ao0});
                         mesh.vertices.push_back(ChunkVertex{p1, nrm, toAtlas(uv1), faceTintCol, faceTintMode, ao1});
                         mesh.vertices.push_back(ChunkVertex{p2, nrm, toAtlas(uv2), faceTintCol, faceTintMode, ao2});
+                        mesh.vertices.push_back(ChunkVertex{p3, nrm, toAtlas(uv3), faceTintCol, faceTintMode, ao3});
                         mesh.indices.push_back(bv + 0U);
                         mesh.indices.push_back(bv + 1U);
                         mesh.indices.push_back(bv + 2U);
+                        mesh.indices.push_back(bv + 0U);
+                        mesh.indices.push_back(bv + 2U);
+                        mesh.indices.push_back(bv + 3U);
                     };
 
-                    auto emitQuad = [&](
-                        const glm::vec3& p0, const glm::vec3& p1, const glm::vec3& p2, const glm::vec3& p3,
-                        const glm::vec2& uv0, const glm::vec2& uv1, const glm::vec2& uv2, const glm::vec2& uv3,
-                        const glm::vec3& nrm, i32 appearanceFace, f32 aoBot, f32 aoTop) {
-                        emitTri(p0, p1, p2, uv0, uv1, uv2, nrm, appearanceFace, aoBot, aoBot, aoTop);
-                        emitTri(p0, p2, p3, uv0, uv2, uv3, nrm, appearanceFace, aoBot, aoTop, aoTop);
-                    };
-
-                    constexpr f32 kInvSqrt2 = 0.70710678f;
+                    const glm::vec3 nUp{0.0f, 1.0f, 0.0f};
                     const glm::vec3 nDown{0.0f, -1.0f, 0.0f};
                     const glm::vec3 nBack  = rotateDirectionalNormal(rShape, 0.0f, 0.0f, -1.0f);
                     const glm::vec3 nFront = rotateDirectionalNormal(rShape, 0.0f, 0.0f,  1.0f);
                     const glm::vec3 nLeft  = rotateDirectionalNormal(rShape, -1.0f, 0.0f, 0.0f);
                     const glm::vec3 nRight = rotateDirectionalNormal(rShape,  1.0f, 0.0f, 0.0f);
-                    const glm::vec3 nSlopeFront = rotateDirectionalNormal(rShape, 0.0f, kInvSqrt2, kInvSqrt2);
-                    const glm::vec3 nSlopeRight = rotateDirectionalNormal(rShape, kInvSqrt2, kInvSqrt2, 0.0f);
-                    const glm::vec3 nSlopeLeft  = rotateDirectionalNormal(rShape, -kInvSqrt2, kInvSqrt2, 0.0f);
 
                     const bool roofBottomCovered = isOpaqueSolid(nbD) && (
                         !roofShifted
@@ -602,79 +602,175 @@ ChunkMeshData buildChunkMesh(
                         emitQuad(
                             roofPt(0, 0, 0), roofPt(1, 0, 0), roofPt(1, 0, 1), roofPt(0, 0, 1),
                             {0, 1}, {1, 1}, {1, 0}, {0, 0},
-                            nDown, 1, 0.85f, 0.85f);
+                            nDown, 1, 0.84f, 0.84f, 0.84f, 0.84f);
                     }
 
-                    if (corner == CornerKind::Straight) {
-                        emitQuad(
-                            roofPt(0, 0, 1), roofPt(1, 0, 1), roofPt(1, 1, 0), roofPt(0, 1, 0),
-                            {0, 1}, {1, 1}, {1, 0}, {0, 0},
-                            nSlopeFront, 0, 0.88f, 1.0f);
-                        if (!sameShiftFull(nbBack)) {
-                            emitQuad(
-                                roofPt(1, 0, 0), roofPt(0, 0, 0), roofPt(0, 1, 0), roofPt(1, 1, 0),
-                                {0, 1}, {1, 1}, {1, 0}, {0, 0},
-                                nBack, 2, 0.84f, 0.98f);
+                    const bool topFullCovered = !roofShifted && isOpaqueFull(nbU);
+                    const bool backCovered = sameShiftFull(nbBack) ||
+                        ((corner == CornerKind::OuterLeft || corner == CornerKind::OuterRight) && sameShiftRoof(nbBack)) ||
+                        ((corner == CornerKind::Straight || corner == CornerKind::InnerLeft || corner == CornerKind::InnerRight) && isOppositeRoof(nbBack));
+                    const bool frontCovered = sameShiftFull(nbFront) ||
+                        ((corner == CornerKind::InnerLeft || corner == CornerKind::InnerRight) && sameShiftRoof(nbFront));
+                    const bool leftCovered = sameShiftFull(nbLeft) ||
+                        (sameShiftRoof(nbLeft) && (blockShape(nbLeft) == rShape || corner == CornerKind::OuterLeft));
+                    const bool rightCovered = sameShiftFull(nbRight) ||
+                        (sameShiftRoof(nbRight) && (blockShape(nbRight) == rShape || corner == CornerKind::OuterRight));
+
+                    // Precompute 4x4 voxel tier heights (each tier = 0.25m)
+                    i32 tiers[4][4]{};
+                    for (i32 iv = 0; iv < 4; ++iv) {
+                        for (i32 iu = 0; iu < 4; ++iu) {
+                            tiers[iv][iu] = roofVoxelTier(corner, iu, iv);
                         }
-                        if (!sameShiftFull(nbRight) && !(sameShiftRoof(nbRight) && blockShape(nbRight) == rShape)) {
-                            emitTri(
-                                roofPt(1, 0, 1), roofPt(1, 0, 0), roofPt(1, 1, 0),
-                                {0, 1}, {1, 1}, {1, 0},
-                                nRight, 2, 0.84f, 0.84f, 0.98f);
+                    }
+
+                    // 1) Top treads (+Y) + Front/Back risers (+/-V), horizontally merged along u for minimal tris!
+                    for (i32 iv = 0; iv < 4; ++iv) {
+                        const f32 v0 = static_cast<f32>(iv) * 0.25f;
+                        const f32 v1 = static_cast<f32>(iv + 1) * 0.25f;
+
+                        // Top treads (+Y)
+                        i32 iu = 0;
+                        while (iu < 4) {
+                            const i32 h = tiers[iv][iu];
+                            const bool backStep = (iv > 0 && tiers[iv - 1][iu] > h);
+                            const bool leftStep = (iu > 0 && tiers[iv][iu - 1] > h);
+                            const bool rightStep = (iu < 3 && tiers[iv][iu + 1] > h);
+                            i32 iuEnd = iu + 1;
+                            if (!leftStep && !rightStep) {
+                                while (iuEnd < 4 && tiers[iv][iuEnd] == h) {
+                                    const bool nbBackStep = (iv > 0 && tiers[iv - 1][iuEnd] > h);
+                                    const bool nbLeftStep = (tiers[iv][iuEnd - 1] > h);
+                                    const bool nbRightStep = (iuEnd < 3 && tiers[iv][iuEnd + 1] > h);
+                                    if (nbBackStep != backStep || nbLeftStep || nbRightStep) break;
+                                    ++iuEnd;
+                                }
+                            }
+                            if (!(h == 4 && topFullCovered)) {
+                                const f32 u0 = static_cast<f32>(iu) * 0.25f;
+                                const f32 u1 = static_cast<f32>(iuEnd) * 0.25f;
+                                const f32 yTop = static_cast<f32>(h) * 0.25f;
+                                const f32 aoFL = leftStep ? 0.86f : 1.00f;
+                                const f32 aoFR = rightStep ? 0.86f : 1.00f;
+                                const f32 aoBR = (backStep || rightStep) ? 0.84f : 1.00f;
+                                const f32 aoBL = (backStep || leftStep) ? 0.84f : 1.00f;
+                                emitQuad(
+                                    roofPt(u0, yTop, v1), roofPt(u1, yTop, v1),
+                                    roofPt(u1, yTop, v0), roofPt(u0, yTop, v0),
+                                    {u0, v1}, {u1, v1}, {u1, v0}, {u0, v0},
+                                    nUp, 0, aoFL, aoFR, aoBR, aoBL);
+                            }
+                            iu = iuEnd;
                         }
-                        if (!sameShiftFull(nbLeft) && !(sameShiftRoof(nbLeft) && blockShape(nbLeft) == rShape)) {
-                            emitTri(
-                                roofPt(0, 0, 0), roofPt(0, 0, 1), roofPt(0, 1, 0),
-                                {0, 1}, {1, 1}, {0, 0},
-                                nLeft, 2, 0.84f, 0.84f, 0.98f);
+
+                        // Front risers (+V)
+                        iu = 0;
+                        while (iu < 4) {
+                            const i32 h = tiers[iv][iu];
+                            const i32 hNext = (iv < 3) ? tiers[iv + 1][iu] : (frontCovered ? 4 : 0);
+                            i32 iuEnd = iu + 1;
+                            while (iuEnd < 4) {
+                                const i32 h2 = tiers[iv][iuEnd];
+                                const i32 hNext2 = (iv < 3) ? tiers[iv + 1][iuEnd] : (frontCovered ? 4 : 0);
+                                if (h2 != h || hNext2 != hNext) break;
+                                ++iuEnd;
+                            }
+                            if (h > hNext) {
+                                const f32 u0 = static_cast<f32>(iu) * 0.25f;
+                                const f32 u1 = static_cast<f32>(iuEnd) * 0.25f;
+                                const f32 y0 = static_cast<f32>(hNext) * 0.25f;
+                                const f32 y1 = static_cast<f32>(h) * 0.25f;
+                                emitQuad(
+                                    roofPt(u0, y0, v1), roofPt(u1, y0, v1),
+                                    roofPt(u1, y1, v1), roofPt(u0, y1, v1),
+                                    {u0, 1.0f - y0}, {u1, 1.0f - y0}, {u1, 1.0f - y1}, {u0, 1.0f - y1},
+                                    nFront, 2, 0.84f, 0.84f, 0.98f, 0.98f);
+                            }
+                            iu = iuEnd;
                         }
-                    } else if (corner == CornerKind::OuterLeft) {
-                        emitTri(roofPt(0, 0, 1), roofPt(1, 0, 1), roofPt(0, 1, 0), {0, 1}, {1, 1}, {0, 0}, nSlopeFront, 0, 0.88f, 0.88f, 1.0f);
-                        emitTri(roofPt(1, 0, 1), roofPt(1, 0, 0), roofPt(0, 1, 0), {0, 1}, {1, 1}, {1, 0}, nSlopeRight, 0, 0.88f, 0.88f, 1.0f);
-                        if (!sameShiftFull(nbBack) && !sameShiftRoof(nbBack)) {
-                            emitTri(roofPt(1, 0, 0), roofPt(0, 0, 0), roofPt(0, 1, 0), {0, 1}, {1, 1}, {1, 0}, nBack, 2, 0.84f, 0.84f, 0.98f);
+
+                        // Back faces (-V, mainly iv == 0 outer back wall)
+                        iu = 0;
+                        while (iu < 4) {
+                            const i32 h = tiers[iv][iu];
+                            const i32 hPrev = (iv > 0) ? tiers[iv - 1][iu] : (backCovered ? 4 : 0);
+                            i32 iuEnd = iu + 1;
+                            while (iuEnd < 4) {
+                                const i32 h2 = tiers[iv][iuEnd];
+                                const i32 hPrev2 = (iv > 0) ? tiers[iv - 1][iuEnd] : (backCovered ? 4 : 0);
+                                if (h2 != h || hPrev2 != hPrev) break;
+                                ++iuEnd;
+                            }
+                            if (h > hPrev) {
+                                const f32 u0 = static_cast<f32>(iu) * 0.25f;
+                                const f32 u1 = static_cast<f32>(iuEnd) * 0.25f;
+                                const f32 y0 = static_cast<f32>(hPrev) * 0.25f;
+                                const f32 y1 = static_cast<f32>(h) * 0.25f;
+                                emitQuad(
+                                    roofPt(u1, y0, v0), roofPt(u0, y0, v0),
+                                    roofPt(u0, y1, v0), roofPt(u1, y1, v0),
+                                    {1.0f - u1, 1.0f - y0}, {1.0f - u0, 1.0f - y0}, {1.0f - u0, 1.0f - y1}, {1.0f - u1, 1.0f - y1},
+                                    nBack, 2, 0.84f, 0.84f, 0.98f, 0.98f);
+                            }
+                            iu = iuEnd;
                         }
-                        if (!sameShiftFull(nbLeft) && !sameShiftRoof(nbLeft)) {
-                            emitTri(roofPt(0, 0, 0), roofPt(0, 0, 1), roofPt(0, 1, 0), {0, 1}, {1, 1}, {0, 0}, nLeft, 2, 0.84f, 0.84f, 0.98f);
+                    }
+
+                    // 2) Left (-U) and Right (+U) gables & corner side risers, merged along v!
+                    for (i32 iu = 0; iu < 4; ++iu) {
+                        const f32 u0 = static_cast<f32>(iu) * 0.25f;
+                        const f32 u1 = static_cast<f32>(iu + 1) * 0.25f;
+
+                        // Left faces (-U)
+                        i32 iv = 0;
+                        while (iv < 4) {
+                            const i32 h = tiers[iv][iu];
+                            const i32 hLeft = (iu > 0) ? tiers[iv][iu - 1] : (leftCovered ? 4 : 0);
+                            i32 ivEnd = iv + 1;
+                            while (ivEnd < 4) {
+                                const i32 h2 = tiers[ivEnd][iu];
+                                const i32 hLeft2 = (iu > 0) ? tiers[ivEnd][iu - 1] : (leftCovered ? 4 : 0);
+                                if (h2 != h || hLeft2 != hLeft) break;
+                                ++ivEnd;
+                            }
+                            if (h > hLeft) {
+                                const f32 v0 = static_cast<f32>(iv) * 0.25f;
+                                const f32 v1 = static_cast<f32>(ivEnd) * 0.25f;
+                                const f32 y0 = static_cast<f32>(hLeft) * 0.25f;
+                                const f32 y1 = static_cast<f32>(h) * 0.25f;
+                                emitQuad(
+                                    roofPt(u0, y0, v0), roofPt(u0, y0, v1),
+                                    roofPt(u0, y1, v1), roofPt(u0, y1, v0),
+                                    {v0, 1.0f - y0}, {v1, 1.0f - y0}, {v1, 1.0f - y1}, {v0, 1.0f - y1},
+                                    nLeft, 2, 0.84f, 0.84f, 0.98f, 0.98f);
+                            }
+                            iv = ivEnd;
                         }
-                    } else if (corner == CornerKind::OuterRight) {
-                        emitTri(roofPt(0, 0, 1), roofPt(1, 0, 1), roofPt(1, 1, 0), {0, 1}, {1, 1}, {1, 0}, nSlopeFront, 0, 0.88f, 0.88f, 1.0f);
-                        emitTri(roofPt(0, 0, 0), roofPt(0, 0, 1), roofPt(1, 1, 0), {0, 1}, {1, 1}, {0, 0}, nSlopeLeft,  0, 0.88f, 0.88f, 1.0f);
-                        if (!sameShiftFull(nbBack) && !sameShiftRoof(nbBack)) {
-                            emitTri(roofPt(1, 0, 0), roofPt(0, 0, 0), roofPt(1, 1, 0), {0, 1}, {1, 1}, {0, 0}, nBack, 2, 0.84f, 0.84f, 0.98f);
-                        }
-                        if (!sameShiftFull(nbRight) && !sameShiftRoof(nbRight)) {
-                            emitTri(roofPt(1, 0, 1), roofPt(1, 0, 0), roofPt(1, 1, 0), {0, 1}, {1, 1}, {1, 0}, nRight, 2, 0.84f, 0.84f, 0.98f);
-                        }
-                    } else if (corner == CornerKind::InnerLeft) {
-                        emitTri(roofPt(1, 0, 1), roofPt(1, 1, 0), roofPt(0, 1, 0), {1, 1}, {1, 0}, {0, 0}, nSlopeFront, 0, 0.86f, 1.0f, 1.0f);
-                        emitTri(roofPt(0, 1, 1), roofPt(1, 0, 1), roofPt(0, 1, 0), {0, 1}, {1, 1}, {0, 0}, nSlopeRight, 0, 1.0f, 0.86f, 1.0f);
-                        if (!sameShiftFull(nbBack)) {
-                            emitQuad(roofPt(1, 0, 0), roofPt(0, 0, 0), roofPt(0, 1, 0), roofPt(1, 1, 0), {0, 1}, {1, 1}, {1, 0}, {0, 0}, nBack, 2, 0.84f, 0.98f);
-                        }
-                        if (!sameShiftFull(nbLeft)) {
-                            emitQuad(roofPt(0, 0, 0), roofPt(0, 0, 1), roofPt(0, 1, 1), roofPt(0, 1, 0), {0, 1}, {1, 1}, {1, 0}, {0, 0}, nLeft, 2, 0.84f, 0.98f);
-                        }
-                        if (!sameShiftFull(nbFront) && !sameShiftRoof(nbFront)) {
-                            emitTri(roofPt(0, 0, 1), roofPt(1, 0, 1), roofPt(0, 1, 1), {0, 1}, {1, 1}, {0, 0}, nFront, 2, 0.84f, 0.84f, 0.98f);
-                        }
-                        if (!sameShiftFull(nbRight) && !sameShiftRoof(nbRight)) {
-                            emitTri(roofPt(1, 0, 1), roofPt(1, 0, 0), roofPt(1, 1, 0), {0, 1}, {1, 1}, {1, 0}, nRight, 2, 0.84f, 0.84f, 0.98f);
-                        }
-                    } else if (corner == CornerKind::InnerRight) {
-                        emitTri(roofPt(0, 0, 1), roofPt(1, 1, 0), roofPt(0, 1, 0), {0, 1}, {1, 0}, {0, 0}, nSlopeFront, 0, 0.86f, 1.0f, 1.0f);
-                        emitTri(roofPt(0, 0, 1), roofPt(1, 1, 1), roofPt(1, 1, 0), {0, 1}, {1, 1}, {1, 0}, nSlopeLeft,  0, 0.86f, 1.0f, 1.0f);
-                        if (!sameShiftFull(nbBack)) {
-                            emitQuad(roofPt(1, 0, 0), roofPt(0, 0, 0), roofPt(0, 1, 0), roofPt(1, 1, 0), {0, 1}, {1, 1}, {1, 0}, {0, 0}, nBack, 2, 0.84f, 0.98f);
-                        }
-                        if (!sameShiftFull(nbRight)) {
-                            emitQuad(roofPt(1, 0, 1), roofPt(1, 0, 0), roofPt(1, 1, 0), roofPt(1, 1, 1), {0, 1}, {1, 1}, {1, 0}, {0, 0}, nRight, 2, 0.84f, 0.98f);
-                        }
-                        if (!sameShiftFull(nbFront) && !sameShiftRoof(nbFront)) {
-                            emitTri(roofPt(0, 0, 1), roofPt(1, 0, 1), roofPt(1, 1, 1), {0, 1}, {1, 1}, {1, 0}, nFront, 2, 0.84f, 0.84f, 0.98f);
-                        }
-                        if (!sameShiftFull(nbLeft) && !sameShiftRoof(nbLeft)) {
-                            emitTri(roofPt(0, 0, 0), roofPt(0, 0, 1), roofPt(0, 1, 0), {0, 1}, {1, 1}, {0, 0}, nLeft, 2, 0.84f, 0.84f, 0.98f);
+
+                        // Right faces (+U)
+                        iv = 0;
+                        while (iv < 4) {
+                            const i32 h = tiers[iv][iu];
+                            const i32 hRight = (iu < 3) ? tiers[iv][iu + 1] : (rightCovered ? 4 : 0);
+                            i32 ivEnd = iv + 1;
+                            while (ivEnd < 4) {
+                                const i32 h2 = tiers[ivEnd][iu];
+                                const i32 hRight2 = (iu < 3) ? tiers[ivEnd][iu + 1] : (rightCovered ? 4 : 0);
+                                if (h2 != h || hRight2 != hRight) break;
+                                ++ivEnd;
+                            }
+                            if (h > hRight) {
+                                const f32 v0 = static_cast<f32>(iv) * 0.25f;
+                                const f32 v1 = static_cast<f32>(ivEnd) * 0.25f;
+                                const f32 y0 = static_cast<f32>(hRight) * 0.25f;
+                                const f32 y1 = static_cast<f32>(h) * 0.25f;
+                                emitQuad(
+                                    roofPt(u1, y0, v1), roofPt(u1, y0, v0),
+                                    roofPt(u1, y1, v0), roofPt(u1, y1, v1),
+                                    {1.0f - v1, 1.0f - y0}, {1.0f - v0, 1.0f - y0}, {1.0f - v0, 1.0f - y1}, {1.0f - v1, 1.0f - y1},
+                                    nRight, 2, 0.84f, 0.84f, 0.98f, 0.98f);
+                            }
+                            iv = ivEnd;
                         }
                     }
                     continue;

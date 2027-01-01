@@ -456,7 +456,36 @@ bool saveWorldState(
             << (t.lit ? 1 : 0) << "\n";
     }
 
-    return writeFileAtomic(worldDir / "edits.dat", oss.str());
+    if (!writeFileAtomic(worldDir / "edits.dat", oss.str())) {
+        return false;
+    }
+
+    const std::filesystem::path paintPath = worldDir / "paint_overlays.bin";
+    if (delta.paintFaces.empty()) {
+        std::error_code ec;
+        std::filesystem::remove(paintPath, ec);
+        return true;
+    }
+    std::string paintBin;
+    const std::size_t recBytes = sizeof(i32) * 3U + sizeof(u8) + sizeof(u32) * static_cast<std::size_t>(kPaintFaceRes * kPaintFaceRes);
+    paintBin.reserve(8U + sizeof(u32) + delta.paintFaces.size() * recBytes);
+    auto appendRaw = [&](const void* ptr, std::size_t n) {
+        paintBin.append(static_cast<const char*>(ptr), n);
+    };
+    const char kPaintMagic[4] = {'V', 'P', 'N', 'T'};
+    const u32 paintVer = 1U;
+    const u32 faceCnt = static_cast<u32>(delta.paintFaces.size());
+    appendRaw(kPaintMagic, 4U);
+    appendRaw(&paintVer, sizeof(u32));
+    appendRaw(&faceCnt, sizeof(u32));
+    for (const SavedPaintFace& sf : delta.paintFaces) {
+        appendRaw(&sf.x, sizeof(i32));
+        appendRaw(&sf.y, sizeof(i32));
+        appendRaw(&sf.z, sizeof(i32));
+        appendRaw(&sf.faceDir, sizeof(u8));
+        appendRaw(sf.rgba.data(), sf.rgba.size() * sizeof(u32));
+    }
+    return writeFileAtomic(paintPath, paintBin);
 }
 
 WorldEditDelta loadWorldEdits(
@@ -543,6 +572,32 @@ WorldEditDelta loadWorldEdits(
             }
         } else {
             break;
+        }
+    }
+
+    const std::filesystem::path paintPath = worldsDir / std::string(worldId) / "paint_overlays.bin";
+    std::ifstream pin(paintPath, std::ios::binary);
+    if (pin) {
+        char magicBin[4]{};
+        u32 pVer = 0U;
+        u32 pCount = 0U;
+        if (pin.read(magicBin, 4) &&
+            magicBin[0] == 'V' && magicBin[1] == 'P' && magicBin[2] == 'N' && magicBin[3] == 'T' &&
+            pin.read(reinterpret_cast<char*>(&pVer), sizeof(u32)) && pVer == 1U &&
+            pin.read(reinterpret_cast<char*>(&pCount), sizeof(u32))) {
+            const std::size_t safeCnt = std::min<std::size_t>(pCount, 131072U);
+            out.paintFaces.reserve(safeCnt);
+            for (std::size_t i = 0; i < safeCnt; ++i) {
+                SavedPaintFace sf{};
+                if (!pin.read(reinterpret_cast<char*>(&sf.x), sizeof(i32)) ||
+                    !pin.read(reinterpret_cast<char*>(&sf.y), sizeof(i32)) ||
+                    !pin.read(reinterpret_cast<char*>(&sf.z), sizeof(i32)) ||
+                    !pin.read(reinterpret_cast<char*>(&sf.faceDir), sizeof(u8)) ||
+                    !pin.read(reinterpret_cast<char*>(sf.rgba.data()), static_cast<std::streamsize>(sf.rgba.size() * sizeof(u32)))) {
+                    break;
+                }
+                out.paintFaces.push_back(sf);
+            }
         }
     }
     return out;

@@ -2,6 +2,7 @@
 
 #include "core/ToolItem.hpp"
 #include "core/Types.hpp"
+#include "world/PaintOverlaySystem.hpp"
 
 #include <glm/vec3.hpp>
 
@@ -81,6 +82,7 @@ struct WorldEditDelta {
     std::vector<SavedCrop> crops;
     std::vector<u64> felledTreeKeys;
     std::vector<SavedTorch> torches;
+    std::vector<SavedPaintFace> paintFaces;
 };
 
 /// Parses a numeric seed or hashes an arbitrary non-empty string deterministically into an i32 seed.

@@ -610,6 +610,13 @@ void App::unloadWorld() {
     seasonalParticles_.clear();
     seasonalParticleAccum_ = 0.0f;
     windLeafAccum_ = 0.0f;
+    paintOverlay_.clear();
+    uploadedPaintOverlayVersion_ = 0ULL;
+    paintMenuOpen_ = false;
+    hasLastPaintDrag_ = false;
+    if (renderer_) {
+        renderer_->updatePaintOverlayMesh(PaintOverlayMeshData{});
+    }
     playerInWater_ = false;
     playerSwimming_ = false;
     playerDiving_ = false;
@@ -840,6 +847,7 @@ void App::saveActiveWorld() {
     for (const PlacedTorchEntity& pt : placedTorches_) {
         delta.torches.push_back(SavedTorch{pt.blockPos, pt.worldPos, pt.attachNormal, pt.lit});
     }
+    delta.paintFaces = paintOverlay_.exportSavedFaces();
 
     if (saveWorldState(worldsDir_, meta, delta)) {
         activeWorldMeta_ = meta;
@@ -2027,6 +2035,8 @@ void App::finalizeLoadedWorld(PendingWorldInit&& init) {
     for (const u64 tk : init.loadedEdits.felledTreeKeys) {
         felledTreeKeys_.insert(tk);
     }
+    paintOverlay_.importSavedFaces(init.loadedEdits.paintFaces);
+    uploadedPaintOverlayVersion_ = 0ULL;
 
     registry_.emplace<Transform>(cameraEntity_, Transform{
         playerEyePos(),
@@ -4648,6 +4658,57 @@ void App::handleEvents() {
             continue;
         }
 
+        // [R] Paintbrush Size, Opacity & Color Palette Studio Modal (mouse unlocked to click/drag!)
+        if (paintMenuOpen_) {
+            auto setOpacityFromMouse = [&](f32 mx, const PaintMenuLayout& pm) {
+                const f32 frac = std::clamp((mx - pm.opacityTrack.x) / std::max(pm.opacityTrack.w, 1.0f), 0.0f, 1.0f);
+                paintOpacity_ = std::round((0.10f + frac * 0.90f) * 100.0f) / 100.0f;
+            };
+            if (ev.type == SDL_EVENT_MOUSE_MOTION) {
+                const glm::vec2 fbPos = windowToFramebufferPos(ev.motion.x, ev.motion.y);
+                mouseFbX_ = fbPos.x;
+                mouseFbY_ = fbPos.y;
+                if (paintDraggingOpacity_) {
+                    int fbW = 1, fbH = 1;
+                    SDL_GetWindowSizeInPixels(window_.get(), &fbW, &fbH);
+                    setOpacityFromMouse(mouseFbX_, computePaintMenuLayout(fbW, fbH));
+                }
+            } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_UP && ev.button.button == SDL_BUTTON_LEFT) {
+                paintDraggingOpacity_ = false;
+            } else if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
+                if (ev.key.key == SDLK_ESCAPE || ev.key.key == SDLK_R) {
+                    closePaintMenu();
+                }
+            } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && ev.button.button == SDL_BUTTON_LEFT) {
+                const glm::vec2 fbPos = windowToFramebufferPos(ev.button.x, ev.button.y);
+                mouseFbX_ = fbPos.x;
+                mouseFbY_ = fbPos.y;
+                int fbW = 1, fbH = 1;
+                SDL_GetWindowSizeInPixels(window_.get(), &fbW, &fbH);
+                const PaintMenuLayout pm = computePaintMenuLayout(fbW, fbH);
+                if (pm.closeBtn.contains(mouseFbX_, mouseFbY_) || !pm.panel.contains(mouseFbX_, mouseFbY_)) {
+                    closePaintMenu();
+                } else if (pm.opacityTrack.contains(mouseFbX_, mouseFbY_)) {
+                    paintDraggingOpacity_ = true;
+                    setOpacityFromMouse(mouseFbX_, pm);
+                } else {
+                    for (i32 i = 0; i < kPaintBrushModeCount; ++i) {
+                        if (pm.sizeBtns[static_cast<std::size_t>(i)].contains(mouseFbX_, mouseFbY_)) {
+                            paintBrushMode_ = static_cast<PaintBrushMode>(i);
+                            break;
+                        }
+                    }
+                    for (std::size_t i = 0U; i < kPaintPaletteCount; ++i) {
+                        if (pm.colorSwatches[i].contains(mouseFbX_, mouseFbY_)) {
+                            paintColorIndex_ = static_cast<i32>(i);
+                            break;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
         // Active Playing state input handling
         switch (ev.type) {
             case SDL_EVENT_KEY_DOWN:
@@ -4888,7 +4949,9 @@ void App::handleEvents() {
                         rerollSelectedStroke();
                     } else {
                         const HotbarItem& slot = hotbar_.slots[hotbar_.selectedSlot];
-                        if (slot.isBlock()) {
+                        if (slot.isTool() && slot.tool == ToolKind::Paintbrush) {
+                            openPaintMenu();
+                        } else if (slot.isBlock()) {
                             rKeyHeld_ = true;
                             rHoldSec_ = 0.0f;
                             radialWheelOpen_ = false;
@@ -5121,6 +5184,13 @@ void App::handleEvents() {
                         if (activeTool.isTool() && activeTool.tool == ToolKind::FishingRod) {
                             break; // LMB held reels in hooked fish smoothly without punching blocks!
                         }
+                        if (activeTool.isTool() && activeTool.tool == ToolKind::Paintbrush) {
+                            hasLastPaintDrag_ = false;
+                            if (applyPaintAtCrosshair(false)) {
+                                startPlayerAction(PlayerActionAnim::GenericSwing, 0.16f);
+                            }
+                            break;
+                        }
                         const bool holdingSword = activeTool.isTool() && activeTool.tool == ToolKind::MetalSword;
                         const bool holdingAxe = activeTool.isTool() && isAxeTool(activeTool.tool);
                         const bool holdingPickaxe = activeTool.isTool() && isPickaxeTool(activeTool.tool);
@@ -5247,8 +5317,8 @@ void App::handleEvents() {
                                 hit.has_value();
 
                             if (targetIsSolidBlock) {
-                                if (playerActionAnim_ != PlayerActionAnim::ShovelDig || playerSwingTimer_ <= 0.16f) {
-                                    startPlayerAction(PlayerActionAnim::ShovelDig, 0.72f);
+                                if (playerActionAnim_ != PlayerActionAnim::ShovelDig || playerSwingTimer_ <= 0.14f) {
+                                    startPlayerAction(PlayerActionAnim::ShovelDig, 0.62f);
                                     shovelPendingImpact_ = true;
                                     shovelImpactBlockPos_ = hit->blockPos;
                                     shovelImpactFaceNormal_ = hit->faceNormal;
@@ -5289,8 +5359,8 @@ void App::handleEvents() {
                                 ghostBlueprints_[gbHit->index] = ghostBlueprints_.back();
                                 ghostBlueprints_.pop_back();
                             } else {
-                                if (playerActionAnim_ != PlayerActionAnim::ShovelDig || playerSwingTimer_ <= 0.16f) {
-                                    startPlayerAction(PlayerActionAnim::ShovelDig, 0.72f);
+                                if (playerActionAnim_ != PlayerActionAnim::ShovelDig || playerSwingTimer_ <= 0.14f) {
+                                    startPlayerAction(PlayerActionAnim::ShovelDig, 0.62f);
                                     shovelPendingImpact_ = false;
                                 }
                             }
@@ -5585,6 +5655,10 @@ void App::handleEvents() {
                             rmbHeld_ = true;
                             fishingRmbPressed_ = true;
                             break; // RMB charges/casts bobber, hooks on bite, or releases line!
+                        }
+                        if (heldItem.isTool() && heldItem.tool == ToolKind::Paintbrush) {
+                            pickPaintColorAtCrosshair();
+                            break;
                         }
                         const BlockId heldSlot = heldItem.isBlock() ? heldItem.block : BlockId::Air;
                         const std::optional<u8> heldLogSpecies = logSpeciesForBlock(heldSlot);
@@ -6453,11 +6527,11 @@ void App::syncCameraToPlayer() noexcept {
     if (cameraMode_ == CameraMode::FirstPerson) {
         cam.yawDeg = playerLookYawDeg_ + cameraPunchYaw_;
         cam.pitchDeg = std::clamp(playerLookPitchDeg_ + cameraPunchPitch_, -89.0f, 89.0f);
-        // Clean forward eye clearance (shifts gently forward when looking straight down so legs/feet stay unobtrusive!)
+        // True-FPS eye clearance: sit cleanly at brow line so full body/arms/legs stay visible without chest clipping!
         const f32 lookDown01 = std::clamp((-cam.pitchDeg - 30.0f) / 55.0f, 0.0f, 1.0f);
         const f32 horizClear = (playerSwimBlend_ > 0.15f || playerProneBlend_ > 0.15f)
-            ? 0.06f
-            : (0.14f + 0.08f * lookDown01);
+            ? 0.24f
+            : (0.15f + 0.11f * lookDown01);
         cam.position = eye + horizFwd * horizClear;
     } else if (cameraMode_ == CameraMode::ThirdPersonBack) {
         // Over-the-right-shoulder TPS camera (clears player head/back from the crosshair!)
@@ -7420,6 +7494,7 @@ bool App::breakVoxelBlock(const glm::ivec3& blockPos) {
         return false;
     }
     applyImmediateChunkMeshes(immediate);
+    paintOverlay_.clearBlock(blockPos);
     soilSystem_.clearSoilAt(blockPos);
     const f32 by = static_cast<f32>(blockPos.y);
     clearPlantsInCell(blockPos, by - 0.1f, by + 1.35f);
@@ -7645,7 +7720,7 @@ void App::updateCamera(f32 dt) {
                     cameraPunchYaw_ = 0.0f;
                 }
             }
-        } else if (playerActionAnim_ == PlayerActionAnim::ShovelDig && shovelPendingImpact_ && prog >= 0.50f) {
+        } else if (playerActionAnim_ == PlayerActionAnim::ShovelDig && shovelPendingImpact_ && prog >= 0.46f) {
             shovelPendingImpact_ = false;
             const glm::vec3 eyePos = playerEyePos();
             const glm::vec3 lookDir = playerLookDir();
@@ -7659,9 +7734,9 @@ void App::updateCamera(f32 dt) {
             if (glm::dot(diff, diff) <= 16.5f * 16.5f) {
                 bool brokeBlock = false;
                 if (applyShovelHitToBlock(digTarget, digNormal, activeSlotItem.metal, brokeBlock)) {
-                    playerHitStopTimer_ = brokeBlock ? 0.040f : 0.032f;
-                    cameraPunchPitch_ = brokeBlock ? -1.8f : -1.2f;
-                    cameraPunchYaw_ = 0.8f;
+                    playerHitStopTimer_ = brokeBlock ? 0.036f : 0.028f;
+                    cameraPunchPitch_ = brokeBlock ? -1.4f : -0.9f;
+                    cameraPunchYaw_ = 0.5f;
                 }
             }
         } else if (playerActionAnim_ == PlayerActionAnim::HoeTill && hoePendingImpact_ && prog >= 0.52f) {
@@ -7734,12 +7809,12 @@ void App::updateCamera(f32 dt) {
         const glm::vec3 lookDir = playerLookDir();
         const auto hit = world_->raycastBlock(eyePos, lookDir, 16.0f);
         if (hit.has_value()) {
-            startPlayerAction(PlayerActionAnim::ShovelDig, 0.72f);
+            startPlayerAction(PlayerActionAnim::ShovelDig, 0.62f);
             shovelPendingImpact_ = true;
             shovelImpactBlockPos_ = hit->blockPos;
             shovelImpactFaceNormal_ = hit->faceNormal;
         } else if (lmbHoldSec_ >= 0.22f) {
-            startPlayerAction(PlayerActionAnim::ShovelDig, 0.72f);
+            startPlayerAction(PlayerActionAnim::ShovelDig, 0.62f);
             shovelPendingImpact_ = false;
         }
     }
@@ -7810,10 +7885,18 @@ void App::updateCamera(f32 dt) {
     // Continuous bare-hand / non-specialized digging while holding LMB in Survival mode!
     const HotbarItem heldForDig = activeHeldHotbarItem();
     const bool holdingFishingRodNow = heldForDig.isTool() && heldForDig.tool == ToolKind::FishingRod;
+    const bool holdingPaintbrushNow = heldForDig.isTool() && heldForDig.tool == ToolKind::Paintbrush;
+    if (holdingPaintbrushNow && lmbHeld_ && mouseCaptured_ && !paintMenuOpen_ && !radialWheelOpen_) {
+        if (applyPaintAtCrosshair(true) && playerSwingTimer_ <= 0.04f) {
+            startPlayerAction(PlayerActionAnim::GenericSwing, 0.16f);
+        }
+    } else if (!lmbHeld_) {
+        hasLastPaintDrag_ = false;
+    }
     if (lmbHeld_ && activeGameMode_ == GameMode::Survival &&
         !holdingPickaxeNow && !holdingShovelNow && !holdingHoeNow && !holdingKnifeNow &&
-        !holdingAxeNow && !holdingFishingRodNow &&
-        mouseCaptured_ && !radialWheelOpen_ &&
+        !holdingAxeNow && !holdingFishingRodNow && !holdingPaintbrushNow &&
+        mouseCaptured_ && !radialWheelOpen_ && !paintMenuOpen_ &&
         playerSwingTimer_ <= 0.0f && playerHitStopTimer_ <= 0.0f) {
         const glm::vec3 eyePos = playerEyePos();
         const glm::vec3 lookDir = playerLookDir();
@@ -8873,6 +8956,128 @@ void App::closeConsole() {
         mouseCaptured_ = true;
         SDL_SetWindowRelativeMouseMode(window_.get(), true);
     }
+}
+
+void App::openPaintMenu() {
+    paintMenuOpen_ = true;
+    paintDraggingOpacity_ = false;
+    lmbHeld_ = false;
+    rmbHeld_ = false;
+    hasLastPaintDrag_ = false;
+    mouseCaptured_ = false;
+    SDL_SetWindowRelativeMouseMode(window_.get(), false);
+}
+
+void App::closePaintMenu() {
+    paintMenuOpen_ = false;
+    paintDraggingOpacity_ = false;
+    if (gameState_ == GameState::Playing && !topDownMode_ && !consoleOpen_) {
+        mouseCaptured_ = true;
+        SDL_SetWindowRelativeMouseMode(window_.get(), true);
+    }
+}
+
+bool App::applyPaintAtCrosshair(bool isDrag) {
+    if (!world_) {
+        return false;
+    }
+    const glm::vec3 eyePos = playerEyePos();
+    const glm::vec3 lookDir = playerLookDir();
+    const auto hit = world_->raycastBlock(eyePos, lookDir, 16.0f);
+    if (!hit.has_value() || !isSolidBlock(hit->block)) {
+        return false;
+    }
+    const u8 faceDir = faceDirFromNormal(hit->faceNormal);
+    if (faceDir >= 6U) {
+        return false;
+    }
+    const BlockLocalBounds b = blockLocalBounds(hit->block);
+    const glm::vec3 hitWorld = eyePos + lookDir * hit->distance;
+    const glm::vec3 localHit = hitWorld - glm::vec3{
+        static_cast<f32>(hit->blockPos.x),
+        static_cast<f32>(hit->blockPos.y),
+        static_cast<f32>(hit->blockPos.z),
+    };
+    i32 px = 0;
+    i32 py = 0;
+    hitPointToPaintPixel(localHit, b, faceDir, px, py);
+
+    if (isDrag && hasLastPaintDrag_ &&
+        lastPaintDragBlock_ == hit->blockPos &&
+        lastPaintDragFace_ == faceDir &&
+        lastPaintDragPx_ == px &&
+        lastPaintDragPy_ == py) {
+        return false;
+    }
+    hasLastPaintDrag_ = true;
+    lastPaintDragBlock_ = hit->blockPos;
+    lastPaintDragFace_ = faceDir;
+    lastPaintDragPx_ = px;
+    lastPaintDragPy_ = py;
+
+    const std::size_t colIdx = static_cast<std::size_t>(
+        std::clamp(paintColorIndex_, 0, static_cast<i32>(kPaintPaletteCount) - 1));
+    const u32 rgba = kPaintPalette[colIdx].packRgbaWithOpacity(paintOpacity_);
+    const bool changed = paintOverlay_.applyBrush(hit->blockPos, faceDir, px, py, paintBrushMode_, rgba);
+    if (changed) {
+        syncPaintOverlayGpu();
+    }
+    return changed;
+}
+
+void App::pickPaintColorAtCrosshair() {
+    if (!world_) {
+        return;
+    }
+    const glm::vec3 eyePos = playerEyePos();
+    const glm::vec3 lookDir = playerLookDir();
+    const auto hit = world_->raycastBlock(eyePos, lookDir, 16.0f);
+    if (!hit.has_value() || !isSolidBlock(hit->block)) {
+        return;
+    }
+    const u8 faceDir = faceDirFromNormal(hit->faceNormal);
+    if (faceDir >= 6U) {
+        return;
+    }
+    const BlockLocalBounds b = blockLocalBounds(hit->block);
+    const glm::vec3 hitWorld = eyePos + lookDir * hit->distance;
+    const glm::vec3 localHit = hitWorld - glm::vec3{
+        static_cast<f32>(hit->blockPos.x),
+        static_cast<f32>(hit->blockPos.y),
+        static_cast<f32>(hit->blockPos.z),
+    };
+    i32 px = 0;
+    i32 py = 0;
+    hitPointToPaintPixel(localHit, b, faceDir, px, py);
+    const u32 sampled = paintOverlay_.samplePixel(hit->blockPos, faceDir, px, py);
+    paintColorIndex_ = PaintOverlaySystem::nearestPaletteIndex(sampled);
+    const PaintSwatch& sw = kPaintPalette[static_cast<std::size_t>(paintColorIndex_)];
+    if (!sw.isEraser()) {
+        const f32 sampledOp = static_cast<f32>((sampled >> 24U) & 0xFFU) / 255.0f;
+        paintOpacity_ = std::clamp(std::round(sampledOp * 100.0f) / 100.0f, 0.10f, 1.0f);
+    }
+    char buf[96]{};
+    if (sw.isEraser()) {
+        std::snprintf(buf, sizeof(buf), "PICKED COLOR: %s", sw.name);
+    } else {
+        std::snprintf(buf, sizeof(buf), "PICKED COLOR: %s (%d%%)", sw.name, static_cast<i32>(std::lround(paintOpacity_ * 100.0f)));
+    }
+    showToast(buf, 1.4f);
+}
+
+void App::syncPaintOverlayGpu() {
+    if (!renderer_ || !world_) {
+        return;
+    }
+    if (uploadedPaintOverlayVersion_ == paintOverlay_.version()) {
+        return;
+    }
+    const PaintOverlayMeshData mesh = paintOverlay_.buildMesh(
+        [this](i32 bx, i32 by, i32 bz) noexcept -> BlockId {
+            return world_->getBlock(bx, by, bz);
+        });
+    renderer_->updatePaintOverlayMesh(mesh);
+    uploadedPaintOverlayVersion_ = paintOverlay_.version();
 }
 
 void App::pushConsoleLog(std::string line) {
@@ -12866,11 +13071,68 @@ int App::run() {
             debugLines_.push_back(DebugLineVertex{b, col});
         };
 
-        // Subtle 3D wireframe placement preview when holding shaped blocks OR placing flush on a Bottom Slab!
-        if (!isPaused && !topDownMode_ && !hideHud_ && !radialWheelOpen_ &&
+        // Subtle 3D wireframe placement preview when holding shaped blocks OR Paintbrush pixel footprint!
+        if (!isPaused && !topDownMode_ && !hideHud_ && !radialWheelOpen_ && !paintMenuOpen_ &&
             targetedBlock.has_value() && targetedBlock->customName == nullptr) {
             const HotbarItem& activeItem = hotbar_.slots[hotbar_.selectedSlot];
-            if (activeItem.isBlock()) {
+            if (activeItem.isTool() && activeItem.tool == ToolKind::Paintbrush && isSolidBlock(targetedBlock->block)) {
+                const std::size_t colIdx = static_cast<std::size_t>(
+                    std::clamp(paintColorIndex_, 0, static_cast<i32>(kPaintPaletteCount) - 1));
+                const PaintSwatch& sw = kPaintPalette[colIdx];
+                const glm::vec4 prevCol = sw.isEraser()
+                    ? glm::vec4{1.0f, 0.36f, 0.36f, 0.92f}
+                    : glm::vec4{std::min(1.0f, sw.toVec4().r * 1.15f + 0.15f),
+                                std::min(1.0f, sw.toVec4().g * 1.15f + 0.15f),
+                                std::min(1.0f, sw.toVec4().b * 1.15f + 0.15f),
+                                0.95f};
+                const BlockLocalBounds b = blockLocalBounds(targetedBlock->block);
+                const glm::vec3 bp{
+                    static_cast<f32>(targetedBlock->blockPos.x),
+                    static_cast<f32>(targetedBlock->blockPos.y),
+                    static_cast<f32>(targetedBlock->blockPos.z),
+                };
+                if (paintBrushMode_ == PaintBrushMode::Block) {
+                    const f32 x0 = bp.x + b.minX - 0.008f, y0 = bp.y + b.minY - 0.008f, z0 = bp.z + b.minZ - 0.008f;
+                    const f32 x1 = bp.x + b.maxX + 0.008f, y1 = bp.y + b.maxY + 0.008f, z1 = bp.z + b.maxZ + 0.008f;
+                    pushEdge({x0, y0, z0}, {x1, y0, z0}, prevCol);
+                    pushEdge({x1, y0, z0}, {x1, y0, z1}, prevCol);
+                    pushEdge({x1, y0, z1}, {x0, y0, z1}, prevCol);
+                    pushEdge({x0, y0, z1}, {x0, y0, z0}, prevCol);
+                    pushEdge({x0, y1, z0}, {x1, y1, z0}, prevCol);
+                    pushEdge({x1, y1, z0}, {x1, y1, z1}, prevCol);
+                    pushEdge({x1, y1, z1}, {x0, y1, z1}, prevCol);
+                    pushEdge({x0, y1, z1}, {x0, y1, z0}, prevCol);
+                    pushEdge({x0, y0, z0}, {x0, y1, z0}, prevCol);
+                    pushEdge({x1, y0, z0}, {x1, y1, z0}, prevCol);
+                    pushEdge({x1, y0, z1}, {x1, y1, z1}, prevCol);
+                    pushEdge({x0, y0, z1}, {x0, y1, z1}, prevCol);
+                } else {
+                    const u8 faceDir = faceDirFromNormal(targetedBlock->faceNormal);
+                    if (faceDir < 6U) {
+                        const glm::vec3 hitWorld = aimOrigin + aimDir * targetedBlock->distance;
+                        i32 px = 0, py = 0;
+                        hitPointToPaintPixel(hitWorld - bp, b, faceDir, px, py);
+                        const PaintPixelRect r = computeBrushPixelRect(paintBrushMode_, px, py);
+                        constexpr f32 kInvRes = 1.0f / static_cast<f32>(kPaintFaceRes);
+                        const f32 u0 = static_cast<f32>(r.x0) * kInvRes;
+                        const f32 u1 = static_cast<f32>(r.x1) * kInvRes;
+                        const f32 v0 = static_cast<f32>(r.y0) * kInvRes;
+                        const f32 v1 = static_cast<f32>(r.y1) * kInvRes;
+                        const glm::vec3 q0 = bp + paintFaceLocalPos(b, faceDir, u0, v1, 0.0085f);
+                        const glm::vec3 q1 = bp + paintFaceLocalPos(b, faceDir, u1, v1, 0.0085f);
+                        const glm::vec3 q2 = bp + paintFaceLocalPos(b, faceDir, u1, v0, 0.0085f);
+                        const glm::vec3 q3 = bp + paintFaceLocalPos(b, faceDir, u0, v0, 0.0085f);
+                        pushEdge(q0, q1, prevCol);
+                        pushEdge(q1, q2, prevCol);
+                        pushEdge(q2, q3, prevCol);
+                        pushEdge(q3, q0, prevCol);
+                        if (sw.isEraser()) {
+                            pushEdge(q0, q2, prevCol);
+                            pushEdge(q1, q3, prevCol);
+                        }
+                    }
+                }
+            } else if (activeItem.isBlock()) {
                 ResolvedBlockPlacement prev = resolveBlockPlacement(*targetedBlock, aimOrigin, aimDir, activeItem.block);
                 if (!prev.isMerge && isHalfYShifted(prev.block)) {
                     const BlockId belowB = world_->getBlock(prev.targetPos.x, prev.targetPos.y - 1, prev.targetPos.z);
@@ -12904,30 +13166,18 @@ int App::run() {
                         pushEdge({x0, y0, z1}, {x0, y1, z1}, pCol);
                     };
 
-                    if (isRoof(prev.block)) {
-                        // Draw actual 45-degree pitched triangular prism wireframe!
-                        const BlockShape rSh = blockShape(prev.block);
-                        const f32 rOff = blockYOffset(prev.block);
-                        auto rp = [&](f32 u, f32 py, f32 v) noexcept -> glm::vec3 {
-                            f32 tx = 0.0f, tz = 0.0f;
-                            directionalUvToLocalXZ(rSh, u, v, tx, tz);
-                            return baseP + glm::vec3{tx, py + rOff, tz};
-                        };
-                        const glm::vec3 b00 = rp(0, 0, 0), b10 = rp(1, 0, 0), b11 = rp(1, 0, 1), b01 = rp(0, 0, 1);
-                        const glm::vec3 t00 = rp(0, 1, 0), t10 = rp(1, 1, 0);
-                        pushEdge(b00, b10, pCol); pushEdge(b10, b11, pCol); pushEdge(b11, b01, pCol); pushEdge(b01, b00, pCol);
-                        pushEdge(b00, t00, pCol); pushEdge(b10, t10, pCol); pushEdge(t00, t10, pCol);
-                        pushEdge(t00, b01, pCol); pushEdge(t10, b11, pCol);
-                    } else if (isWall(prev.block) || isPillar(prev.block) || isStair(prev.block)) {
+                    if (isRoof(prev.block) || isWall(prev.block) || isPillar(prev.block) || isStair(prev.block)) {
                         const BlockId bN = world_->getBlock(tp.x, tp.y, tp.z - 1);
                         const BlockId bS = world_->getBlock(tp.x, tp.y, tp.z + 1);
                         const BlockId bW = world_->getBlock(tp.x - 1, tp.y, tp.z);
                         const BlockId bE = world_->getBlock(tp.x + 1, tp.y, tp.z);
-                        const BlockBoxList boxes = isWall(prev.block)
-                            ? resolveWallBoxes(prev.block, bN, bS, bW, bE)
-                            : (isPillar(prev.block)
-                                ? resolvePillarBoxes(prev.block, bN, bS, bW, bE)
-                                : resolveStairCollisionBoxes(prev.block, resolveDirectionalCorner(prev.block, bN, bS, bW, bE)));
+                        const BlockBoxList boxes = isRoof(prev.block)
+                            ? resolveRoofCollisionBoxes(prev.block, resolveDirectionalCorner(prev.block, bN, bS, bW, bE))
+                            : (isWall(prev.block)
+                                ? resolveWallBoxes(prev.block, bN, bS, bW, bE)
+                                : (isPillar(prev.block)
+                                    ? resolvePillarBoxes(prev.block, bN, bS, bW, bE)
+                                    : resolveStairCollisionBoxes(prev.block, resolveDirectionalCorner(prev.block, bN, bS, bW, bE))));
                         for (u8 bi = 0U; bi < boxes.count; ++bi) {
                             pushWireBox(boxes.boxes[bi]);
                         }
@@ -13940,13 +14190,24 @@ int App::run() {
         overlayUi.activeArchitectTool = architectTool_;
         overlayUi.hasSelectedStroke = !structureHistory_.activeStrokes().empty();
         overlayUi.activeStrokeCount = structureHistory_.activeStrokes().size();
+        syncPaintOverlayGpu();
+        if (paintMenuOpen_) {
+            const HotbarItem& curSlot = hotbar_.slots[hotbar_.selectedSlot];
+            if (!curSlot.isTool() || curSlot.tool != ToolKind::Paintbrush || gameState_ != GameState::Playing) {
+                closePaintMenu();
+            }
+        }
         overlayUi.radialWheelOpen = radialWheelOpen_;
         overlayUi.radialWheelHovered = radialWheelHovered_;
         overlayUi.radialWheelBlock = hotbar_.slots[hotbar_.selectedSlot].isBlock()
             ? hotbar_.slots[hotbar_.selectedSlot].block
             : BlockId::Air;
         overlayUi.radialCursorOffset = radialCursorOffset_;
-        if (topDownMode_) {
+        overlayUi.paintMenuOpen = paintMenuOpen_;
+        overlayUi.paintBrushMode = paintBrushMode_;
+        overlayUi.paintColorIndex = paintColorIndex_;
+        overlayUi.paintOpacity = paintOpacity_;
+        if (topDownMode_ || paintMenuOpen_) {
             overlayUi.mouseX = mouseFbX_;
             overlayUi.mouseY = mouseFbY_;
         }
@@ -14179,6 +14440,14 @@ int App::run() {
         playerRender.combatShieldDurability = playerCombat_.shieldDurability;
         playerRender.combatShieldMaxDurability = hudShield ? hudShield->maxDurability : 0.0f;
         playerRender.combatShieldBroken = (playerCombat_.shieldBrokenCooldownSec > 0.0f);
+        {
+            const std::size_t colIdx = static_cast<std::size_t>(
+                std::clamp(paintColorIndex_, 0, static_cast<i32>(kPaintPaletteCount) - 1));
+            const PaintSwatch& sw = kPaintPalette[colIdx];
+            playerRender.paintBrushTipColor = sw.isEraser()
+                ? glm::vec3{0.94f, 0.91f, 0.84f}
+                : glm::vec3{sw.toVec4().r, sw.toVec4().g, sw.toVec4().b};
+        }
 
         // Compute active Player Parry Window & nearest incoming Skeleton Parry Timing Telegraph!
         const f32 effectiveParryWin = (hudWeapon ? hudWeapon->parryWindowSec : 0.18f) +

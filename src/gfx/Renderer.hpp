@@ -17,6 +17,7 @@
 #include "world/FishSystem.hpp"
 #include "world/FishingSystem.hpp"
 #include "world/GrassSystem.hpp"
+#include "world/PaintOverlaySystem.hpp"
 #include "world/ProceduralStructure.hpp"
 #include "world/RiverHydrology.hpp"
 #include "world/SoilSystem.hpp"
@@ -225,6 +226,60 @@ struct HotbarLayout {
     std::array<UiRect, 9> slots{};
 };
 
+struct PaintMenuLayout {
+    UiRect panel{};
+    UiRect closeBtn{};
+    std::array<UiRect, kPaintBrushModeCount> sizeBtns{};
+    UiRect opacityTrack{};
+    std::array<UiRect, kPaintPaletteCount> colorSwatches{};
+};
+
+[[nodiscard]] inline PaintMenuLayout computePaintMenuLayout(int fbW, int fbH) noexcept {
+    PaintMenuLayout out{};
+    constexpr f32 kPanelW = 444.0f;
+    constexpr f32 kPanelH = 382.0f;
+    constexpr f32 kPad = 18.0f;
+    const f32 px = std::round((static_cast<f32>(fbW) - kPanelW) * 0.5f);
+    const f32 py = std::round((static_cast<f32>(fbH) - kPanelH) * 0.5f);
+    out.panel = UiRect{px, py, kPanelW, kPanelH};
+    out.closeBtn = UiRect{px + kPanelW - 34.0f, py + 12.0f, 22.0f, 22.0f};
+
+    // Row of 5 Brush Size buttons (1 PX / 2 PX / 4 PX / FACE / BLOCK)
+    constexpr f32 kGap = 6.0f;
+    const f32 innerW = kPanelW - kPad * 2.0f;
+    const f32 sizeBtnW = (innerW - kGap * static_cast<f32>(kPaintBrushModeCount - 1)) / static_cast<f32>(kPaintBrushModeCount);
+    const f32 sizeY = py + 62.0f;
+    for (i32 i = 0; i < kPaintBrushModeCount; ++i) {
+        out.sizeBtns[static_cast<std::size_t>(i)] = UiRect{
+            px + kPad + static_cast<f32>(i) * (sizeBtnW + kGap),
+            sizeY,
+            sizeBtnW,
+            30.0f,
+        };
+    }
+
+    // Opacity Slider Track (10% - 100%)
+    out.opacityTrack = UiRect{px + kPad, py + 122.0f, innerW, 18.0f};
+
+    // 4x8 Color Palette Grid (Index 0 = Transparent Eraser)
+    constexpr f32 kSwGap = 6.0f;
+    const f32 swW = (innerW - kSwGap * static_cast<f32>(kPaintPaletteCols - 1U)) / static_cast<f32>(kPaintPaletteCols);
+    constexpr f32 kSwH = 34.0f;
+    const f32 gridY = py + 168.0f;
+    for (std::size_t r = 0U; r < kPaintPaletteRows; ++r) {
+        for (std::size_t c = 0U; c < kPaintPaletteCols; ++c) {
+            const std::size_t idx = r * kPaintPaletteCols + c;
+            out.colorSwatches[idx] = UiRect{
+                px + kPad + static_cast<f32>(c) * (swW + kSwGap),
+                gridY + static_cast<f32>(r) * (kSwH + kSwGap),
+                swW,
+                kSwH,
+            };
+        }
+    }
+    return out;
+}
+
 struct CreativeCatalogLayout {
     static constexpr i32 kCols = 9;
     static constexpr i32 kRows = 5;
@@ -282,6 +337,12 @@ struct MenuUiState {
     i32 radialWheelHovered = -1; // 0=Full, 1=Slab, 2=Wall, 3=Pillar, 4=VertSlab, 5=Stair, 6=Roof
     BlockId radialWheelBlock = BlockId::Air;
     glm::vec2 radialCursorOffset{0.0f, 0.0f};
+
+    // Paintbrush [R] Size & Color Palette Menu state
+    bool paintMenuOpen = false;
+    PaintBrushMode paintBrushMode = PaintBrushMode::Px1;
+    i32 paintColorIndex = 8; // Default: Crimson (index 0 = Transparent Eraser)
+    f32 paintOpacity = 1.0f; // [0.10..1.00] paint alpha translucency
 
     // Single Player World List & Create World state
     std::vector<WorldListItemUi> worldList{};
@@ -1079,6 +1140,9 @@ struct PlayerRenderState {
     f32 noiseRadiusM = 0.0f;
     f32 noiseLevel01 = 0.0f;
     const char* noiseLabel = "SILENT";
+
+    // Live Paintbrush bristle tint (matches active palette color, or clean ivory for Eraser!)
+    glm::vec3 paintBrushTipColor{0.77f, 0.15f, 0.19f};
 };
 
 struct PropGpuMesh {
@@ -1135,6 +1199,7 @@ public:
     [[nodiscard]] LodGpuMesh uploadLodMesh(const LodMeshData& meshData) const;
     [[nodiscard]] WaterGpuMesh uploadWaterMesh(const WaterMeshData& meshData) const;
     void updateDynamicWaterMesh(const WaterMeshData& meshData);
+    void updatePaintOverlayMesh(const PaintOverlayMeshData& meshData);
 
     /// Uploads a freshly composited 64x64 RGBA8 2D layered character skin directly into `playerTex_` (DSA).
     void updatePlayerSkinTexture(std::span<const u8> rgba64x64) noexcept;
@@ -1355,6 +1420,17 @@ private:
 
     gl::Program waterProgram_;
     WaterGpuMesh dynamicWaterMesh_{};
+    gl::Program paintOverlayProgram_;
+    PropGpuMesh paintOverlayMesh_{};
+    GLint locPaintViewProj_ = -1;
+    GLint locPaintLightViewProj_ = -1;
+    GLint locPaintSunDir_ = -1;
+    GLint locPaintCameraPos_ = -1;
+    GLint locPaintTimeSec_ = -1;
+    GLint locPaintFogStart_ = -1;
+    GLint locPaintFogEnd_ = -1;
+    SkyUniformLocs paintOverlaySkyLocs_{};
+    glm::vec3 activePaintIconTipColor_{0.77f, 0.15f, 0.19f};
     GLint locWaterViewProj_ = -1;
     GLint locWaterLightViewProj_ = -1;
     GLint locWaterTimeSec_ = -1;

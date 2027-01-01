@@ -16,6 +16,7 @@
 #include "world/GrassSystem.hpp"
 #include "world/GroundPropSystem.hpp"
 #include "world/OreDepositSystem.hpp"
+#include "world/PaintOverlaySystem.hpp"
 #include "world/ProceduralStructure.hpp"
 #include "world/Schematic.hpp"
 #include "world/LodWorld.hpp"
@@ -1067,18 +1068,22 @@ int main() {
             CHECK(v.uv.x >= 0.0f && v.uv.x <= 1.0f && v.uv.y >= 0.0f && v.uv.y <= 1.0f);
         }
 
-        // 45-deg Pitched Roof (Straight, Outer Hip Corner, Inner Valley Corner, Sloped Normals & Voronoi!)
+        // 4-Tier Voxel Stepped Roof (Straight, Outer Hip Corner, Inner Valley Corner, Pure Voxel Normals & Voronoi!)
         const BlockId rfN = makeRoof(BlockId::Basalt, BlockShape::RoofNorth);
         const BlockId rfW = makeRoof(BlockId::Basalt, BlockShape::RoofWest);
         const BlockId rfE = makeRoof(BlockId::Basalt, BlockShape::RoofEast);
         CHECK(isRoof(rfN) && baseBlock(rfN) == BlockId::Basalt);
         CHECK(canonicalItemBlock(rfE) == rfN);
         CHECK(HotbarItem::fromBlock(rfN).displayName() == "BASALT ROOF");
-        CHECK(std::abs(roofSurfaceY(BlockShape::RoofNorth, CornerKind::Straight, 0.5f, 0.0f) - 1.0f) < 1e-4f);
-        CHECK(std::abs(roofSurfaceY(BlockShape::RoofNorth, CornerKind::Straight, 0.5f, 0.5f) - 0.5f) < 1e-4f);
-        CHECK(std::abs(roofSurfaceY(BlockShape::RoofNorth, CornerKind::Straight, 0.5f, 1.0f) - 0.0f) < 1e-4f);
+        CHECK(std::abs(roofSurfaceY(BlockShape::RoofNorth, CornerKind::Straight, 0.5f, 0.10f) - 1.00f) < 1e-4f);
+        CHECK(std::abs(roofSurfaceY(BlockShape::RoofNorth, CornerKind::Straight, 0.5f, 0.35f) - 0.75f) < 1e-4f);
+        CHECK(std::abs(roofSurfaceY(BlockShape::RoofNorth, CornerKind::Straight, 0.5f, 0.60f) - 0.50f) < 1e-4f);
+        CHECK(std::abs(roofSurfaceY(BlockShape::RoofNorth, CornerKind::Straight, 0.5f, 0.90f) - 0.25f) < 1e-4f);
         CHECK(resolveDirectionalCorner(rfN, rfW, BlockId::Air, BlockId::Air, BlockId::Air) == CornerKind::OuterLeft);
         CHECK(resolveDirectionalCorner(rfN, BlockId::Air, rfE, BlockId::Air, BlockId::Air) == CornerKind::InnerRight);
+        CHECK(resolveRoofCollisionBoxes(rfN, CornerKind::Straight).count == 4U);
+        CHECK(resolveRoofCollisionBoxes(rfN, CornerKind::OuterLeft).count == 4U);
+        CHECK(resolveRoofCollisionBoxes(rfN, CornerKind::InnerRight).count == 7U);
 
         auto roofChunk = std::make_shared<Chunk>();
         roofChunk->set(4, 4, 4, rfN); // OuterLeft Hip corner (meets rfW at back!)
@@ -1089,14 +1094,17 @@ int main() {
         roofChunk->recomputeSolidCount();
         const ChunkMeshData roofMesh = buildChunkMesh(*roofChunk, ChunkCoord{0, 0, 0}, ChunkNeighbors{}, nullptr);
         CHECK(!roofMesh.vertices.empty());
-        bool foundSlopedNormal = false;
+        bool foundTopVoxelFace = false;
+        bool foundRiserVoxelFace = false;
         for (const ChunkVertex& v : roofMesh.vertices) {
-            if (v.normal.y > 0.65f && v.normal.y < 0.76f) {
-                foundSlopedNormal = true;
-            }
+            const f32 axisSum = std::abs(v.normal.x) + std::abs(v.normal.y) + std::abs(v.normal.z);
+            CHECK(std::abs(axisSum - 1.0f) < 1e-3f); // Pure orthogonal voxel faces only (no diagonal wedges!)
+            if (v.normal.y > 0.95f) foundTopVoxelFace = true;
+            if (std::abs(v.normal.z) > 0.95f || std::abs(v.normal.x) > 0.95f) foundRiserVoxelFace = true;
             CHECK(v.uv.x >= 0.0f && v.uv.x <= 1.0f && v.uv.y >= 0.0f && v.uv.y <= 1.0f);
         }
-        CHECK(foundSlopedNormal);
+        CHECK(foundTopVoxelFace);
+        CHECK(foundRiserVoxelFace);
 
         std::vector<VoronoiShard> roofShards;
         spawnVoronoiBlockFracture(glm::ivec3{4, 4, 4}, rfN, 54321U, roofShards);
@@ -3941,6 +3949,79 @@ int main() {
             smoothMesh.indices.size() / 3U,
             steppedMesh.indices.size() / 3U,
             smoothMesh.trees.size());
+    }
+
+    // 59. Paintbrush Tool, 16x16 Per-Block Pixel Overlays, Greedy Merging, Transparent Eraser & Persistence
+    {
+        const HotbarItem brush = HotbarItem::fromTool(ToolKind::Paintbrush, MetalType::Flint);
+        CHECK(brush.isTool());
+        CHECK(brush.displayName() == "PAINTBRUSH");
+        CHECK(kPaintPalette[0].isEraser());
+        CHECK(!kPaintPalette[8].isEraser());
+
+        PaintOverlaySystem paint{};
+        const glm::ivec3 bp{5, 10, -3};
+        const u32 crimson = kPaintPalette[8].packRgba();
+        const u32 skyBlue = kPaintPalette[21].packRgba();
+        const u32 clearCol = kPaintPalette[0].packRgba();
+        CHECK(clearCol == 0U);
+
+        // 1px & 2px & 4px brush stamping
+        CHECK(paint.applyBrush(bp, 0U, 2, 3, PaintBrushMode::Px1, crimson));
+        CHECK(paint.samplePixel(bp, 0U, 2, 3) == crimson);
+        CHECK(paint.samplePixel(bp, 0U, 3, 3) == 0U);
+        CHECK(paint.applyBrush(bp, 0U, 8, 8, PaintBrushMode::Px4, skyBlue));
+        CHECK(paint.samplePixel(bp, 0U, 7, 7) == skyBlue);
+        CHECK(paint.samplePixel(bp, 0U, 10, 10) == skyBlue);
+
+        // Face fill merges all 256 pixels cleanly into 1 single quad (4 verts, 6 indices)!
+        CHECK(paint.applyBrush(bp, 2U, 0, 0, PaintBrushMode::Face, crimson));
+        auto solidBlockFn = [&](i32 x, i32 y, i32 z) noexcept -> BlockId {
+            return (x == bp.x && y == bp.y && z == bp.z) ? BlockId::StoneBrick : BlockId::Air;
+        };
+        const PaintOverlayMeshData m1 = paint.buildMesh(solidBlockFn);
+        CHECK(!m1.vertices.empty());
+        CHECK(paint.paintedFaceCount() == 2U);
+
+        // Erasing face 2 with transparent swatch removes face 2 completely (0 leftover quads!)
+        CHECK(paint.applyBrush(bp, 2U, 0, 0, PaintBrushMode::Face, clearCol));
+        CHECK(paint.paintedFaceCount() == 1U);
+        CHECK(paint.samplePixel(bp, 2U, 4, 4) == 0U);
+
+        // Block fill with 50% opacity paints all 6 faces -> 6 greedy-merged translucent quads!
+        const u32 semiSky = kPaintPalette[21].packRgbaWithOpacity(0.50f);
+        CHECK(((semiSky >> 24U) & 0xFFU) >= 120U && ((semiSky >> 24U) & 0xFFU) <= 135U);
+        CHECK(kPaintPalette[0].packRgbaWithOpacity(0.50f) == 0U);
+        PaintOverlaySystem paintBlock{};
+        CHECK(paintBlock.applyBrush(bp, 0U, 0, 0, PaintBrushMode::Block, semiSky));
+        CHECK(paintBlock.paintedFaceCount() == 6U);
+        const PaintOverlayMeshData mb = paintBlock.buildMesh(solidBlockFn);
+        CHECK(mb.vertices.size() == 24U && mb.indices.size() == 36U);
+        CHECK(mb.vertices[0].color.a > 0.45f && mb.vertices[0].color.a < 0.55f);
+
+        // WorldStorage paint_overlays.bin persistence round-trip
+        const std::filesystem::path tmpPaint = std::filesystem::temp_directory_path() / "voxel_paint_test";
+        std::filesystem::remove_all(tmpPaint);
+        auto wRec = createWorldRecord(tmpPaint, "PaintTest", GameMode::Creative, true, 4242);
+        CHECK(wRec.has_value());
+        wRec->hotbar[0] = brush;
+        WorldEditDelta pDelta{};
+        pDelta.paintFaces = paint.exportSavedFaces();
+        CHECK(saveWorldState(tmpPaint, *wRec, pDelta));
+        const auto listed = listSavedWorlds(tmpPaint);
+        CHECK(listed.size() == 1U && listed[0].hotbar[0].tool == ToolKind::Paintbrush);
+        const auto loadedEdits = loadWorldEdits(tmpPaint, wRec->id);
+        CHECK(loadedEdits.paintFaces.size() == 1U);
+        PaintOverlaySystem restored{};
+        restored.importSavedFaces(loadedEdits.paintFaces);
+        CHECK(restored.samplePixel(bp, 0U, 2, 3) == crimson);
+        CHECK(restored.samplePixel(bp, 0U, 8, 8) == skyBlue);
+        CHECK(restored.clearBlock(bp));
+        CHECK(restored.paintedFaceCount() == 0U);
+        std::filesystem::remove_all(tmpPaint);
+
+        std::printf("Paintbrush & 16x16 Pixel Overlay test passed (blockVerts=%zu, blockTris=%zu).\n",
+                    mb.vertices.size(), mb.indices.size() / 3U);
     }
 
     std::printf(

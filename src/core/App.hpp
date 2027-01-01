@@ -14,6 +14,7 @@
 #include "world/FishSystem.hpp"
 #include "world/FishingSystem.hpp"
 #include "world/LodWorld.hpp"
+#include "world/PaintOverlaySystem.hpp"
 #include "world/ProceduralStructure.hpp"
 #include "world/Schematic.hpp"
 #include "world/SoilSystem.hpp"
@@ -829,6 +830,26 @@ private:
     GraphicsSettings graphicsSettings_{};
     GameState optionsReturnState_ = GameState::Paused;
     i32 optionsDragSlider_ = -1; // -1=none, 0=renderDist, 1=lodHorizon, 2=grassDist, 3=fov
+
+    // Per-Block 16x16 Pixel Paintbrush System & [R] Palette Overlay
+    PaintOverlaySystem paintOverlay_{};
+    u64 uploadedPaintOverlayVersion_ = 0ULL;
+    bool paintMenuOpen_ = false;
+    PaintBrushMode paintBrushMode_ = PaintBrushMode::Px1;
+    i32 paintColorIndex_ = 8; // Default: Crimson (0 = Transparent Eraser)
+    f32 paintOpacity_ = 1.0f; // [0.10..1.00] adjustable paint opacity
+    bool paintDraggingOpacity_ = false;
+    bool hasLastPaintDrag_ = false;
+    glm::ivec3 lastPaintDragBlock_{0};
+    u8 lastPaintDragFace_ = 255U;
+    i32 lastPaintDragPx_ = -1;
+    i32 lastPaintDragPy_ = -1;
+
+    void openPaintMenu();
+    void closePaintMenu();
+    bool applyPaintAtCrosshair(bool isDrag);
+    void pickPaintColorAtCrosshair();
+    void syncPaintOverlayGpu();
 
     void applyGraphicsSettings(bool saveToDisk);
     void openOptionsMenu(GameState returnState);
