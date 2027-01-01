@@ -88,14 +88,54 @@ f32 evalOceanWaveHeight(
 WaterMeshData buildColumnWaterMesh(const SurfaceColumn& column) {
     WaterMeshData mesh{};
 
-    bool anyWater = false;
-    for (const u8 w : column.hasWater) {
-        if (w != 0U) {
-            anyWater = true;
-            break;
+    auto hasSaltNeighbor = [&](i32 lx, i32 lz) noexcept -> bool {
+        for (const auto [ox, oz] : std::array<std::pair<i32, i32>, 4>{{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}}) {
+            const std::size_t pIdx = SurfaceColumn::paddedIndexOf(lx + ox, lz + oz);
+            if (column.paddedHasWater[pIdx] != 0U &&
+                column.paddedPoolType[pIdx] == WaterPoolType::SaltWater) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    auto isCoastalSwashCell = [&](i32 lx, i32 lz, std::size_t idx) noexcept -> bool {
+        if (column.hasWater[idx] != 0U || column.isRiverBed[idx] != 0U) {
+            return false;
+        }
+        const BiomeId b = column.biome[idx];
+        const bool coastalBiome =
+            (b == BiomeId::Beach || b == BiomeId::Ocean || b == BiomeId::RockyCoast);
+        if (!coastalBiome || column.slope[idx] > 0.38f) {
+            return false;
+        }
+        const BlockId sb = column.surfaceBlock[idx];
+        if (sb == BlockId::Grass || sb == BlockId::Podzol || sb == BlockId::ForestLitter ||
+            sb == BlockId::HeatherGrass || sb == BlockId::Dirt || sb == BlockId::Mud ||
+            sb == BlockId::DryDirt || sb == BlockId::Snow) {
+            return false;
+        }
+        // Keep swash strictly on the low wet sand/pebble edge directly touching open saltwater!
+        if (!hasSaltNeighbor(lx, lz)) {
+            return false;
+        }
+        const f32 topY = static_cast<f32>(column.surfaceY[idx]) +
+                         ((column.surfaceIsSlab[idx] != 0U) ? 0.5f : 1.0f);
+        return topY <= column.oceanSurfaceY + 0.22f &&
+               column.macroHeight[idx] <= column.oceanSurfaceY + 0.48f;
+    };
+
+    bool anyWaterOrSwash = false;
+    for (i32 lz = 0; lz < kChunkSize && !anyWaterOrSwash; ++lz) {
+        for (i32 lx = 0; lx < kChunkSize; ++lx) {
+            const std::size_t i = SurfaceColumn::indexOf(lx, lz);
+            if (column.hasWater[i] != 0U || isCoastalSwashCell(lx, lz, i)) {
+                anyWaterOrSwash = true;
+                break;
+            }
         }
     }
-    if (!anyWater) {
+    if (!anyWaterOrSwash) {
         return mesh;
     }
 
@@ -122,9 +162,43 @@ WaterMeshData buildColumnWaterMesh(const SurfaceColumn& column) {
         return column.paddedWaterDepth[SurfaceColumn::paddedIndexOf(cx, cz)];
     };
 
+    auto macroHeightAt = [&](i32 lx, i32 lz) noexcept -> f32 {
+        const i32 cx = std::clamp(lx, -1, kChunkSize);
+        const i32 cz = std::clamp(lz, -1, kChunkSize);
+        return column.paddedMacroHeight[SurfaceColumn::paddedIndexOf(cx, cz)];
+    };
+
+    auto terrainTopYAt = [&](i32 lx, i32 lz) noexcept -> f32 {
+        const i32 cx = std::clamp(lx, -1, kChunkSize);
+        const i32 cz = std::clamp(lz, -1, kChunkSize);
+        return column.paddedTerrainTopY[SurfaceColumn::paddedIndexOf(cx, cz)];
+    };
+
+    // Height for dry beach swash run-up corners: hugs the low 0.5m coastal sand apron (+0.045m)
+    // while clamping out higher 1.0m dry berm neighbors so the swash sheet stays silky flat & glitch-free!
+    auto swashCornerY = [&](i32 vx, i32 vz) noexcept -> f32 {
+        f32 maxApronTop = column.oceanSurfaceY - 0.02f;
+        bool anyApron = false;
+        for (i32 dz = -1; dz <= 0; ++dz) {
+            for (i32 dx = -1; dx <= 0; ++dx) {
+                const i32 cx = vx + dx;
+                const i32 cz = vz + dz;
+                if (!hasW(cx, cz)) {
+                    const f32 ty = terrainTopYAt(cx, cz);
+                    if (ty <= column.oceanSurfaceY + 0.35f) {
+                        maxApronTop = std::max(maxApronTop, ty);
+                        anyApron = true;
+                    }
+                }
+            }
+        }
+        return anyApron ? std::max(column.oceanSurfaceY + 0.015f, maxApronTop + 0.020f) : (column.oceanSurfaceY + 0.015f);
+    };
+
     // Watertight corner-averaged height across the 1-cell padded border:
-    // Whenever all wet neighbors sharing a corner are within 0.85m (all rivers, lakes & oceans),
-    // every quad at (vx, vz) computes the EXACT SAME value regardless of refY -> ZERO cracks!
+    // Whenever all wet neighbors sharing a corner are within 2.50m (all rivers, rapids, chutes & lake mouths),
+    // every quad at (vx, vz) computes the EXACT SAME value regardless of refY -> smooth sloped water, ZERO vertical steps!
+    constexpr f32 kMaxSmoothDropM = 2.50f;
     auto cornerHeight = [&](i32 vx, i32 vz, f32 refY) noexcept -> f32 {
         f32 minW = std::numeric_limits<f32>::max();
         f32 maxW = std::numeric_limits<f32>::lowest();
@@ -147,10 +221,10 @@ WaterMeshData buildColumnWaterMesh(const SurfaceColumn& column) {
         if (cntAll == 0) {
             return refY;
         }
-        if (maxW - minW <= 0.85f) {
+        if (maxW - minW <= kMaxSmoothDropM) {
             return sumAll / static_cast<f32>(cntAll);
         }
-        // Steep waterfall ledge (> 0.85m drop): keep upper & lower tiers cleanly separated
+        // True tall cliff waterfall (> 2.50m drop): keep upper & lower tiers cleanly separated
         f32 sum = 0.0f;
         i32 cnt = 0;
         for (i32 dz = -1; dz <= 0; ++dz) {
@@ -161,7 +235,7 @@ WaterMeshData buildColumnWaterMesh(const SurfaceColumn& column) {
                     continue;
                 }
                 const f32 wy = waterYAt(cx, cz);
-                if (std::abs(wy - refY) <= 0.75f) {
+                if (std::abs(wy - refY) <= kMaxSmoothDropM * 0.85f) {
                     sum += wy;
                     ++cnt;
                 }
@@ -185,7 +259,7 @@ WaterMeshData buildColumnWaterMesh(const SurfaceColumn& column) {
         auto hRaw = [&](i32 cx, i32 cz) noexcept -> f32 {
             if (hasW(cx, cz)) {
                 const f32 wy = waterYAt(cx, cz);
-                if (std::abs(wy - hC) <= 0.85f) {
+                if (std::abs(wy - hC) <= kMaxSmoothDropM) {
                     return wy;
                 }
             }
@@ -233,31 +307,39 @@ WaterMeshData buildColumnWaterMesh(const SurfaceColumn& column) {
         return CornerSurfaceAttrs{fSum * inv, foamSum * inv, tSum * inv};
     };
 
-    // Seamless corner-averaged depth & shoreward direction (-grad depth) for rolling ocean swells & beach surf!
+    // Seamless C1 macro shoreline direction (+grad macroHeight -> straight UP the beach) & signedMacroDepth!
+    // Using continuous macro terrain height eliminates voxel stair-step zigzags AND keeps waves parallel to curved bays.
     auto cornerWaveMeta = [&](i32 vx, i32 vz, f32 oceanExp) noexcept -> glm::vec4 {
         if (oceanExp <= 0.01f) {
             return glm::vec4{0.0f};
         }
-        // Sample 2x2 neighborhood around vertex (vx, vz) using paddedWaterDepth (identical across adjacent columns!)
-        const f32 d00 = waterDepthAt(vx - 1, vz - 1);
-        const f32 d10 = waterDepthAt(vx,     vz - 1);
-        const f32 d01 = waterDepthAt(vx - 1, vz);
-        const f32 d11 = waterDepthAt(vx,     vz);
-        const f32 avgDepth = 0.25f * (d00 + d10 + d01 + d11);
+        const f32 h00 = macroHeightAt(vx - 1, vz - 1);
+        const f32 h10 = macroHeightAt(vx,     vz - 1);
+        const f32 h01 = macroHeightAt(vx - 1, vz);
+        const f32 h11 = macroHeightAt(vx,     vz);
+        const f32 hV = 0.25f * (h00 + h10 + h01 + h11);
 
-        // -grad(depth) points directly TOWARD shallower water / beach shoreline!
-        const f32 gx = ((d10 + d11) - (d00 + d01)) * 0.5f;
-        const f32 gz = ((d01 + d11) - (d00 + d10)) * 0.5f;
-        glm::vec2 shoreDir{-gx, -gz};
+        const f32 gx = ((h10 + h11) - (h00 + h01)) * 0.5f;
+        const f32 gz = ((h01 + h11) - (h00 + h10)) * 0.5f;
+        glm::vec2 shoreDir{gx, gz};
         const f32 gLen = glm::length(shoreDir);
-        if (gLen > 0.02f) {
+        if (gLen > 0.002f) {
             shoreDir /= gLen;
         } else {
             shoreDir = glm::vec2{0.0f};
         }
 
-        const f32 shoreProx = (1.0f - smooth01(0.6f, 14.0f, avgDepth)) * oceanExp;
-        return glm::vec4{shoreDir.x, shoreDir.y, oceanExp, shoreProx};
+        // Signed macro depth (>0 offshore in ocean, 0 right at mean shoreline, <0 up on sloping beach sand)
+        f32 signedMacroDepth = column.oceanSurfaceY - hV;
+        // Fallback for synthetic test columns that only populated paddedWaterDepth without macro heights
+        if (std::abs(h00) < 1e-5f && std::abs(h10) < 1e-5f && std::abs(h01) < 1e-5f && std::abs(h11) < 1e-5f) {
+            const f32 d00 = waterDepthAt(vx - 1, vz - 1);
+            const f32 d10 = waterDepthAt(vx,     vz - 1);
+            const f32 d01 = waterDepthAt(vx - 1, vz);
+            const f32 d11 = waterDepthAt(vx,     vz);
+            signedMacroDepth = 0.25f * (d00 + d10 + d01 + d11);
+        }
+        return glm::vec4{shoreDir.x, shoreDir.y, oceanExp, signedMacroDepth};
     };
 
     f32 minY = std::numeric_limits<f32>::max();
@@ -266,7 +348,72 @@ WaterMeshData buildColumnWaterMesh(const SurfaceColumn& column) {
     for (i32 lz = 0; lz < kChunkSize; ++lz) {
         for (i32 lx = 0; lx < kChunkSize; ++lx) {
             const std::size_t idx = SurfaceColumn::indexOf(lx, lz);
-            if (column.hasWater[idx] == 0U) {
+            const bool wetCell = (column.hasWater[idx] != 0U);
+            const bool swashCell = (!wetCell && isCoastalSwashCell(lx, lz, idx));
+            if (!wetCell && !swashCell) {
+                continue;
+            }
+
+            if (swashCell) {
+                // Dry coastal beach swash run-up skirt: thin terrain-hugging water sheet with negative depth
+                // so real breaking beach waves physically surge UP onto the sand and recede back!
+                const f32 x0 = baseX + static_cast<f32>(lx);
+                const f32 z0 = baseZ + static_cast<f32>(lz);
+                const f32 x1 = x0 + 1.0f;
+                const f32 z1 = z0 + 1.0f;
+
+                const f32 sy00 = swashCornerY(lx,     lz);
+                const f32 sy10 = swashCornerY(lx + 1, lz);
+                const f32 sy11 = swashCornerY(lx + 1, lz + 1);
+                const f32 sy01 = swashCornerY(lx,     lz + 1);
+
+                // Encode smooth horizontal distance inland into negative depth (-0.02 right at sea edge -> -0.58 near dry berm)
+                // Any corner touching a raised dry berm (> ocean+0.25m, e.g. 1m grass/sand step) is clamped to -0.55 so
+                // swash ALWAYS feathers cleanly to 0% before reaching dry land or grass!
+                auto swashCornerSignedElev = [&](i32 vx, i32 vz) noexcept -> f32 {
+                    bool touchesDryBerm = false;
+                    for (i32 dz = -1; dz <= 0; ++dz) {
+                        for (i32 dx = -1; dx <= 0; ++dx) {
+                            const i32 cx = vx + dx;
+                            const i32 cz = vz + dz;
+                            if (!hasW(cx, cz) && terrainTopYAt(cx, cz) > column.oceanSurfaceY + 0.25f) {
+                                touchesDryBerm = true;
+                            }
+                        }
+                    }
+                    if (touchesDryBerm) {
+                        return -0.55f;
+                    }
+                    const f32 h00 = macroHeightAt(vx - 1, vz - 1);
+                    const f32 h10 = macroHeightAt(vx,     vz - 1);
+                    const f32 h01 = macroHeightAt(vx - 1, vz);
+                    const f32 h11 = macroHeightAt(vx,     vz);
+                    const f32 hV = 0.25f * (h00 + h10 + h01 + h11);
+                    return std::min(-0.02f, column.oceanSurfaceY - hV - 0.10f);
+                };
+                const f32 sd00 = swashCornerSignedElev(lx,     lz);
+                const f32 sd10 = swashCornerSignedElev(lx + 1, lz);
+                const f32 sd11 = swashCornerSignedElev(lx + 1, lz + 1);
+                const f32 sd01 = swashCornerSignedElev(lx,     lz + 1);
+
+                const glm::vec3 nUp = glm::normalize(glm::vec3{(sy00 + sy01 - sy10 - sy11) * 0.5f, 1.0f, (sy00 + sy10 - sy01 - sy11) * 0.5f});
+                const glm::vec3 swashTint{0.08f, 0.21f, 0.25f};
+                constexpr f32 kSwashExp = 0.96f;
+
+                const glm::vec4 wm00 = cornerWaveMeta(lx,     lz,     kSwashExp);
+                const glm::vec4 wm10 = cornerWaveMeta(lx + 1, lz,     kSwashExp);
+                const glm::vec4 wm11 = cornerWaveMeta(lx + 1, lz + 1, kSwashExp);
+                const glm::vec4 wm01 = cornerWaveMeta(lx,     lz + 1, kSwashExp);
+
+                minY = std::min({minY, sy00, sy10, sy11, sy01}) - 0.3f;
+                maxY = std::max({maxY, sy00, sy10, sy11, sy01}) + 0.5f;
+
+                pushWaterQuad(
+                    mesh,
+                    WaterVertex{glm::vec3{x0, sy01, z1}, nUp, glm::vec2{0.0f}, sd01, 0.0f, swashTint, wm01},
+                    WaterVertex{glm::vec3{x1, sy11, z1}, nUp, glm::vec2{0.0f}, sd11, 0.0f, swashTint, wm11},
+                    WaterVertex{glm::vec3{x1, sy10, z0}, nUp, glm::vec2{0.0f}, sd10, 0.0f, swashTint, wm10},
+                    WaterVertex{glm::vec3{x0, sy00, z0}, nUp, glm::vec2{0.0f}, sd00, 0.0f, swashTint, wm00});
                 continue;
             }
 
@@ -317,14 +464,18 @@ WaterMeshData buildColumnWaterMesh(const SurfaceColumn& column) {
             const glm::vec3 p10{x1, y10, z0};
             const glm::vec3 p00{x0, y00, z0};
 
+            auto boostSlopeFoam = [](f32 baseFoam, const glm::vec3& n) noexcept -> f32 {
+                const f32 slopeAmt = std::clamp(1.0f - n.y, 0.0f, 1.0f);
+                return std::clamp(baseFoam + slopeAmt * 1.35f, 0.0f, 0.90f);
+            };
             pushWaterQuad(
                 mesh,
-                WaterVertex{p01, n01, a01.flow, d01, a01.foam, a01.tint, wm01},
-                WaterVertex{p11, n11, a11.flow, d11, a11.foam, a11.tint, wm11},
-                WaterVertex{p10, n10, a10.flow, d10, a10.foam, a10.tint, wm10},
-                WaterVertex{p00, n00, a00.flow, d00, a00.foam, a00.tint, wm00});
+                WaterVertex{p01, n01, a01.flow, d01, boostSlopeFoam(a01.foam, n01), a01.tint, wm01},
+                WaterVertex{p11, n11, a11.flow, d11, boostSlopeFoam(a11.foam, n11), a11.tint, wm11},
+                WaterVertex{p10, n10, a10.flow, d10, boostSlopeFoam(a10.foam, n10), a10.tint, wm10},
+                WaterVertex{p00, n00, a00.flow, d00, boostSlopeFoam(a00.foam, n00), a00.tint, wm00});
 
-            // Waterfall curtain quads wherever an adjacent water cell drops > 0.75m!
+            // Vertical waterfall curtain quads ONLY for true steep cliff drops (> 2.50m); gentler drops slope smoothly!
             auto tryWaterfall = [&](i32 nx, i32 nz,
                                     const glm::vec3& topA,
                                     const glm::vec3& topB,
@@ -333,7 +484,7 @@ WaterMeshData buildColumnWaterMesh(const SurfaceColumn& column) {
                     return;
                 }
                 const f32 ny = waterYAt(nx, nz);
-                if (refY - ny <= 0.75f) {
+                if (refY - ny <= kMaxSmoothDropM) {
                     return;
                 }
                 const glm::vec3 botA{topA.x, ny, topA.z};

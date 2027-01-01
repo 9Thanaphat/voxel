@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/Types.hpp"
+#include "world/SeasonSystem.hpp"
 
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
@@ -51,14 +52,18 @@ struct SkyFrameState {
 
     // Underwater camera vision: x = submersion depth (m, 0 = above water), yzw = biome water tint RGB
     glm::vec4 underwaterParams{0.0f, 0.08f, 0.20f, 0.24f};
+
+    // Active seasonal simulation state (drives GPU foliage/grass/terrain/shadow shaders + HUD)
+    SeasonFrameState season{};
 };
 
 class SkyCycle {
 public:
     SkyCycle();
 
-    void advance(f32 dt) noexcept;
-    void skipSeconds(f32 deltaSec) noexcept;
+    /// Advances sky clock and returns elapsed fraction of a full in-game day (`deltaDays`).
+    f32 advance(f32 dt) noexcept;
+    f32 skipSeconds(f32 deltaSec) noexcept;
     void toggleDayNight() noexcept;
     void togglePause() noexcept { autoTick_ = !autoTick_; }
     void setPaused(bool paused) noexcept { autoTick_ = !paused; }
@@ -73,7 +78,7 @@ public:
     [[nodiscard]] bool isPaused() const noexcept { return !autoTick_; }
     [[nodiscard]] f32 timeSec() const noexcept { return timeSec_; }
     [[nodiscard]] const SkyTimeSettings& settings() const noexcept { return settings_; }
-    [[nodiscard]] SkyFrameState evaluate() const noexcept;
+    [[nodiscard]] SkyFrameState evaluate(const SeasonFrameState& season = {}) const noexcept;
 
 private:
     struct ColorStop {

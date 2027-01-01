@@ -6,7 +6,7 @@ layout(location = 2) in vec2 a_FlowVel;
 layout(location = 3) in float a_Depth;
 layout(location = 4) in float a_Foam;
 layout(location = 5) in vec3 a_WaterTint;
-layout(location = 6) in vec4 a_OceanWaveMeta; // xy=shoreDirXZ, z=oceanExposure, w=shoreProximity
+layout(location = 6) in vec4 a_OceanWaveMeta; // xy=smoothShoreDirXZ, z=oceanExposure, w=signedMacroDepth (>0 sea, <0 beach)
 
 uniform mat4 u_ViewProj;
 uniform float u_TimeSec;
@@ -25,6 +25,9 @@ out float v_CrestFoam;
 out float v_ShoreProx;
 out float v_ShorePhase;
 out float v_WaveHeight;
+out float v_SwashDepth;
+out float v_CrestGlow;
+out vec2 v_ShoreDir;
 
 const float kTwoPi = 6.28318530718;
 
@@ -44,7 +47,6 @@ void addGerstnerWave(
         return;
     }
     float k = kTwoPi / wavelength;
-    // Wrap spatial projection to [0, wavelength) -> exact float precision even at X/Z = 100,000m!
     float proj = dot(dir, worldXZ);
     float wrappedProj = proj - wavelength * floor(proj / wavelength);
     float f = wrappedProj * k - mod(u_TimeSec * speed, kTwoPi);
@@ -76,10 +78,14 @@ void main() {
     vec3 pos = a_Pos;
     vec3 nrm = normalize(a_Normal);
     float oceanExp = a_OceanWaveMeta.z;
-    float shoreProx = a_OceanWaveMeta.w;
+    float dMacro = a_OceanWaveMeta.w; // Continuous signed macro depth (>0 offshore sea, 0 shoreline, <0 beach sand)
+    float shoreProx = (oceanExp > 0.01) ? ((1.0 - smoothstep(0.6, 14.0, dMacro)) * oceanExp) : 0.0;
+    vec2 shoreDir = (length(a_OceanWaveMeta.xy) > 0.05) ? normalize(a_OceanWaveMeta.xy) : vec2(0.0, 1.0);
     float crestFoam = 0.0;
+    float crestGlow = 0.0;
     float shorePhase = 0.0;
     float waveHeight = 0.0;
+    float swashDepth = 1.0;
 
     if (abs(a_Normal.y) > 0.5) {
         vec2 windDir = (length(u_WindDirAndSpeed.xy) > 1e-4)
@@ -93,65 +99,117 @@ void main() {
         vec3 binormal = vec3(0.0, 0.0, 1.0);
 
         if (oceanExp > 0.01) {
-            // 1. Open Ocean & Coast: 4 fixed-compass 3D Gerstner swells whose heights respond to wind!
-            float shoalDamp = smoothstep(0.35, 16.0, a_Depth);
-            float ampScale = oceanExp * windScale * shoalDamp;
+            // C1 continuous shoaling dispersion coordinate (compresses wavelength naturally in shallow water
+            // and wraps smoothly around curved bays, coves & islands with ZERO coordinate-precision zigzags!)
+            float sCoord = (dMacro >= 0.0)
+                ? (2.6 * sqrt(dMacro + 0.18) - 2.6 * sqrt(0.18))
+                : (dMacro * 3.05);
 
-            if (ampScale > 0.002) {
-                const vec2 d0 = vec2( 0.9239,  0.3827);
-                const vec2 d1 = vec2(-0.3827,  0.9239);
-                const vec2 d2 = vec2(-0.8315, -0.5556);
-                const vec2 d3 = vec2( 0.5556, -0.8315);
-                addGerstnerWave(a_Pos.xz, d0, 38.0, 0.58 * ampScale * windDirWeight(d0, windDir), 0.36, 1.20, disp, tangent, binormal);
-                addGerstnerWave(a_Pos.xz, d1, 23.0, 0.34 * ampScale * windDirWeight(d1, windDir), 0.32, 1.48, disp, tangent, binormal);
-                addGerstnerWave(a_Pos.xz, d2, 12.5, 0.18 * ampScale * windDirWeight(d2, windDir), 0.28, 1.82, disp, tangent, binormal);
-                addGerstnerWave(a_Pos.xz, d3,  6.8, 0.09 * ampScale * windDirWeight(d3, windDir), 0.24, 2.25, disp, tangent, binormal);
+            // Precision-safe organic along-shore peel modulation + wave-set beat (bigger sets & calmer lulls!)
+            vec2 wMod = mod(a_Pos.xz, 256.0);
+            float peelWarp = sin(wMod.x * 0.052 + wMod.y * 0.041) * 0.48
+                           + sin(wMod.x * 0.105 - wMod.y * 0.088) * 0.24;
+            float setBeat = 0.76 + 0.30 * sin(mod(u_TimeSec * 0.34, kTwoPi) - sCoord * 0.20 + peelWarp * 0.35);
+            float surfStrength = oceanExp * setBeat * clamp(0.68 + windScale * 0.52, 0.55, 1.50);
+
+            // Increasing time shifts constant-phase wave crests strictly INWARD toward shore (decreasing sCoord)!
+            float surfPhase = sCoord * 3.55 + peelWarp + mod(u_TimeSec * 1.42, kTwoPi);
+            shorePhase = surfPhase;
+
+            if (a_Depth < -0.001) {
+                // Dry coastal beach swash run-up skirt: razor-thin foaming film surging onto the wet sand edge
+                // and receding cleanly back down (never pooling thick over dry beach or grass!)
+                float swashPhase = sCoord * 0.95 + peelWarp + mod(u_TimeSec * 1.42, kTwoPi) - 0.55;
+                float swashPulse = pow(0.5 + 0.5 * sin(swashPhase), 2.15);
+                float maxRunup = (0.16 + 0.24 * clamp(surfStrength, 0.55, 1.25)) * swashPulse;
+                float elevAboveSea = -a_Depth;
+                swashDepth = maxRunup - elevAboveSea;
+                disp.y = clamp(swashDepth * 0.06, 0.0, 0.025);
+                crestFoam = smoothstep(-0.01, 0.08, swashDepth) * (1.0 - smoothstep(0.08, 0.20, swashDepth));
+            } else {
+                // 1. Open Ocean & Outer Coast: 4 fixed-compass 3D Gerstner swells damped gently into the surf zone
+                float shoalDamp = smoothstep(0.75, 16.0, a_Depth);
+                float ampScale = oceanExp * windScale * shoalDamp;
+
+                if (ampScale > 0.002) {
+                    const vec2 d0 = vec2( 0.9239,  0.3827);
+                    const vec2 d1 = vec2(-0.3827,  0.9239);
+                    const vec2 d2 = vec2(-0.8315, -0.5556);
+                    const vec2 d3 = vec2( 0.5556, -0.8315);
+                    addGerstnerWave(a_Pos.xz, d0, 38.0, 0.58 * ampScale * windDirWeight(d0, windDir), 0.36, 1.20, disp, tangent, binormal);
+                    addGerstnerWave(a_Pos.xz, d1, 23.0, 0.34 * ampScale * windDirWeight(d1, windDir), 0.32, 1.48, disp, tangent, binormal);
+                    addGerstnerWave(a_Pos.xz, d2, 12.5, 0.18 * ampScale * windDirWeight(d2, windDir), 0.28, 1.82, disp, tangent, binormal);
+                    addGerstnerWave(a_Pos.xz, d3,  6.8, 0.09 * ampScale * windDirWeight(d3, windDir), 0.24, 2.25, disp, tangent, binormal);
+                }
+
+                // 2. True Shoaling & Curling Shore-Breaking 3D Wave Train rolling straight onto the beach!
+                float surfZoneEnv = (1.0 - smoothstep(5.5, 15.0, dMacro)) * smoothstep(-0.25, 0.22, dMacro);
+                if (surfZoneEnv > 0.005) {
+                    float s1 = sin(surfPhase);
+                    float c1 = cos(surfPhase);
+                    float s2 = sin(2.0 * surfPhase - 0.62);
+                    float c2 = cos(2.0 * surfPhase - 0.62);
+                    // Sharp-crested, steep-fronted curling breaking wave profile
+                    float asym = s1 + 0.42 * s2;
+                    float asymDeriv = c1 + 0.84 * c2;
+
+                    float breakerBand = smoothstep(0.28, 1.25, dMacro) * (1.0 - smoothstep(2.8, 9.2, dMacro));
+                    float shoreSurge = 1.0 - smoothstep(0.0, 1.35, dMacro);
+                    float surfAmp = (0.24 + 0.46 * breakerBand) * surfZoneEnv * surfStrength;
+
+                    // Damp horizontal curl & vertical lift cleanly to ZERO right at the dry shoreline (a_Depth -> 0)
+                    // so breaking rollers NEVER shove water sideways or upward OVER dry sand slabs or grass!
+                    float shoreHorizMask = smoothstep(0.45, 2.20, a_Depth);
+                    float shoreVertMask  = smoothstep(0.12, 1.05, a_Depth);
+
+                    // Horizontal shoreward crest curl + vertical shoaling rise
+                    float horizPush = (0.62 * c1 + 0.36 * (0.5 + 0.5 * s1) * breakerBand) * surfAmp * shoreHorizMask;
+                    disp.x += shoreDir.x * horizPush;
+                    disp.z += shoreDir.y * horizPush;
+                    float surfY = (asym * 0.78 + 0.26 * breakerBand + 0.16 * shoreSurge * (0.5 + 0.5 * s1)) * surfAmp * shoreVertMask;
+                    disp.y += surfY;
+
+                    // Analytic curling wave-face normal tilt so sunlit specular & sky reflections roll down the wave wall!
+                    float slopeTilt = clamp(-asymDeriv * surfAmp * 1.85, -0.92, 0.92);
+                    tangent.y += shoreDir.x * slopeTilt;
+                    binormal.y += shoreDir.y * slopeTilt;
+
+                    // Tight crisp breaking whitewater lip right at the sharp curling crest (never a flat milky band!)
+                    float breakCrest = smoothstep(0.66, 1.24, asym) * smoothstep(0.08, 0.68, dMacro) * (1.0 - smoothstep(2.8, 6.8, dMacro));
+                    float boreRoll = smoothstep(0.54, 1.08, asym) * shoreSurge;
+                    crestFoam = max(crestFoam, max(breakCrest, boreRoll * 0.92) * clamp(0.75 + 0.30 * surfStrength, 0.55, 1.0));
+                    crestGlow = smoothstep(0.24, 1.12, asym) * breakerBand * clamp(surfStrength, 0.45, 1.35);
+                }
+
+                float whitecap = smoothstep(0.62, 1.42, disp.y) * smoothstep(0.60, 1.35, windScale) * shoalDamp;
+                crestFoam = max(crestFoam, whitecap * 0.80);
+
+                // Prevent shallow wave troughs from ever dipping below submerged sand slab steps!
+                disp.y = max(disp.y, -max(a_Depth - 0.34, 0.0));
             }
-
-            // 2. Directional Shore-Breaking 3D Wave Train rolling into the beach (static terrain-baked direction!)
-            vec2 shoreDir = a_OceanWaveMeta.xy;
-            float hasShoreDir = step(0.1, length(shoreDir));
-            if (shoreProx > 0.01 && hasShoreDir > 0.5) {
-                vec2 sDir = normalize(shoreDir);
-                float surfBand = smoothstep(0.25, 1.8, a_Depth) * (1.0 - smoothstep(4.2, 12.0, a_Depth));
-                float sAmp = (0.12 + 0.16 * clamp(windScale, 0.4, 1.4)) * surfBand * oceanExp;
-                float projS = dot(sDir, a_Pos.xz);
-                float sf = (projS - 9.2 * floor(projS / 9.2)) * (kTwoPi / 9.2) - mod(u_TimeSec * 2.05, kTwoPi);
-                shorePhase = sf;
-                addGerstnerWave(a_Pos.xz, sDir, 9.2, sAmp, 0.38, 2.05, disp, tangent, binormal);
-                float breakCrest = smoothstep(0.38, 0.92, sin(sf)) * surfBand;
-                crestFoam = max(crestFoam, breakCrest * 0.88);
-            } else if (shoreProx > 0.01) {
-                float projB = dot(vec2(0.85, 0.52), a_Pos.xz);
-                shorePhase = (projB - 9.2 * floor(projB / 9.2)) * (kTwoPi / 9.2) - mod(u_TimeSec * 2.05, kTwoPi);
-            }
-
-            float whitecap = smoothstep(0.55, 1.35, disp.y) * smoothstep(0.60, 1.35, windScale) * shoalDamp;
-            crestFoam = max(crestFoam, whitecap * 0.82);
         } else {
             // Inland Rivers, Lakes & Swamps: True 3D wind-driven Gerstner swells & chop!
-            // Smoothly flattens to 0 right at shallow shorelines so water hugs banks seamlessly.
+            // Gently damp vertical wave bob on steep sloped water cascades so ramps stay silky & watertight!
             float shoal = smoothstep(0.08, 1.85, a_Depth);
+            float slopeDamp = smoothstep(0.55, 0.96, abs(a_Normal.y));
             float flowBoost = 1.0 + min(length(a_FlowVel), 3.0) * 0.12;
-            float ampScale = shoal * (0.42 + 0.58 * clamp(windSpeed / 12.0, 0.0, 1.35)) * flowBoost;
+            float ampScale = shoal * slopeDamp * (0.42 + 0.58 * clamp(windSpeed / 12.0, 0.0, 1.35)) * flowBoost;
 
-            // 4 fixed-compass 3D wave trains -> shifting wind smoothly grows windward crests with calm steady wave speed!
-            const vec2 w0 = vec2( 0.2588,  0.9659); // ~N->S
-            const vec2 w1 = vec2( 0.8660,  0.5000); // ~WNW->ESE
-            const vec2 w2 = vec2(-0.7071,  0.7071); // ~NE->SW
-            const vec2 w3 = vec2( 0.9659, -0.2588); // ~W->E
+            const vec2 w0 = vec2( 0.2588,  0.9659);
+            const vec2 w1 = vec2( 0.8660,  0.5000);
+            const vec2 w2 = vec2(-0.7071,  0.7071);
+            const vec2 w3 = vec2( 0.9659, -0.2588);
             addGerstnerWave(a_Pos.xz, w0, 13.0, 0.095 * ampScale * windDirWeight(w0, windDir), 0.34, 1.25, disp, tangent, binormal);
             addGerstnerWave(a_Pos.xz, w1,  8.4, 0.068 * ampScale * windDirWeight(w1, windDir), 0.32, 1.55, disp, tangent, binormal);
             addGerstnerWave(a_Pos.xz, w2,  5.5, 0.044 * ampScale * windDirWeight(w2, windDir), 0.30, 1.90, disp, tangent, binormal);
             addGerstnerWave(a_Pos.xz, w3,  3.8, 0.028 * ampScale * windDirWeight(w3, windDir), 0.28, 2.25, disp, tangent, binormal);
 
-            // Gentle sunlit crest foam when strong winds build steep 3D lake chop!
             float chopCrest = smoothstep(0.11, 0.22, disp.y) * smoothstep(7.5, 14.5, windSpeed) * shoal;
             crestFoam = max(crestFoam, chopCrest * 0.48);
         }
 
         // Physical 3D water surface bob from player body collar & expanding ripple wake rings
-        if (u_PlayerWaterRing.w > 0.01) {
+        if (a_Depth >= 0.0 && u_PlayerWaterRing.w > 0.01) {
             vec2 toP = a_Pos.xz - u_PlayerWaterRing.xz;
             float pDist = length(toP);
             if (pDist < 2.8) {
@@ -160,24 +218,25 @@ void main() {
                 disp.y += sin(ph) * 0.026 * collarEnv;
             }
         }
-        int ripCnt = min(u_WaterRippleCount, 12);
-        for (int i = 0; i < ripCnt; ++i) {
-            vec4 rp = u_WaterRipples[i];
-            float age = u_TimeSec - rp.z;
-            if (age > 0.0 && age < 3.8 && rp.w > 0.01) {
-                float rDist = length(a_Pos.xz - rp.xy);
-                float dr = rDist - (0.22 + age * 1.65);
-                if (abs(dr) < 1.35) {
-                    float fade = (1.0 - smoothstep(0.25, 3.8, age)) * exp(-rDist * 0.24) * rp.w;
-                    float gauss = exp(-dr * dr * 3.8);
-                    disp.y += sin(dr * 8.5) * 0.040 * gauss * fade;
+        if (a_Depth >= 0.0) {
+            int ripCnt = min(u_WaterRippleCount, 12);
+            for (int i = 0; i < ripCnt; ++i) {
+                vec4 rp = u_WaterRipples[i];
+                float age = u_TimeSec - rp.z;
+                if (age > 0.0 && age < 3.8 && rp.w > 0.01) {
+                    float rDist = length(a_Pos.xz - rp.xy);
+                    float dr = rDist - (0.22 + age * 1.65);
+                    if (abs(dr) < 1.35) {
+                        float fade = (1.0 - smoothstep(0.25, 3.8, age)) * exp(-rDist * 0.24) * rp.w;
+                        float gauss = exp(-dr * dr * 3.8);
+                        disp.y += sin(dr * 8.5) * 0.040 * gauss * fade;
+                    }
                 }
             }
         }
 
         pos += disp;
         waveHeight = disp.y;
-        // Blend exact analytic 3D Gerstner normal with any sloped riverbed base normal
         vec3 waveN = normalize(cross(binormal, tangent));
         nrm = normalize(vec3(waveN.x + nrm.x, waveN.y, waveN.z + nrm.z));
     }
@@ -192,5 +251,8 @@ void main() {
     v_ShoreProx = shoreProx;
     v_ShorePhase = shorePhase;
     v_WaveHeight = waveHeight;
+    v_SwashDepth = swashDepth;
+    v_CrestGlow = crestGlow;
+    v_ShoreDir = shoreDir;
     gl_Position = u_ViewProj * vec4(pos, 1.0);
 }

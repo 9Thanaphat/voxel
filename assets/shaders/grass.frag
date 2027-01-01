@@ -7,6 +7,7 @@ in float v_Shade;
 in float v_Layer;
 in float v_TipFactor;
 in float v_Glow;
+in float v_IsLand;
 
 layout(binding = 3) uniform sampler2DArray u_GrassArray;
 layout(binding = 4) uniform sampler2DShadow u_ShadowMap;
@@ -24,6 +25,8 @@ uniform float u_TimeSec;
 uniform float u_FogStart;
 uniform float u_FogEnd;
 uniform vec4 u_PlayerBendPos; // xyz = player waist world pos, w = bend radius (m)
+uniform vec4 u_SeasonParams;  // x=sakuraBloom, y=autumnColor, z=leafDrop, w=winterFrost
+uniform vec4 u_SeasonWeights; // x=springW, y=summerW, z=autumnW, w=winterW
 uniform int u_PointLightCount;
 uniform vec4 u_PointLightPosRadius[8];
 uniform vec4 u_PointLightColor[8];
@@ -157,7 +160,17 @@ void main() {
     // (brown cattail heads, golden reed plumes, wildflowers) preserve their natural RGB hue!
     float sat = max(texel.r, max(texel.g, texel.b)) - min(texel.r, min(texel.g, texel.b));
     float colorMask = smoothstep(0.04, 0.14, sat);
-    vec3 tintedStem = v_Tint * lum;
+    vec3 seasonTint = v_Tint;
+    if (v_IsLand > 0.5) {
+        // Spring fresh emerald, Autumn warm golden-hay, Winter frosty straw-silver
+        seasonTint = mix(seasonTint, seasonTint * vec3(0.98, 1.10, 0.90) + vec3(0.01, 0.03, 0.0), u_SeasonWeights.x * 0.35);
+        vec3 autGrass = vec3(seasonTint.r * 1.28 + 0.08, seasonTint.g * 0.94 + 0.02, seasonTint.b * 0.56);
+        seasonTint = mix(seasonTint, autGrass, u_SeasonParams.y * 0.65);
+        vec3 dryWinter = vec3(seasonTint.r * 0.92 + 0.12, seasonTint.g * 0.84 + 0.12, seasonTint.b * 0.80 + 0.10);
+        vec3 frostTip = mix(dryWinter, vec3(0.84, 0.88, 0.92), 0.30 + 0.45 * v_TipFactor);
+        seasonTint = mix(seasonTint, frostTip, u_SeasonParams.w * 0.78);
+    }
+    vec3 tintedStem = seasonTint * lum;
     vec3 rawAccent = texel.rgb * (0.94 + dither * 0.12);
     float rootAo = mix(0.52, 1.10, smoothstep(0.0, 0.85, v_TipFactor));
     vec3 baseCol = mix(tintedStem, rawAccent, colorMask) * rootAo * v_Shade;

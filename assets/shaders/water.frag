@@ -10,6 +10,9 @@ in float v_CrestFoam;
 in float v_ShoreProx;
 in float v_ShorePhase;
 in float v_WaveHeight;
+in float v_SwashDepth;
+in float v_CrestGlow;
+in vec2 v_ShoreDir;
 
 layout(binding = 4) uniform sampler2DShadow u_ShadowMap;
 uniform mat4 u_LightViewProj;
@@ -220,9 +223,14 @@ void main() {
     vec3 bodyCol = mix(shallowCol, deepCol, depthT);
 
     // Subtle sunlit underwater caustics glimmer in shallow sunlit rivers/beaches + geothermal sulfur glow
-    float shallowCausticMask = (1.0 - smoothstep(0.35, 3.2, v_Depth)) * smoothstep(0.02, 0.28, v_Depth) * shadow;
+    float shallowCausticMask = (1.0 - smoothstep(0.35, 3.2, max(v_Depth, 0.0))) * smoothstep(0.02, 0.28, max(v_Depth, 0.0)) * shadow;
     float cWave = pow(clamp(1.0 - abs(wavePattern * 2.0 - 1.0), 0.0, 1.0), 3.0);
     bodyCol += u_SunColor * (cWave * shallowCausticMask * 0.16);
+    // Sunlit translucent turquoise/emerald subsurface glow inside curling breaking beach wave crests!
+    if (v_CrestGlow > 0.005 && !isWaterfall) {
+        float sunThrough = 0.42 + 0.58 * pow(max(dot(-viewDir, sunDir), 0.0), 2.0);
+        bodyCol += vec3(0.05, 0.40, 0.42) * (v_CrestGlow * sunThrough * mix(0.45, 1.0, shadow) * (1.0 - acidMask) * 0.92);
+    }
     bodyCol *= mix(0.92, 1.08, wavePattern) * mix(0.54, 1.02, shadow);
     bodyCol += vec3(0.14, 0.18, 0.02) * acidMask * (0.75 + 0.25 * wavePattern);
 
@@ -258,26 +266,60 @@ void main() {
         }
     }
 
-    // Soft feathered organic foam (rapids + ocean whitecaps + gentle shoreline wash — zero pixelated dots!)
+    // Soft feathered organic foam (rapids + ocean whitecaps + real breaking beach rollers + lacy swash run-up!)
     float rapidFoam = clamp((speed - 2.4) / 4.2, 0.0, 0.80) * smoothstep(0.42, 0.78, wavePattern);
+    bool isBeachSwash = (v_Depth < -0.001 && !isWaterfall);
+    float swashAlphaMask = 1.0;
     float swashFoam = 0.0;
-    if (v_ShoreProx > 0.05 && !isWaterfall) {
-        float shallowMask = 1.0 - smoothstep(0.3, 4.2, v_Depth);
-        float band1 = smoothstep(0.52, 0.92, sin(v_ShorePhase + wavePattern * 1.6)) * shallowMask;
-        float band2 = smoothstep(0.60, 0.94, sin(v_ShorePhase * 2.0 - 0.8 + wavePattern * 2.2)) * (1.0 - smoothstep(0.2, 2.2, v_Depth));
-        float edgeWash = (1.0 - smoothstep(0.08, 0.70, v_Depth)) * smoothstep(0.32, 0.72, wavePattern);
-        swashFoam = clamp(max(max(band1 * 0.74, band2 * 0.60), edgeWash * 0.72) * v_ShoreProx, 0.0, 0.88);
+
+    if (isBeachSwash) {
+        // Organic scalloped edge tongues + crisp lacy bubbly foam webbing washing up & receding on wet beach sand!
+        vec2 sPos = mod(v_WorldPos.xz, 128.0);
+        vec2 sDir = (length(v_ShoreDir) > 0.05) ? normalize(v_ShoreDir) : vec2(0.0, 1.0);
+        vec2 advP = mod(sPos - sDir * mod(u_TimeSec * 0.85, 64.0), 128.0);
+        float scallop = (valueNoise(sPos * 0.38) * 0.62 + valueNoise(sPos * 1.10 + 7.3) * 0.38 - 0.5) * 0.14;
+        float sd = v_SwashDepth + scallop;
+        if (sd < -0.06) {
+            discard;
+        }
+        float laceFine = valueNoise(advP * 2.4) * 0.48 + valueNoise(advP * 5.8 + 13.7) * 0.34 + valueNoise(advP * 11.5 + 3.1) * 0.18;
+        // Crisp bubbly white leading surge ridge rushing up the sand
+        float frontLip = exp(-pow((sd - 0.030) * 16.0, 2.0)) * smoothstep(-0.020, 0.015, sd) * (0.65 + 0.35 * laceFine);
+        // Thin clear glassy water film behind the lip + lacy foam spiderwebs (lets wet sand show through!)
+        float sheetWater = smoothstep(0.0, 0.10, sd);
+        float lacyWeb = smoothstep(0.56, 0.82, laceFine) * smoothstep(0.0, 0.12, sd) * 0.68;
+        // Delicate dissolving foam bubbles left briefly on wet sand as water pulls back
+        float recedingLace = smoothstep(-0.06, 0.012, sd) * (1.0 - sheetWater) * smoothstep(0.60, 0.86, laceFine) * 0.62;
+        swashFoam = clamp(max(max(frontLip * 1.00, lacyWeb), recedingLace), 0.0, 1.0);
+        swashAlphaMask = clamp(max(sheetWater * 0.38, swashFoam * 0.86), 0.0, 0.88);
+    } else if (v_ShoreProx > 0.04 && !isWaterfall) {
+        // Real ocean surf zone: crisp textured breaking roller lips + delicate lacy trailing foam (no flat milky bands!)
+        vec2 sPos = mod(v_WorldPos.xz, 128.0);
+        vec2 sDir = (length(v_ShoreDir) > 0.05) ? normalize(v_ShoreDir) : vec2(0.0, 1.0);
+        vec2 surfAdv = mod(sPos - sDir * mod(u_TimeSec * 1.25, 64.0), 128.0);
+        float surfLace = valueNoise(surfAdv * 1.85) * 0.46 + valueNoise(surfAdv * 4.60 + 9.1) * 0.34 + valueNoise(surfAdv * 9.80 + 2.7) * 0.20;
+        float shallowMask = 1.0 - smoothstep(0.45, 3.6, v_Depth);
+        // Crisp narrow foaming lip right along the curling breaking crest (sin > 0.65)
+        float waveArg = v_ShorePhase + (surfLace - 0.5) * 0.85;
+        float rollerLip = smoothstep(0.66, 0.96, sin(waveArg)) * shallowMask * (0.58 + 0.42 * surfLace);
+        // Trailing lacy foam veins drifting behind the passing breaker (broken up by high-freq lace!)
+        float trailingVeins = smoothstep(0.15, 0.82, sin(waveArg - 0.95)) *
+                              smoothstep(0.54, 0.82, surfLace) * (1.0 - smoothstep(0.25, 2.6, v_Depth)) * 0.68;
+        // Thin frothy contact line right where shallow water laps onto the sand apron
+        float edgeLap = (1.0 - smoothstep(0.04, 0.32, v_Depth)) * smoothstep(0.44, 0.78, surfLace) * 0.74;
+        swashFoam = clamp(max(max(rollerLip * 0.95, trailingVeins), edgeLap) * v_ShoreProx, 0.0, 0.96);
     }
-    float whitecapFoam = v_CrestFoam * smoothstep(0.34, 0.78, wavePattern);
+    float crestBubbles = valueNoise(mod(v_WorldPos.xz, 128.0) * 3.4) * 0.55 + wavePattern * 0.45;
+    float whitecapFoam = v_CrestFoam * smoothstep(0.32, 0.74, crestBubbles);
     float totalFoam = clamp(max(max(v_Foam * smoothstep(0.30, 0.74, wavePattern), rapidFoam), max(whitecapFoam, swashFoam)), 0.0, 1.0);
     totalFoam = clamp(max(totalFoam, playerRippleFoam * (0.68 + 0.32 * wavePattern)), 0.0, 1.0);
     if (isWaterfall) {
         totalFoam = max(totalFoam, smoothstep(0.18, 0.68, wavePattern) * 0.88);
     }
-    float softFoam = smoothstep(0.30, 0.76, totalFoam);
-    vec3 baseFoamTint = mix(vec3(0.88, 0.91, 0.93), vec3(0.86, 0.90, 0.36), acidMask);
-    vec3 foamCol = baseFoamTint * (u_AmbientSky * 1.1 + u_SunColor * 0.35) * mix(0.68, 1.05, shadow);
-    vec3 lit = mix(reflCol, foamCol, softFoam * 0.84);
+    float softFoam = isBeachSwash ? smoothstep(0.20, 0.72, totalFoam) : smoothstep(0.34, 0.78, totalFoam);
+    vec3 baseFoamTint = mix(vec3(0.93, 0.96, 0.98), vec3(0.86, 0.90, 0.36), acidMask);
+    vec3 foamCol = baseFoamTint * (u_AmbientSky * 1.12 + u_SunColor * 0.42) * mix(0.70, 1.06, shadow);
+    vec3 lit = mix(reflCol, foamCol, softFoam * (isBeachSwash ? 0.90 : 0.86));
     lit = filmicTone(lit * 1.05);
 
     vec3 rayDir = -viewDir;
@@ -314,9 +356,13 @@ void main() {
     }
 
     // Feathered shoreline edge alpha -> crystal-clear seamless blend where water meets sand/riverbanks!
+    if (isBeachSwash) {
+        o_Color = vec4(finalCol, swashAlphaMask);
+        return;
+    }
     float shoreFeather = smoothstep(0.02, 0.28, v_Depth);
     float baseAlpha = mix(0.28, 0.86, depthT) * (0.45 + 0.55 * shoreFeather);
     float alpha = clamp(max(baseAlpha, fresnel * 0.82 * (0.55 + 0.45 * shoreFeather)), 0.16, 0.94);
-    alpha = mix(alpha, 0.92, softFoam);
+    alpha = mix(alpha, 0.94, softFoam);
     o_Color = vec4(finalCol, alpha);
 }

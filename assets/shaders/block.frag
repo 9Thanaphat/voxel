@@ -23,6 +23,8 @@ uniform vec4 u_UnderwaterParams;
 uniform float u_TimeSec;
 uniform float u_FogStart;
 uniform float u_FogEnd;
+uniform vec4 u_SeasonParams;  // x=sakuraBloom, y=autumnColor, z=leafDrop, w=winterFrost
+uniform vec4 u_SeasonWeights; // x=springW, y=summerW, z=autumnW, w=winterW
 uniform int u_PointLightCount;
 uniform vec4 u_PointLightPosRadius[8];
 uniform vec4 u_PointLightColor[8];
@@ -105,11 +107,20 @@ vec3 evalPointLights(vec3 worldPos, vec3 n, float wrapFactor) {
 
 void main() {
     vec3 albedo = texture(u_BlockAtlas, v_Uv).rgb;
+    vec3 seasonBiomeCol = v_BiomeColor;
+    if (v_TintMode > 0.5) {
+        // Real-time seasonal grass-ground coloration synced with grass.frag (zero chunk re-meshing!)
+        seasonBiomeCol = mix(seasonBiomeCol, seasonBiomeCol * vec3(0.98, 1.09, 0.91) + vec3(0.01, 0.02, 0.0), u_SeasonWeights.x * 0.32);
+        vec3 autGround = vec3(seasonBiomeCol.r * 1.24 + 0.07, seasonBiomeCol.g * 0.93 + 0.02, seasonBiomeCol.b * 0.58);
+        seasonBiomeCol = mix(seasonBiomeCol, autGround, u_SeasonParams.y * 0.60);
+        vec3 winGround = mix(seasonBiomeCol * vec3(0.84, 0.82, 0.78) + vec3(0.10, 0.11, 0.12), vec3(0.85, 0.89, 0.93), 0.38);
+        seasonBiomeCol = mix(seasonBiomeCol, winGround, u_SeasonParams.w * 0.72);
+    }
     if (v_TintMode > 1.5) {
         vec4 overlay = texture(u_BlockAtlas, v_Uv + vec2(1.0 / 56.0, 0.0));
-        albedo = mix(albedo, overlay.rgb * v_BiomeColor, overlay.a);
+        albedo = mix(albedo, overlay.rgb * seasonBiomeCol, overlay.a);
     } else if (v_TintMode > 0.5) {
-        albedo *= v_BiomeColor;
+        albedo *= seasonBiomeCol;
     }
 
     vec2 macroCoord = floor(v_WorldPos.xz * 4.0) / 4.0;
@@ -117,6 +128,12 @@ void main() {
     albedo *= mix(0.89, 1.11, macroPatch);
 
     vec3 n = normalize(v_Normal);
+    // Organic winter snow & frost blanket creeping over grass-tinted tops (never covers hot sandy deserts!)
+    if (v_TintMode > 0.5 && v_TintMode < 1.5 && u_SeasonParams.w > 0.04 && n.y > 0.65 && v_WorldPos.y > 1.0) {
+        float frostNoise = valueNoise2D(v_WorldPos.xz * 0.08) * 0.65 + valueNoise2D(v_WorldPos.xz * 0.28 + 13.7) * 0.35;
+        float snowCover = smoothstep(0.18, 0.78, u_SeasonParams.w * 1.15 - (1.0 - frostNoise) * 0.48);
+        albedo = mix(albedo, vec3(0.88, 0.91, 0.95) * mix(0.94, 1.04, macroPatch), snowCover * 0.86);
+    }
     vec3 sunDir = normalize(u_SunDir);
     float ndotl = max(dot(n, sunDir), 0.0);
     float shadow = (ndotl > 0.01) ? sampleSunShadow(v_WorldPos, n, sunDir) : 0.0;
@@ -129,11 +146,29 @@ void main() {
     vec3 fillBounce = u_AmbientGround * max(dot(n, -sunDir), 0.0) * 0.42;
     vec3 pointLight = evalPointLights(v_WorldPos, n, 0.28);
 
-    vec3 lit = filmicTone(albedo * ((ambient + sunLight + fillBounce) * v_Ao + pointLight * mix(0.55, 1.0, v_Ao)) * 1.06);
-
+    // Glistening wet beach sand in the sea-level coastal swash zone (darkens damp sand + soft wet sky/sun sheen!)
     vec3 viewVec = v_WorldPos - u_CameraPos;
     float dist = length(viewVec);
     vec3 rayDir = (dist > 0.001) ? (viewVec / dist) : vec3(0.0, 0.0, 1.0);
+    vec3 wetSpec = vec3(0.0);
+    if (n.y > 0.65 && v_WorldPos.y > -0.30 && v_WorldPos.y < 1.65) {
+        vec2 wUv = mod(v_WorldPos.xz, 256.0);
+        float tideNoise = valueNoise2D(wUv * 0.18) * 0.34 + valueNoise2D(wUv * 0.52 + 7.1) * 0.14;
+        float wetBand = (1.0 - smoothstep(0.45, 1.30 + tideNoise, v_WorldPos.y)) *
+                        smoothstep(-0.30, 0.12, v_WorldPos.y);
+        float nonGrass = 1.0 - smoothstep(1.03, 1.13, albedo.g / max(albedo.r, 0.001));
+        float wetSand = wetBand * nonGrass;
+        if (wetSand > 0.01) {
+            albedo *= mix(1.0, 0.66, wetSand * 0.90);
+            vec3 viewDir = -rayDir;
+            vec3 halfVec = normalize(sunDir + viewDir);
+            float ndoth = max(dot(n, halfVec), 0.0);
+            float fres = pow(1.0 - max(dot(n, viewDir), 0.0), 4.0);
+            wetSpec = (u_SunColor * pow(ndoth, 46.0) * directVis * 0.42 + u_AmbientSky * fres * 0.22) * wetSand;
+        }
+    }
+
+    vec3 lit = filmicTone((albedo * ((ambient + sunLight + fillBounce) * v_Ao + pointLight * mix(0.55, 1.0, v_Ao)) + wetSpec) * 1.06);
     vec3 skyCol = evalSkyGradient(rayDir);
 
     // Dynamic exponential valley & moisture mist + drifting wispy patches + golden sun in-scattering

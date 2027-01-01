@@ -1,11 +1,13 @@
 #pragma once
 
+#include "core/GraphicsSettings.hpp"
 #include "core/McpBridge.hpp"
 #include "core/PerfMonitor.hpp"
 #include "core/SdlContext.hpp"
 #include "core/Types.hpp"
 #include "gfx/Renderer.hpp"
 #include "gfx/SkySystem.hpp"
+#include "world/BirdSystem.hpp"
 #include "world/ChunkWorld.hpp"
 #include "world/CropSystem.hpp"
 #include "world/DynamicWaterSystem.hpp"
@@ -15,8 +17,10 @@
 #include "world/ProceduralStructure.hpp"
 #include "world/Schematic.hpp"
 #include "world/SoilSystem.hpp"
+#include "world/SoundSystem.hpp"
 #include "world/ThermoSystem.hpp"
 #include "world/VoronoiFracture.hpp"
+#include "world/SeasonSystem.hpp"
 #include "world/WindSystem.hpp"
 #include "world/WorldStorage.hpp"
 #include "world/MeleeCombat.hpp"
@@ -37,6 +41,9 @@ struct AppConfig {
     bool smokeTest = false;
     std::string captureWikiDir{};
     std::string captureFishDir{};
+    std::string captureBirdDir{};
+    std::string captureSeasonsDir{};
+    std::string captureWorldMapDir{};
     int windowWidth = 1280;
     int windowHeight = 720;
     ChunkWorldConfig world{};
@@ -71,6 +78,7 @@ private:
         SurvivalInventory = 12,
         CharacterSelect = 13,
         CharacterCreator = 14,
+        Options = 15,
     };
 
     enum class CameraMode : u8 {
@@ -261,6 +269,18 @@ private:
         bool isSplash = false;
     };
 
+    struct SeasonalParticle {
+        enum class Kind : u8 { SakuraPetal = 0, AutumnLeaf = 1, Snowflake = 2, WindLeaf = 3 };
+        Kind kind = Kind::SakuraPetal;
+        glm::vec3 pos{0.0f};
+        glm::vec3 vel{0.0f};
+        glm::vec3 color{0.98f, 0.78f, 0.86f};
+        f32 age = 0.0f;
+        f32 maxAge = 6.0f;
+        f32 size = 0.08f;
+        f32 phase = 0.0f;
+    };
+
     struct PlayerWaterSample {
         bool inWater = false;
         bool canSwim = false;
@@ -405,6 +425,7 @@ private:
     bool tryPickupGroundItem();
     void updateFallingTrees(f32 dt);
     void updateCampfireParticles(f32 dt, const WindSample& localWind);
+    void updateSeasonalParticles(f32 dt, const SeasonFrameState& season, const WindSample& localWind, BiomeId hudBiome);
     void removePlant(const PlantHit& hit) noexcept;
     [[nodiscard]] bool isSoilNearWater(i32 wx, i32 wy, i32 wz) const noexcept;
     void clearPlantsInCell(const glm::ivec3& blockPos, f32 minY, f32 maxY) noexcept;
@@ -437,6 +458,7 @@ private:
 
     entt::entity cameraEntity_{entt::null};
     SkyCycle skyCycle_{};
+    SeasonSystem seasonSystem_{};
     WindSystem windSystem_{};
     ThermoSystem thermoSystem_{};
     SoilSystem soilSystem_{};
@@ -504,6 +526,14 @@ private:
     std::unique_ptr<McpBridge> mcpBridge_;
     bool showWindVectors_ = false;
     bool showThermalDebug_ = false;
+    bool showSoundDebug_ = false;
+    enum class SoundRingMode : u8 {
+        Always = 0,
+        SneakOnly = 1,
+        Off = 2,
+    };
+    SoundRingMode soundRingMode_ = SoundRingMode::Always;
+    SoundSystem soundSystem_{};
     bool hideHud_ = false;
     bool schematicMode_ = false;
     std::string schematicNameInput_;
@@ -572,6 +602,9 @@ private:
     std::vector<PlacedTorchRenderInstance> placedTorchRenderList_;
     FishSystem fishSystem_{};
     std::array<std::vector<FishRenderInstance>, kFishArchetypeCount> fishRenderBuckets_{};
+    BirdSystem birdSystem_{};
+    std::vector<BirdTreePerch> birdTreePerches_;
+    std::array<std::vector<BirdRenderInstance>, kBirdArchetypeCount> birdRenderBuckets_{};
     FireStartSession fireSession_{};
     f32 heldTorchParticleAccum_ = 0.0f;
     std::vector<LogPileEntity> logPiles_;
@@ -579,6 +612,9 @@ private:
     std::vector<LogRenderInstance> logRenderList_;
     std::vector<FireParticle> fireParticles_;
     std::vector<WaterBubble> waterBubbles_;
+    std::vector<SeasonalParticle> seasonalParticles_;
+    f32 seasonalParticleAccum_ = 0.0f;
+    f32 windLeafAccum_ = 0.0f;
     std::vector<VoronoiShard> fractureShards_;
     std::vector<ShardVertex> fractureRenderVerts_;
     std::vector<GhostBlueprintEntity> ghostBlueprints_;
@@ -787,6 +823,16 @@ private:
     bool fishingRmbPressed_ = false;
     bool fishingRmbReleased_ = false;
     std::vector<FishingEvent> fishingEvents_;
+
+    // Live Graphics Settings & Options Menu State (persisted to settings.json)
+    std::filesystem::path settingsFilePath_{"settings.json"};
+    GraphicsSettings graphicsSettings_{};
+    GameState optionsReturnState_ = GameState::Paused;
+    i32 optionsDragSlider_ = -1; // -1=none, 0=renderDist, 1=lodHorizon, 2=grassDist, 3=fov
+
+    void applyGraphicsSettings(bool saveToDisk);
+    void openOptionsMenu(GameState returnState);
+    void updateOptionsSliderAt(i32 sliderId, f32 mx, const OptionsMenuLayout& L, bool saveToDisk);
 };
 
 } // namespace voxel

@@ -4,6 +4,7 @@ build/
 .cache/
 worlds/
 characters/
+settings.json
 **/__pycache__/
 smoke_out.txt
 smoke_err.txt

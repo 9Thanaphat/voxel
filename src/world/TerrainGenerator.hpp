@@ -2,6 +2,7 @@
 
 #include "core/Types.hpp"
 #include "world/Chunk.hpp"
+#include "world/ContinentWorld.hpp"
 #include "world/RavineSystem.hpp"
 #include "world/RiverHydrology.hpp"
 #include "world/SurfaceColumn.hpp"
@@ -48,13 +49,17 @@ class TerrainGenerator {
 public:
     explicit TerrainGenerator(
         const TerrainConfig& config = {},
-        std::shared_ptr<RiverHydrologyCache> sharedHydrology = nullptr);
+        std::shared_ptr<RiverHydrologyCache> sharedHydrology = nullptr,
+        std::shared_ptr<ContinentWorld> sharedContinents = nullptr);
     ~TerrainGenerator() noexcept;
 
     TerrainGenerator(const TerrainGenerator&) = default;
     TerrainGenerator& operator=(const TerrainGenerator&) = default;
     TerrainGenerator(TerrainGenerator&&) noexcept = default;
     TerrainGenerator& operator=(TerrainGenerator&&) noexcept = default;
+
+    /// Pre-simulates the spawn continent `(0, 0)` with optional loading-screen progress callback.
+    void prewarmSpawnContinent(const SimulatedContinent::ProgressFn& progress = nullptr) const;
 
     [[nodiscard]] SurfaceColumn generateSurfaceColumn(ColumnCoord coord) const;
 
@@ -83,11 +88,13 @@ public:
     [[nodiscard]] ScenicSpawn findScenicSpawn() const;
 
     [[nodiscard]] std::shared_ptr<RiverHydrologyCache> hydrology() const noexcept { return hydrology_; }
+    [[nodiscard]] std::shared_ptr<ContinentWorld> continentWorld() const noexcept { return continents_; }
     [[nodiscard]] const TerrainConfig& config() const noexcept { return config_; }
 
 private:
     TerrainConfig config_{};
     std::shared_ptr<const TerrainNoiseCache> noise_;
+    std::shared_ptr<ContinentWorld> continents_;
     std::shared_ptr<RiverHydrologyCache> hydrology_;
     RavineEvaluator ravines_{};
 };

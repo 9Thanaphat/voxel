@@ -59,7 +59,8 @@ public:
         f32 timeOfDay01,
         f32 sunElev,
         f32 groundY,
-        bool hasWater) noexcept;
+        bool hasWater,
+        f32 seasonTempOffsetC = 0.0f) noexcept;
 
     /// Computes apparent "feels-like" temperature (°C) combining air temperature & local wind speed.
     [[nodiscard]] static f32 computeFeelsLikeC(f32 airTempC, f32 localWindSpeedMs) noexcept;
@@ -119,7 +120,8 @@ public:
         const WindSample& localWind,
         const BiomeQueryFn& biomeFn,
         const HeightQueryFn& heightFn,
-        const BlockQueryFn& blockFn);
+        const BlockQueryFn& blockFn,
+        f32 seasonTempOffsetC = 0.0f);
 
     /// Samples trilinearly-interpolated 3D air-block temperature & full ThermoSample at `worldPos`.
     [[nodiscard]] ThermoSample sampleAt(
@@ -129,7 +131,8 @@ public:
         f32 sunElev,
         f32 groundY,
         bool hasWater,
-        f32 localWindSpeedMs) const noexcept;
+        f32 localWindSpeedMs,
+        f32 seasonTempOffsetC = 0.0f) const noexcept;
 
     /// Returns raw cell temperature (°C) if inside the active 3D grid, else `fallbackC`.
     [[nodiscard]] f32 sampleGridTempC(const glm::vec3& worldPos, f32 fallbackC) const noexcept;
@@ -162,7 +165,8 @@ private:
         f32 timeOfDay01,
         f32 sunElev,
         const BiomeQueryFn& biomeFn,
-        const HeightQueryFn& heightFn);
+        const HeightQueryFn& heightFn,
+        f32 seasonTempOffsetC);
 
     void tickSolver(
         f32 timeOfDay01,
@@ -170,7 +174,8 @@ private:
         const WindSample& localWind,
         const BiomeQueryFn& biomeFn,
         const HeightQueryFn& heightFn,
-        const BlockQueryFn& blockFn);
+        const BlockQueryFn& blockFn,
+        f32 seasonTempOffsetC);
 
     glm::ivec3 origin_{0};
     bool initialized_ = false;

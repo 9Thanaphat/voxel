@@ -16,6 +16,8 @@ uniform float u_GrassFadeStart;
 uniform float u_GrassFadeEnd;
 uniform vec3 u_WindDirAndSpeed;
 uniform vec4 u_PlayerBendPos; // xyz = player waist world pos, w = bend radius (m)
+uniform vec4 u_SeasonParams;  // x=sakuraBloom, y=autumnColor, z=leafDrop, w=winterFrost
+uniform vec4 u_SeasonWeights; // x=springW, y=summerW, z=autumnW, w=winterW
 
 out vec3 v_WorldPos;
 out vec2 v_Uv;
@@ -24,6 +26,7 @@ out float v_Shade;
 out float v_Layer;
 out float v_TipFactor;
 out float v_Glow;
+out float v_IsLand;
 
 void main() {
     vec3 basePos = a_PosScale.xyz;
@@ -36,6 +39,17 @@ void main() {
     // Smooth distance shrink so tufts disappear gently into the terrain with zero pop-in
     float camDist = length(basePos - u_CameraPos);
     float distScale = 1.0 - smoothstep(u_GrassFadeStart, u_GrassFadeEnd, camDist);
+
+    // Terrestrial grass & wildflowers respond to Winter frost (aquatic flora & reef corals stay untouched!)
+    bool isLandFlora = (a_WaterFlow.z < 0.05);
+    if (isLandFlora && u_SeasonParams.w > 0.01) {
+        if (abs(layer - 7.0) < 0.5) {
+            // Wildflowers wither softly in deep winter
+            distScale *= mix(1.0, 0.16, u_SeasonParams.w);
+        } else {
+            distScale *= mix(1.0, 0.78, u_SeasonParams.w);
+        }
+    }
 
     float c = cos(yaw);
     float s = sin(yaw);
@@ -70,53 +84,64 @@ void main() {
     float waterW = a_WaterFlow.z;
     bool isKelpStack = (waterW >= 2.85);
     if (isKelpStack) {
+        // Unified ocean/river current direction: real river flow, or coherent wind-driven ocean drift (NEVER random per-plant!)
         vec2 rawFlow = a_WaterFlow.xy;
         float flowSpd = length(rawFlow);
-        vec2 flowDir = (flowSpd > 0.03)
-            ? (rawFlow / flowSpd)
-            : vec2(cos(phase + basePos.x * 0.13), sin(phase + basePos.z * 0.13));
+        vec2 driftDir = windDir;
+        float driftSpd = clamp(u_WindDirAndSpeed.z * 0.075, 0.24, 0.95);
+        float flowBlend = smoothstep(0.02, 0.14, flowSpd);
+        vec2 flowDir = normalize(mix(driftDir, (flowSpd > 1e-4) ? (rawFlow / flowSpd) : driftDir, flowBlend));
         vec2 flowPerp = vec2(-flowDir.y, flowDir.x);
+        float effSpd = mix(driftSpd, flowSpd, flowBlend);
+
         float worldY = basePos.y + a_Pos.y * height;
-        float kPhase = worldY * 0.85 - u_TimeSec * (1.35 + min(flowSpd, 1.5) * 0.65) + phase;
-        float swayA = sin(kPhase) * 0.24 * distScale;
-        float swayB = cos(kPhase * 0.72 + 1.3) * 0.16 * distScale;
-        bendXZ = flowDir * swayA + flowPerp * swayB;
+        float phaseJit = 0.25 * sin(phase);
+        float kPhase = dot(basePos.xz, flowDir) * 0.18 + worldY * 0.65 - u_TimeSec * (1.35 + min(effSpd, 1.8) * 0.70) + phaseJit;
+        float steadyLean = (0.30 + 0.28 * (1.0 - exp(-effSpd * 1.1))) * distScale;
+        float swayA = sin(kPhase) * 0.22 * distScale;
+        float swayB = cos(kPhase * 0.72 + 1.1) * 0.07 * distScale;
+        bendXZ = flowDir * (steadyLean + swayA) + flowPerp * swayB;
     } else if (waterW >= 1.90) {
-        // Calcified Reef Corals (2.0 = zero sway) & Flexible Sea Fans (2.2 = subtle 14% current shimmer)
+        // Calcified Reef Corals (2.0 = zero sway) & Flexible Sea Fans (2.2 = subtle current-aligned shimmer)
         if (waterW >= 2.10) {
             vec2 rawFlow = a_WaterFlow.xy;
             float flowSpd = length(rawFlow);
-            vec2 flowDir = (flowSpd > 0.03) ? (rawFlow / flowSpd) : vec2(cos(phase), sin(phase));
-            float fanOsc = sin(u_TimeSec * 1.45 + phase + basePos.x * 0.25) * 0.045 * tipW * distScale;
-            bendXZ = flowDir * fanOsc;
+            vec2 flowDir = (flowSpd > 0.03) ? (rawFlow / flowSpd) : windDir;
+            float fanWave = 0.55 + 0.45 * sin(dot(basePos.xz, flowDir) * 0.25 - u_TimeSec * 1.45 + 0.20 * sin(phase));
+            bendXZ = flowDir * (0.065 * fanWave * tipW * distScale);
         } else {
             bendXZ = vec2(0.0);
         }
     } else if (waterW > 0.01) {
+        // Unified coherent underwater current:
+        // - Rivers & streams: lean strictly along true hydraulic flow vector `a_WaterFlow.xy`
+        // - Lakes, swamps & oceans: lean together along the wind-driven water drift `windDir` (ZERO random scatter!)
         vec2 rawFlow = a_WaterFlow.xy;
         float flowSpd = length(rawFlow);
-        vec2 flowDir = (flowSpd > 0.03)
-            ? (rawFlow / flowSpd)
-            : vec2(cos(phase * 1.3 + basePos.x * 0.17), sin(phase * 1.3 + basePos.z * 0.17));
+        vec2 driftDir = windDir;
+        float driftSpd = clamp(u_WindDirAndSpeed.z * 0.075, 0.26, 0.95);
+        float flowBlend = smoothstep(0.02, 0.14, flowSpd);
+        vec2 flowDir = normalize(mix(driftDir, (flowSpd > 1e-4) ? (rawFlow / flowSpd) : driftDir, flowBlend));
         vec2 flowPerp = vec2(-flowDir.y, flowDir.x);
 
-        float effSpd = max(flowSpd, 0.18);
-        float flowNorm = clamp(effSpd / 1.35, 0.16, 2.45);
-        float stalkCurve = a_Pos.y * (0.35 + 0.65 * a_Pos.y);
+        float effSpd = mix(driftSpd, flowSpd, flowBlend);
+        float flowNorm = clamp(effSpd / 1.15, 0.28, 2.35);
+        float stalkCurve = a_Pos.y * (0.38 + 0.62 * a_Pos.y);
 
-        // Steady downstream drag bend (stronger in faster river rapids, zero flattening)
-        float downstreamLean = (0.14 + 0.36 * height) * (1.0 - exp(-flowSpd * 0.95)) * tipW * distScale;
+        // Coherent steady downstream drag lean (every plant streams cleanly in the same current direction!)
+        float downstreamLean = (0.26 + 0.44 * height) * (1.0 - exp(-effSpd * 1.25)) * stalkCurve * distScale;
 
-        // Traveling underwater S-wave ripples + perpendicular turbulent vortex flutter
-        float waveRate = 1.65 + effSpd * 1.80;
-        float cPhase = dot(basePos.xz, flowDir) * 0.48 - u_TimeSec * waveRate + phase;
-        float frondWave = sin(cPhase - a_Pos.y * 2.7);
-        float eddyWave = cos(cPhase * 0.78 + a_Pos.y * 1.9 + 1.1);
-        float surge = 0.74 + 0.26 * sin(dot(basePos.xz, flowDir) * 0.14 - u_TimeSec * (0.85 + effSpd * 0.45));
+        // Synchronized traveling current pulses (tiny per-plant phase jitter keeps whole meadow flowing together!)
+        float phaseJit = 0.22 * sin(phase);
+        float waveRate = 1.55 + effSpd * 1.75;
+        float cPhase = dot(basePos.xz, flowDir) * 0.34 - u_TimeSec * waveRate + phaseJit;
+        float frondWave = sin(cPhase - a_Pos.y * 2.2);
+        float eddyWave = cos(cPhase * 0.78 + a_Pos.y * 1.6 + 1.1);
+        float surge = 0.78 + 0.22 * sin(dot(basePos.xz, flowDir) * 0.11 - u_TimeSec * (0.80 + effSpd * 0.45));
 
-        float oscAmp = (0.095 + 0.135 * height) * flowNorm * surge * stalkCurve * distScale;
-        vec2 waterBendXZ = flowDir * (downstreamLean + frondWave * oscAmp * 0.78)
-                         + flowPerp * (eddyWave * oscAmp * 0.68);
+        float oscAmp = (0.075 + 0.115 * height) * flowNorm * surge * stalkCurve * distScale;
+        vec2 waterBendXZ = flowDir * (downstreamLean + frondWave * oscAmp * 0.85)
+                         + flowPerp * (eddyWave * oscAmp * 0.22);
         bendXZ = mix(airBendXZ, waterBendXZ, clamp(waterW, 0.0, 1.0));
     }
 
@@ -156,6 +181,7 @@ void main() {
     v_Layer = layer;
     v_TipFactor = isKelpStack ? 0.72 : a_Pos.y;
     v_Glow = (a_WaterFlow.w < -0.5) ? 1.0 : 0.0;
+    v_IsLand = isLandFlora ? 1.0 : 0.0;
 
     gl_Position = u_ViewProj * vec4(worldPos, 1.0);
 }

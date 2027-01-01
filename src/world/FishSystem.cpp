@@ -1,5 +1,7 @@
 #include "world/FishSystem.hpp"
 
+#include "world/SoundSystem.hpp"
+
 #include <glm/geometric.hpp>
 
 #include <algorithm>
@@ -20,36 +22,95 @@ constexpr std::array<const char*, kFishArchetypeCount> kArchetypeFiles{{
     "fish_catfish.bbmodel",
     "fish_flat.bbmodel",
     "fish_large_pelagic.bbmodel",
+    "fish_long.bbmodel",
+    "fish_ray.bbmodel",
 }};
 
 constexpr std::array<FishSpeciesDef, kFishSpeciesCount> kSpeciesTable{{
     // 0..5 Freshwater
     {FishSpecies::RiverMinnow, "RIVER MINNOW", "river_minnow.png", FishArchetype::Tiny,
-     false, false, false, false, 0.35f, 3.6f, 10U, 18U, 0.85f, 1.18f, 1.25f, 3.6f, 11.5f, 0.065f, 0.14f},
+     false, false, false, false, 0.35f, 3.6f, 10U, 18U, 0.85f, 1.18f, 1.25f, 3.6f, 11.5f, 0.065f, 0.14f, 0.25f, 2.8f, 0U},
     {FishSpecies::SwampBitterling, "SWAMP BITTERLING", "swamp_bitterling.png", FishArchetype::TinyFlat,
-     false, false, false, false, 0.35f, 1.1f, 6U, 12U, 0.85f, 1.15f, 0.95f, 2.9f, 10.5f, 0.060f, 0.13f},
+     false, false, false, false, 0.35f, 1.1f, 6U, 12U, 0.85f, 1.15f, 0.95f, 2.9f, 10.5f, 0.060f, 0.13f, 0.25f, 2.6f, 0U},
     {FishSpecies::YellowPerch, "YELLOW PERCH", "yellow_perch.png", FishArchetype::Medium,
-     false, false, false, false, 0.65f, 2.0f, 3U, 6U, 0.72f, 0.92f, 1.05f, 2.8f, 8.2f, 0.085f, 0.25f},
+     false, false, false, false, 0.65f, 2.0f, 3U, 6U, 0.72f, 0.92f, 1.05f, 2.8f, 8.2f, 0.085f, 0.25f, 0.45f, 4.5f, 0U},
     {FishSpecies::RainbowTrout, "RAINBOW TROUT", "rainbow_trout.png", FishArchetype::Sleek,
-     false, false, false, true, 0.60f, 4.5f, 2U, 4U, 0.68f, 0.88f, 1.45f, 3.8f, 9.0f, 0.090f, 0.30f},
+     false, false, false, true, 0.60f, 4.5f, 2U, 4U, 0.68f, 0.88f, 1.45f, 3.8f, 9.0f, 0.090f, 0.30f, 0.40f, 4.2f, 0U},
     {FishSpecies::RiverSalmon, "RIVER SALMON", "river_salmon.png", FishArchetype::Sleek,
-     false, false, false, true, 0.90f, 5.0f, 2U, 5U, 0.92f, 1.16f, 1.65f, 4.2f, 8.5f, 0.105f, 0.38f},
+     false, false, false, true, 0.90f, 5.0f, 2U, 5U, 0.92f, 1.16f, 1.65f, 4.2f, 8.5f, 0.105f, 0.38f, 0.55f, 5.5f, 0U},
     {FishSpecies::MireCatfish, "MIRE CATFISH", "mire_catfish.png", FishArchetype::Catfish,
-     false, false, true, false, 1.15f, 1.4f, 1U, 2U, 0.92f, 1.18f, 0.78f, 2.3f, 6.2f, 0.110f, 0.44f},
-    // 6..11 Saltwater
+     false, false, true, false, 1.15f, 1.4f, 1U, 2U, 0.92f, 1.18f, 0.78f, 2.3f, 6.2f, 0.110f, 0.44f, 0.80f, 8.0f, 0U},
+    // 6..11 Original Saltwater
     {FishSpecies::SilverSardine, "SILVER SARDINE", "silver_sardine.png", FishArchetype::Tiny,
-     true, false, false, false, 0.70f, 4.0f, 14U, 24U, 0.85f, 1.15f, 1.55f, 4.1f, 12.5f, 0.070f, 0.14f},
+     true, false, false, false, 0.60f, 4.0f, 14U, 24U, 0.85f, 1.15f, 1.55f, 4.1f, 12.5f, 0.070f, 0.14f, 0.45f, 6.5f, 0U},
     {FishSpecies::CoastalDamselfish, "COASTAL DAMSELFISH", "coastal_damselfish.png", FishArchetype::TinyFlat,
-     true, false, false, false, 0.65f, 3.0f, 5U, 10U, 0.90f, 1.22f, 1.10f, 3.2f, 11.0f, 0.068f, 0.14f},
+     true, false, false, false, 0.55f, 3.0f, 5U, 10U, 0.90f, 1.22f, 1.10f, 3.2f, 11.0f, 0.068f, 0.14f, 0.45f, 6.5f, 0U},
     {FishSpecies::SandFlounder, "SAND FLOUNDER", "sand_flounder.png", FishArchetype::Flat,
-     true, true, true, false, 0.65f, 2.5f, 1U, 3U, 0.82f, 1.12f, 0.72f, 2.4f, 7.2f, 0.062f, 0.26f},
+     true, true, true, false, 0.60f, 2.5f, 1U, 3U, 0.82f, 1.12f, 0.72f, 2.4f, 7.2f, 0.062f, 0.26f, 0.60f, 10.0f, 1U},
     {FishSpecies::CoastalSeaBass, "COASTAL SEA BASS", "coastal_seabass.png", FishArchetype::Medium,
-     true, false, false, false, 1.20f, 4.0f, 2U, 5U, 0.95f, 1.20f, 1.35f, 3.6f, 7.8f, 0.095f, 0.30f},
+     true, false, false, false, 1.10f, 4.0f, 2U, 5U, 0.95f, 1.20f, 1.35f, 3.6f, 7.8f, 0.095f, 0.30f, 0.90f, 10.0f, 0U},
     {FishSpecies::AtlanticCod, "ATLANTIC COD", "atlantic_cod.png", FishArchetype::Sleek,
-     true, false, false, false, 2.60f, 4.5f, 2U, 5U, 0.95f, 1.18f, 1.25f, 3.4f, 7.4f, 0.100f, 0.38f},
+     true, false, false, false, 2.40f, 4.5f, 2U, 5U, 0.95f, 1.18f, 1.25f, 3.4f, 7.4f, 0.100f, 0.38f, 2.20f, 16.0f, 0U},
     {FishSpecies::BluefinTuna, "BLUEFIN TUNA", "bluefin_tuna.png", FishArchetype::LargePelagic,
-     true, false, false, false, 4.20f, 5.5f, 2U, 4U, 0.92f, 1.22f, 2.35f, 5.2f, 7.0f, 0.135f, 0.56f},
+     true, false, false, false, 3.80f, 5.5f, 2U, 4U, 0.92f, 1.22f, 2.35f, 5.2f, 7.0f, 0.135f, 0.56f, 1.60f, 15.0f, 0U},
+    // 12..21 Expanded Saltwater (Coral Reefs, Pelagic Baitballs, Predators, Eagle Ray & Bioluminescent Deep-Sea!)
+    {FishSpecies::Clownfish, "CLOWNFISH", "clownfish.png", FishArchetype::TinyFlat,
+     true, false, false, false, 0.50f, 2.6f, 3U, 6U, 0.86f, 1.16f, 0.92f, 2.8f, 11.4f, 0.068f, 0.13f, 0.45f, 5.5f, 0U},
+    {FishSpecies::RoyalBlueTang, "ROYAL BLUE TANG", "royal_blue_tang.png", FishArchetype::TinyFlat,
+     true, false, false, false, 0.60f, 3.0f, 3U, 7U, 0.96f, 1.26f, 1.18f, 3.4f, 10.8f, 0.072f, 0.15f, 0.55f, 7.0f, 0U},
+    {FishSpecies::YellowButterflyfish, "YELLOW BUTTERFLYFISH", "yellow_butterflyfish.png", FishArchetype::TinyFlat,
+     true, false, false, false, 0.60f, 2.8f, 2U, 5U, 0.92f, 1.20f, 1.02f, 3.0f, 10.6f, 0.066f, 0.14f, 0.55f, 6.5f, 0U},
+    {FishSpecies::RedSnapper, "RED SNAPPER", "red_snapper.png", FishArchetype::Medium,
+     true, false, false, false, 1.40f, 3.8f, 3U, 6U, 0.90f, 1.16f, 1.28f, 3.5f, 8.0f, 0.092f, 0.29f, 1.20f, 12.0f, 0U},
+    {FishSpecies::EmeraldParrotfish, "EMERALD PARROTFISH", "emerald_parrotfish.png", FishArchetype::Medium,
+     true, false, false, false, 1.00f, 3.2f, 2U, 4U, 0.94f, 1.22f, 1.12f, 3.2f, 7.8f, 0.088f, 0.30f, 0.90f, 9.0f, 0U},
+    {FishSpecies::PacificMackerel, "PACIFIC MACKEREL", "pacific_mackerel.png", FishArchetype::Tiny,
+     true, false, false, false, 0.75f, 4.5f, 12U, 22U, 1.02f, 1.32f, 1.85f, 4.5f, 13.0f, 0.074f, 0.17f, 0.50f, 7.5f, 0U},
+    {FishSpecies::GreatBarracuda, "GREAT BARRACUDA", "great_barracuda.png", FishArchetype::LongPredator,
+     true, false, false, false, 1.60f, 4.8f, 1U, 2U, 0.95f, 1.24f, 2.05f, 5.4f, 8.6f, 0.115f, 0.54f, 1.20f, 14.0f, 0U},
+    {FishSpecies::MahiMahi, "MAHI-MAHI", "mahi_mahi.png", FishArchetype::LargePelagic,
+     true, false, false, false, 3.00f, 5.2f, 1U, 3U, 0.80f, 1.08f, 2.45f, 5.5f, 7.6f, 0.130f, 0.50f, 0.95f, 11.0f, 0U},
+    {FishSpecies::SpottedEagleRay, "SPOTTED EAGLE RAY", "spotted_eagle_ray.png", FishArchetype::Ray,
+     true, false, false, false, 1.80f, 3.6f, 1U, 2U, 0.95f, 1.28f, 1.20f, 3.1f, 3.6f, 0.220f, 0.55f, 1.60f, 13.5f, 2U},
+    {FishSpecies::AbyssalLanternfish, "ABYSSAL LANTERNFISH", "abyssal_lanternfish.png", FishArchetype::Tiny,
+     true, false, false, false, 12.0f, 3.5f, 8U, 16U, 0.90f, 1.22f, 1.05f, 2.8f, 10.2f, 0.068f, 0.15f, 12.0f, 52.0f, 3U},
+    // 22..23 Expanded Freshwater
+    {FishSpecies::NorthernPike, "NORTHERN PIKE", "northern_pike.png", FishArchetype::LongPredator,
+     false, false, false, false, 0.85f, 2.4f, 1U, 2U, 0.82f, 1.08f, 1.38f, 4.3f, 8.2f, 0.105f, 0.48f, 0.55f, 5.5f, 0U},
+    {FishSpecies::GoldenCarp, "GOLDEN CARP", "golden_carp.png", FishArchetype::Medium,
+     false, false, false, false, 0.55f, 1.4f, 2U, 5U, 0.82f, 1.08f, 0.92f, 2.6f, 7.6f, 0.086f, 0.27f, 0.40f, 4.2f, 0U},
 }};
+
+/// Computes visible ecological swim band [yLo, yHi] below waterSurfaceY so ocean fish NEVER sink 200m into the abyss!
+[[nodiscard]] std::pair<f32, f32> resolveSwimBandY(
+    f32 waterSurfY,
+    f32 bedY,
+    const FishSpeciesDef& def,
+    f32 focusY) noexcept {
+    const f32 hardMinY = bedY + (def.bottomHug ? 0.12f : 0.24f);
+    const f32 hardMaxY = waterSurfY - (def.bottomHug ? 0.22f : 0.20f);
+    if (hardMaxY <= hardMinY + 0.04f) {
+        return {hardMinY, hardMinY + 0.04f};
+    }
+    if (def.bottomHug) {
+        const f32 ceiling = std::min(hardMaxY, hardMinY + 1.15f);
+        return {hardMinY, std::max(hardMinY + 0.04f, ceiling)};
+    }
+    f32 bandHi = waterSurfY - def.preferredDepthMin;
+    f32 bandLo = waterSurfY - def.preferredDepthMax;
+    // When diving deep underwater, slide mid/deep species cleanly into the diver's visible vertical window!
+    if (focusY < waterSurfY - 5.0f && def.preferredDepthMax >= 8.0f) {
+        bandHi = std::min(bandHi, focusY + 9.0f);
+        bandLo = std::max(bandLo, focusY - 10.0f);
+        if (bandHi < bandLo + 1.6f) {
+            bandHi = std::min(waterSurfY - def.preferredDepthMin, focusY + 4.5f);
+            bandLo = bandHi - 4.8f;
+        }
+    }
+    const f32 yLo = std::clamp(bandLo, hardMinY, hardMaxY);
+    const f32 yHi = std::clamp(bandHi, yLo + 0.04f, hardMaxY);
+    return {yLo, yHi};
+}
 
 [[nodiscard]] f32 wrapAngleRad(f32 a) noexcept {
     while (a > kPi) a -= kTwoPi;
@@ -103,9 +164,13 @@ bool fishCanSpawnInHabitat(
     BiomeId biome,
     f32 waterDepth,
     f32 flowSpeedMs,
-    bool isRiver) noexcept {
+    bool isRiver,
+    WaterPoolType poolType) noexcept {
+    if (poolType == WaterPoolType::SulfideAcid) {
+        return false;
+    }
     const FishSpeciesDef& def = fishSpeciesDef(sp);
-    const bool salt = isSaltwaterBiome(biome);
+    const bool salt = isSaltwaterBiome(biome) || (poolType == WaterPoolType::SaltWater);
     if (def.isSaltwater != salt) {
         return false;
     }
@@ -129,18 +194,44 @@ bool fishCanSpawnInHabitat(
                    biome == BiomeId::TemperateForest || biome == BiomeId::Lake;
         case FishSpecies::MireCatfish:
             return biome == BiomeId::Swamp || biome == BiomeId::Lake || flowSpeedMs < 1.0f;
+        case FishSpecies::NorthernPike:
+            return biome == BiomeId::Lake || biome == BiomeId::Swamp || biome == BiomeId::Taiga ||
+                   biome == BiomeId::TemperateForest || (isRiver && flowSpeedMs < 2.0f);
+        case FishSpecies::GoldenCarp:
+            return biome == BiomeId::FlowerValley || biome == BiomeId::Lake ||
+                   biome == BiomeId::Meadow || (!isRiver && flowSpeedMs < 0.9f);
         case FishSpecies::SilverSardine:
             return true;
         case FishSpecies::CoastalDamselfish:
-            return biome != BiomeId::DeepOcean && waterDepth <= 7.5f;
+            return biome != BiomeId::DeepOcean && waterDepth <= 14.0f;
         case FishSpecies::SandFlounder:
-            return (biome == BiomeId::Beach || biome == BiomeId::Ocean) && waterDepth <= 8.5f;
+            return (biome == BiomeId::Beach || biome == BiomeId::Ocean) && waterDepth <= 14.0f;
         case FishSpecies::CoastalSeaBass:
-            return biome == BiomeId::Ocean || biome == BiomeId::RockyCoast || biome == BiomeId::Beach;
+            return biome == BiomeId::Ocean || biome == BiomeId::RockyCoast || biome == BiomeId::Beach || salt;
         case FishSpecies::AtlanticCod:
-            return biome == BiomeId::DeepOcean || (biome == BiomeId::Ocean && waterDepth >= 3.0f);
+            return biome == BiomeId::DeepOcean || (waterDepth >= 2.8f && salt);
         case FishSpecies::BluefinTuna:
-            return biome == BiomeId::DeepOcean || waterDepth >= 5.0f;
+            return biome == BiomeId::DeepOcean || (waterDepth >= 4.2f && salt);
+        case FishSpecies::Clownfish:
+            return biome != BiomeId::DeepOcean && waterDepth <= 11.0f;
+        case FishSpecies::RoyalBlueTang:
+            return biome != BiomeId::DeepOcean && waterDepth <= 15.0f;
+        case FishSpecies::YellowButterflyfish:
+            return biome != BiomeId::DeepOcean && waterDepth <= 13.0f;
+        case FishSpecies::RedSnapper:
+            return waterDepth >= 1.4f && waterDepth <= 32.0f;
+        case FishSpecies::EmeraldParrotfish:
+            return biome != BiomeId::DeepOcean && waterDepth >= 1.0f && waterDepth <= 18.0f;
+        case FishSpecies::PacificMackerel:
+            return waterDepth >= 0.75f;
+        case FishSpecies::GreatBarracuda:
+            return waterDepth >= 1.6f;
+        case FishSpecies::MahiMahi:
+            return biome == BiomeId::DeepOcean || waterDepth >= 3.2f;
+        case FishSpecies::SpottedEagleRay:
+            return waterDepth >= 1.8f;
+        case FishSpecies::AbyssalLanternfish:
+            return waterDepth >= 12.0f;
     }
     return false;
 }
@@ -168,7 +259,8 @@ bool FishSystem::trySpawnSchoolAt(
     f32 wx,
     f32 wz,
     const WaterQueryFn& sampleWater,
-    const SolidQueryFn& isSolidBlock) {
+    const SolidQueryFn& isSolidBlock,
+    f32 focusY) {
     if (!sampleWater || fish_.size() >= kMaxActiveFish) {
         return false;
     }
@@ -180,6 +272,10 @@ bool FishSystem::trySpawnSchoolAt(
     const f32 clearDepth = ws.waterSurfaceY - bedY;
     const FishSpeciesDef& def = fishSpeciesDef(sp);
     if (clearDepth < std::max(0.32f, def.minDepth * 0.70f)) {
+        return false;
+    }
+    // Don't waste quota spawning seabed huggers 100m below a surface player!
+    if (def.bottomHug && std::abs(bedY - focusY) > 26.0f) {
         return false;
     }
 
@@ -194,8 +290,8 @@ bool FishSystem::trySpawnSchoolAt(
     const u32 schoolId = nextSchoolId_++;
     const f32 baseYaw = nextRange(-kPi, kPi);
     const f32 spread = (def.archetype == FishArchetype::Tiny || def.archetype == FishArchetype::TinyFlat)
-        ? 1.15f
-        : 2.10f;
+        ? 1.35f
+        : ((def.archetype == FishArchetype::Ray || def.archetype == FishArchetype::LargePelagic) ? 3.20f : 2.35f);
 
     std::size_t spawned = 0U;
     for (std::size_t i = 0U; i < budget; ++i) {
@@ -208,13 +304,12 @@ bool FishSystem::trySpawnSchoolAt(
             continue;
         }
         const f32 fBedY = resolveActualBedY(fx, fz, fws, isSolidBlock);
-        const f32 minY = fBedY + (def.bottomHug ? 0.12f : 0.22f);
-        const f32 maxY = fws.waterSurfaceY - (def.bottomHug ? 0.24f : 0.18f);
-        if (maxY <= minY + 0.04f) {
+        const auto [bandLo, bandHi] = resolveSwimBandY(fws.waterSurfaceY, fBedY, def, focusY);
+        if (bandHi <= bandLo + 0.03f) {
             continue;
         }
-        const f32 depthBias = def.bottomHug ? nextRange(0.02f, 0.16f) : nextRange(0.24f, 0.78f);
-        const f32 fy = minY + (maxY - minY) * depthBias;
+        const f32 depthBias = def.bottomHug ? nextRange(0.02f, 0.25f) : nextRange(0.15f, 0.88f);
+        const f32 fy = bandLo + (bandHi - bandLo) * depthBias;
         const f32 yaw = wrapAngleRad(baseYaw + nextRange(-0.45f, 0.45f));
 
         FishEntityState st{};
@@ -244,17 +339,19 @@ void FishSystem::update(
     bool playerInWater,
     const WaterQueryFn& sampleWater,
     const BiomeQueryFn& sampleBiome,
-    const SolidQueryFn& isSolidBlock) {
+    const SolidQueryFn& isSolidBlock,
+    const glm::vec3& focusForward,
+    const SoundSystem* soundSystem) {
     if (!sampleWater || !sampleBiome || dt <= 0.0f) {
         return;
     }
     const f32 stepDt = std::min(dt, 0.05f);
 
-    // 1. Despawn fish far outside the active player bubble (62m), never despawning hooked fish!
-    constexpr f32 kDespawnDistSq = 62.0f * 62.0f;
+    // 1. 3D Despawn: cull fish far horizontally (>64m) OR far vertically (>38m), never despawning hooked fish!
+    constexpr f32 kDespawnDistSq = 64.0f * 64.0f;
     for (std::size_t i = 0U; i < fish_.size(); ) {
         const glm::vec3 d = fish_[i].pos - focusPos;
-        if (!fish_[i].hookedByPlayer && (d.x * d.x + d.z * d.z) > kDespawnDistSq) {
+        if (!fish_[i].hookedByPlayer && ((d.x * d.x + d.z * d.z) > kDespawnDistSq || std::abs(d.y) > 38.0f)) {
             fish_[i] = fish_.back();
             fish_.pop_back();
         } else {
@@ -262,16 +359,26 @@ void FishSystem::update(
         }
     }
 
-    // 2. Periodically spawn biome-matched freshwater & saltwater schools around player!
+    // 2. Periodically spawn biome- & depth-matched freshwater & saltwater schools around player!
+    //    60% of probes bias toward the player's forward view hemisphere so standing on a beach
+    //    or diving into a coral reef / open ocean immediately reveals vibrant marine schools!
     spawnAccumSec_ += stepDt;
-    const f32 spawnInterval = (fish_.size() < 48U) ? 0.16f : 0.45f;
+    const f32 spawnInterval = (fish_.size() < 96U) ? 0.14f : 0.36f;
     if (spawnAccumSec_ >= spawnInterval && fish_.size() < kMaxActiveFish) {
         spawnAccumSec_ = 0.0f;
-        const int attempts = (fish_.size() < 48U) ? 8 : 4;
-        for (int a = 0; a < attempts && fish_.size() < kMaxActiveFish; ++a) {
-            const f32 minR = playerInWater ? 5.5f : 7.0f;
-            const f32 maxR = playerInWater ? 34.0f : 44.0f;
-            const f32 ang = nextRange(0.0f, kTwoPi);
+        const int attempts = (fish_.size() < 96U) ? 12 : 6;
+        const int maxSchoolsPerTick = (fish_.size() < 96U) ? 2 : 1;
+        int schoolsSpawned = 0;
+
+        const f32 fwdHorizLen = std::hypot(focusForward.x, focusForward.z);
+        const f32 fwdAngle = (fwdHorizLen > 1e-4f) ? std::atan2(focusForward.z, focusForward.x) : 0.0f;
+
+        for (int a = 0; a < attempts && schoolsSpawned < maxSchoolsPerTick && fish_.size() < kMaxActiveFish; ++a) {
+            const f32 minR = playerInWater ? 5.0f : 6.5f;
+            const f32 maxR = playerInWater ? 38.0f : 48.0f;
+            const f32 ang = (nextFloat01() < 0.60f && fwdHorizLen > 1e-4f)
+                ? (fwdAngle + nextRange(-1.35f, 1.35f))
+                : nextRange(0.0f, kTwoPi);
             const f32 dist = nextRange(minR, maxR);
             const f32 wx = focusPos.x + std::cos(ang) * dist;
             const f32 wz = focusPos.z + std::sin(ang) * dist;
@@ -281,13 +388,18 @@ void FishSystem::update(
             }
             const BiomeId biome = sampleBiome(wx, wz);
             const f32 flowSpd = std::hypot(ws.flowVelocity.x, ws.flowVelocity.z);
+            const f32 playerDiveDepth = ws.waterSurfaceY - focusPos.y;
 
-            // Gather all eligible species for this exact habitat
+            // Gather all eligible species for this exact habitat & vertical dive zone
             std::array<FishSpecies, kFishSpeciesCount> cands{};
             std::size_t candCount = 0U;
             for (std::size_t si = 0U; si < kFishSpeciesCount; ++si) {
                 const FishSpecies sp = static_cast<FishSpecies>(si);
-                if (fishCanSpawnInHabitat(sp, biome, ws.depth, flowSpd, ws.isRiver)) {
+                // Deep twilight bioluminescent Lanternfish spawn specifically when diving deep (> 8m)!
+                if (sp == FishSpecies::AbyssalLanternfish && playerDiveDepth < 8.0f) {
+                    continue;
+                }
+                if (fishCanSpawnInHabitat(sp, biome, ws.depth, flowSpd, ws.isRiver, ws.poolType)) {
                     cands[candCount++] = sp;
                 }
             }
@@ -295,8 +407,8 @@ void FishSystem::update(
                 continue;
             }
             const FishSpecies chosen = cands[static_cast<std::size_t>(nextFloat01() * static_cast<f32>(candCount)) % candCount];
-            if (trySpawnSchoolAt(chosen, wx, wz, sampleWater, isSolidBlock)) {
-                break;
+            if (trySpawnSchoolAt(chosen, wx, wz, sampleWater, isSolidBlock, focusPos.y)) {
+                ++schoolsSpawned;
             }
         }
     }
@@ -393,15 +505,39 @@ void FishSystem::update(
                 steer += (toBob / dBob) * 5.2f;
             }
         } else {
-            const f32 fleeRadius = (def.archetype == FishArchetype::Tiny || def.archetype == FishArchetype::TinyFlat)
-                ? 4.2f : 3.2f;
-            const glm::vec3 fromPlayer = f.pos - playerBodyPos;
-            const f32 playerDistSq = glm::dot(fromPlayer, fromPlayer);
-            if (playerDistSq < fleeRadius * fleeRadius && playerDistSq > 1e-4f) {
-                const f32 pDist = std::sqrt(playerDistSq);
-                const f32 urgency = 1.0f - (pDist / fleeRadius);
-                steer += (fromPlayer / pDist) * (7.5f * urgency);
-                f.fleeTimer = std::max(f.fleeTimer, 0.85f);
+            const bool isTinyFish = (def.archetype == FishArchetype::Tiny || def.archetype == FishArchetype::TinyFlat);
+            if (soundSystem != nullptr) {
+                // Acoustic underwater hearing: quiet sneaking/diving lets fish stay calm; loud splashes scatter schools!
+                const f32 hearingSens = isTinyFish ? 1.05f : 0.90f;
+                const HearingQueryResult heard = soundSystem->evaluateHearing(f.pos, hearingSens, true);
+                if (heard.heard) {
+                    const glm::vec3 fromSound = f.pos - heard.sourcePos;
+                    const f32 sDist = glm::length(fromSound);
+                    if (sDist > 1e-4f) {
+                        steer += (fromSound / sDist) * (7.5f * std::max(0.35f, heard.strength01));
+                    }
+                    f.fleeTimer = std::max(f.fleeTimer, 0.85f + heard.strength01 * 0.90f);
+                }
+                // Compact physical personal-space scatter when swimming directly into a school
+                const f32 closeRad = isTinyFish ? 2.0f : 1.5f;
+                const glm::vec3 fromPlayer = f.pos - playerBodyPos;
+                const f32 playerDistSq = glm::dot(fromPlayer, fromPlayer);
+                if (playerDistSq < closeRad * closeRad && playerDistSq > 1e-4f) {
+                    const f32 pDist = std::sqrt(playerDistSq);
+                    const f32 urgency = 1.0f - (pDist / closeRad);
+                    steer += (fromPlayer / pDist) * (7.5f * urgency);
+                    f.fleeTimer = std::max(f.fleeTimer, 0.85f);
+                }
+            } else {
+                const f32 fleeRadius = isTinyFish ? 4.2f : 3.2f;
+                const glm::vec3 fromPlayer = f.pos - playerBodyPos;
+                const f32 playerDistSq = glm::dot(fromPlayer, fromPlayer);
+                if (playerDistSq < fleeRadius * fleeRadius && playerDistSq > 1e-4f) {
+                    const f32 pDist = std::sqrt(playerDistSq);
+                    const f32 urgency = 1.0f - (pDist / fleeRadius);
+                    steer += (fromPlayer / pDist) * (7.5f * urgency);
+                    f.fleeTimer = std::max(f.fleeTimer, 0.85f);
+                }
             }
         }
 
@@ -428,11 +564,12 @@ void FishSystem::update(
             steer += curRight * (turnSign * 6.5f) - curFwd * 3.5f;
         }
 
-        // 3f. Preferred vertical depth keeping
+        // 3f. Preferred ecological depth-band keeping (stays in sunlit/reef/pelagic band, NEVER sinks 200m into abyss!)
+        const auto [bandLo, bandHi] = resolveSwimBandY(ws.waterSurfaceY, bedY, def, focusPos.y);
         const f32 targetY = f.attractedToBobber
             ? std::clamp(f.attractTargetPos.y, minY, maxY)
-            : (minY + (maxY - minY) * f.depthBias01);
-        steer.y += (targetY - f.pos.y) * (f.attractedToBobber ? 4.0f : (def.bottomHug ? 3.2f : 1.6f));
+            : (bandLo + (bandHi - bandLo) * f.depthBias01);
+        steer.y += (targetY - f.pos.y) * (f.attractedToBobber ? 4.0f : (def.bottomHug ? 3.2f : 1.8f));
 
         // Integrate velocity smoothly
         const f32 targetSpeed = (f.fleeTimer > 0.0f) ? def.fleeSpeed : def.cruiseSpeed;
@@ -507,7 +644,7 @@ void FishSystem::buildRenderBuckets(
             glm::vec4{
                 static_cast<f32>(static_cast<u8>(f.species)),
                 def.wagAmp,
-                def.isFlatUndulate ? 1.0f : 0.0f,
+                static_cast<f32>(def.animMode),
                 def.halfLengthMeters,
             },
         });
@@ -558,13 +695,16 @@ u64 FishSystem::spawnAttractedFallbackFish(
     std::size_t candCount = 0U;
     for (std::size_t si = 0U; si < kFishSpeciesCount; ++si) {
         const FishSpecies sp = static_cast<FishSpecies>(si);
-        if (fishCanSpawnInHabitat(sp, biome, std::max(centerWs.depth, 0.45f), flowSpd, centerWs.isRiver)) {
+        if (sp == FishSpecies::AbyssalLanternfish) {
+            continue; // Surface fishing bobber shouldn't hook 30m-deep lanternfish!
+        }
+        if (fishCanSpawnInHabitat(sp, biome, std::max(centerWs.depth, 0.45f), flowSpd, centerWs.isRiver, centerWs.poolType)) {
             cands[candCount++] = sp;
         }
     }
     const FishSpecies chosen = (candCount > 0U)
         ? cands[static_cast<std::size_t>(nextFloat01() * static_cast<f32>(candCount)) % candCount]
-        : (isSaltwaterBiome(biome) ? FishSpecies::SilverSardine : FishSpecies::RiverMinnow);
+        : ((isSaltwaterBiome(biome) || centerWs.poolType == WaterPoolType::SaltWater) ? FishSpecies::SilverSardine : FishSpecies::RiverMinnow);
     const FishSpeciesDef& def = fishSpeciesDef(chosen);
 
     // Try placing 2.8..4.4m away from the bobber inside valid water so the player watches it swim in!

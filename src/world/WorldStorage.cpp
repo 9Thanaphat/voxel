@@ -120,6 +120,8 @@ namespace {
     oss << "playerPos=" << m.playerPos.x << ' ' << m.playerPos.y << ' ' << m.playerPos.z << "\n";
     oss << "playerAngles=" << m.yawDeg << ' ' << m.pitchDeg << "\n";
     oss << "timeOfDay=" << m.timeOfDay01 << "\n";
+    oss << "seasonDay=" << m.seasonDay << "\n";
+    oss << "seasonYear=" << m.seasonYear << "\n";
     oss << "vitals=" << m.health << ' ' << m.hunger << "\n";
     oss << "selectedSlot=" << m.selectedSlot << "\n";
     for (std::size_t i = 0; i < m.hotbar.size(); ++i) {
@@ -259,6 +261,12 @@ std::optional<WorldMetadata> loadWorldMetadata(
         } else if (key == "timeOfDay") {
             f32 t = 0.25f;
             if (iss >> t) m.timeOfDay01 = std::clamp(t, 0.0f, 1.0f);
+        } else if (key == "seasonDay") {
+            f32 sd = 3.84f;
+            if (iss >> sd) m.seasonDay = std::max(0.0f, sd);
+        } else if (key == "seasonYear") {
+            i32 sy = 1;
+            if (iss >> sy) m.seasonYear = std::max(1, sy);
         } else if (key == "vitals") {
             f32 hp = 100.0f, hg = 100.0f;
             if (iss >> hp >> hg) {

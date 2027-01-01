@@ -29,6 +29,20 @@ constexpr std::array<FishFightProfile, kFishSpeciesCount> kFightProfiles{{
     {FishSpecies::CoastalSeaBass,    FishRarity::Uncommon, 56.0f,  2.65f,  84.0f, 1.72f, 1.9f, 3.2f, 1.2f, 2.0f, 54.0f, 2.1f},
     {FishSpecies::AtlanticCod,       FishRarity::Rare,     68.0f,  4.80f, 100.0f, 1.75f, 2.0f, 3.4f, 1.3f, 2.1f, 58.0f, 2.0f},
     {FishSpecies::BluefinTuna,       FishRarity::Epic,    118.0f, 32.00f, 155.0f, 2.30f, 2.5f, 4.2f, 1.2f, 2.0f, 70.0f, 1.8f},
+    // Expanded Saltwater (12..21)
+    {FishSpecies::Clownfish,           FishRarity::Uncommon, 14.0f,  0.08f,  36.0f, 1.22f, 1.2f, 2.1f, 1.2f, 1.9f, 36.0f, 2.6f},
+    {FishSpecies::RoyalBlueTang,       FishRarity::Uncommon, 26.0f,  0.34f,  50.0f, 1.42f, 1.4f, 2.5f, 1.2f, 1.9f, 42.0f, 2.4f},
+    {FishSpecies::YellowButterflyfish, FishRarity::Uncommon, 22.0f,  0.24f,  44.0f, 1.34f, 1.3f, 2.3f, 1.2f, 1.8f, 39.0f, 2.5f},
+    {FishSpecies::RedSnapper,          FishRarity::Rare,     58.0f,  3.40f,  92.0f, 1.78f, 2.0f, 3.3f, 1.2f, 2.0f, 56.0f, 2.1f},
+    {FishSpecies::EmeraldParrotfish,   FishRarity::Rare,     52.0f,  2.80f,  86.0f, 1.66f, 1.8f, 3.1f, 1.3f, 2.0f, 52.0f, 2.2f},
+    {FishSpecies::PacificMackerel,     FishRarity::Common,   34.0f,  0.55f,  56.0f, 1.54f, 1.5f, 2.6f, 1.1f, 1.8f, 44.0f, 2.4f},
+    {FishSpecies::GreatBarracuda,      FishRarity::Rare,    105.0f,  9.20f, 124.0f, 2.18f, 1.8f, 3.2f, 1.0f, 1.7f, 65.0f, 1.9f},
+    {FishSpecies::MahiMahi,            FishRarity::Epic,    112.0f, 16.50f, 146.0f, 2.28f, 2.2f, 3.8f, 1.1f, 1.8f, 68.0f, 1.8f},
+    {FishSpecies::SpottedEagleRay,     FishRarity::Epic,    138.0f, 28.00f, 162.0f, 1.98f, 2.6f, 4.4f, 1.5f, 2.3f, 72.0f, 1.7f},
+    {FishSpecies::AbyssalLanternfish,  FishRarity::Rare,     18.0f,  0.10f,  42.0f, 1.30f, 1.3f, 2.2f, 1.2f, 1.9f, 38.0f, 2.5f},
+    // Expanded Freshwater (22..23)
+    {FishSpecies::NorthernPike,        FishRarity::Rare,     86.0f,  6.40f, 110.0f, 1.96f, 2.0f, 3.4f, 1.2f, 1.9f, 61.0f, 2.0f},
+    {FishSpecies::GoldenCarp,          FishRarity::Uncommon, 46.0f,  2.10f,  74.0f, 1.52f, 1.7f, 2.9f, 1.3f, 2.1f, 49.0f, 2.2f},
 }};
 
 [[nodiscard]] f32 wrapDeg(f32 d) noexcept {

@@ -7,7 +7,7 @@
 namespace {
 
 void printUsage(const char* program) {
-    std::fprintf(stderr, "Usage: %s [--smoke-test] [--capture-wiki-shots <dir>] [--capture-fish-shots <dir>] [--help]\n", program);
+    std::fprintf(stderr, "Usage: %s [--smoke-test] [--capture-wiki-shots <dir>] [--capture-fish-shots <dir>] [--capture-bird-shots <dir>] [--capture-seasons <dir>] [--capture-world-map <dir>] [--help]\n", program);
 }
 
 } // namespace
@@ -23,6 +23,12 @@ int main(int argc, char* argv[]) {
                 config.captureWikiDir = argv[++i];
             } else if (arg == "--capture-fish-shots" && (i + 1) < argc) {
                 config.captureFishDir = argv[++i];
+            } else if (arg == "--capture-bird-shots" && (i + 1) < argc) {
+                config.captureBirdDir = argv[++i];
+            } else if (arg == "--capture-seasons" && (i + 1) < argc) {
+                config.captureSeasonsDir = argv[++i];
+            } else if (arg == "--capture-world-map" && (i + 1) < argc) {
+                config.captureWorldMapDir = argv[++i];
             } else if (arg == "--help" || arg == "-h") {
                 printUsage(argv[0]);
                 return 0;

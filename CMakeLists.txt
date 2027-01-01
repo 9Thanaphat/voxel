@@ -95,11 +95,16 @@ endfunction()
 # Pure CPU world library (zero OpenGL / SDL dependencies -> testable headless)
 # ---------------------------------------------------------------------------
 add_library(voxel_world STATIC
+    src/core/GraphicsSettings.cpp
     src/world/Chunk.cpp
     src/world/ChunkMesher.cpp
     src/world/GrassSystem.cpp
     src/world/RavineSystem.cpp
     src/world/RiverHydrology.cpp
+    src/world/ErosionGrid.cpp
+    src/world/ContinentSim.cpp
+    src/world/GullyDetailCache.cpp
+    src/world/ContinentWorld.cpp
     src/world/TerrainGenerator.cpp
     src/world/ChunkWorld.cpp
     src/world/LodWorld.cpp
@@ -107,6 +112,7 @@ add_library(voxel_world STATIC
     src/world/WaterMesher.cpp
     src/world/DynamicWaterSystem.cpp
     src/world/WindSystem.cpp
+    src/world/SeasonSystem.cpp
     src/world/ThermoSystem.cpp
     src/world/SoilSystem.cpp
     src/world/CropSystem.cpp
@@ -120,6 +126,8 @@ add_library(voxel_world STATIC
     src/world/MeleeCombat.cpp
     src/world/FishSystem.cpp
     src/world/FishingSystem.cpp
+    src/world/BirdSystem.cpp
+    src/world/SoundSystem.cpp
 )
 target_include_directories(voxel_world PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src

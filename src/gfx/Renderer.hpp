@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/GraphicsSettings.hpp"
 #include "core/PerfMonitor.hpp"
 #include "core/Crafting.hpp"
 #include "core/ToolItem.hpp"
@@ -9,6 +10,7 @@
 #include "gfx/GlHandle.hpp"
 #include "gfx/SkySystem.hpp"
 #include "world/Blueprint.hpp"
+#include "world/BirdSystem.hpp"
 #include "world/CharacterProfile.hpp"
 #include "world/ChunkMesher.hpp"
 #include "world/ChunkWorld.hpp"
@@ -71,6 +73,7 @@ enum class MenuScreenMode : u8 {
     SurvivalInventory = 12,
     CharacterSelect = 13,
     CharacterCreator = 14,
+    Options = 15,
 };
 
 struct UiRect {
@@ -90,6 +93,7 @@ struct MainMenuLayout {
     UiRect charactersBtn{};
     UiRect multiPlayerBtn{};
     UiRect schematicBtn{};
+    UiRect optionsBtn{};
     UiRect exitBtn{};
 };
 
@@ -184,8 +188,36 @@ struct WorldListItemUi {
 struct PauseMenuLayout {
     UiRect panel{};
     UiRect resumeBtn{};
+    UiRect optionsBtn{};
     UiRect mainMenuBtn{};
     UiRect exitBtn{};
+};
+
+struct OptionsMenuLayout {
+    static constexpr std::size_t kPresetCount = 4U; // LOW, MEDIUM, HIGH, ULTRA
+    UiRect panel{};
+    UiRect graphicsTab{};
+    UiRect controlsTab{};
+    UiRect audioTab{};
+    std::array<UiRect, kPresetCount> presetBtns{};
+
+    // Left Column (World & LOD)
+    UiRect renderDistTrack{};
+    UiRect lodToggleBtn{};
+    UiRect lodHorizonTrack{};
+    UiRect lodStyleBtn{};
+    UiRect lodTreesBtn{};
+
+    // Right Column (Quality & Display)
+    UiRect shadowQualityBtn{};
+    UiRect grassDistTrack{};
+    UiRect fovTrack{};
+    UiRect fogDensityBtn{};
+    UiRect vsyncBtn{};
+    UiRect displayModeBtn{};
+
+    UiRect resetBtn{};
+    UiRect backBtn{};
 };
 
 struct HotbarLayout {
@@ -277,6 +309,10 @@ struct MenuUiState {
     CraftCategory craftCategory = CraftCategory::All;
     i32 craftScroll = 0;
     i32 craftingRecipeIndex = -1; // Index into kSurvivalRecipes while holding LMB to craft
+
+    // Live Graphics Options state (rendered in both MainMenu -> Options and ESC -> Options)
+    GraphicsSettings graphicsSettings{};
+    bool optionsFromMainMenu = false;
     f32 craftingProgress01 = 0.0f;
 
     // In-game Monochrome Command / Chat Console ([/] or [Enter])
@@ -442,7 +478,7 @@ struct ArchitectToolbarLayout {
     const f32 cx = static_cast<f32>(fbW) * 0.5f;
     const f32 cy = static_cast<f32>(fbH) * 0.5f;
     constexpr f32 kPanelW = 400.0f;
-    constexpr f32 kPanelH = 426.0f;
+    constexpr f32 kPanelH = 482.0f;
     constexpr f32 kBtnW = 282.0f;
     constexpr f32 kBtnH = 44.0f;
     const f32 px = cx - kPanelW * 0.5f;
@@ -455,6 +491,7 @@ struct ArchitectToolbarLayout {
         UiRect{bx, py + 226.0f, kBtnW, kBtnH},
         UiRect{bx, py + 282.0f, kBtnW, kBtnH},
         UiRect{bx, py + 338.0f, kBtnW, kBtnH},
+        UiRect{bx, py + 394.0f, kBtnW, kBtnH},
     };
 }
 
@@ -634,7 +671,7 @@ struct ArchitectToolbarLayout {
     const f32 cx = static_cast<f32>(fbW) * 0.5f;
     const f32 cy = static_cast<f32>(fbH) * 0.5f;
     constexpr f32 kPanelW = 360.0f;
-    constexpr f32 kPanelH = 296.0f;
+    constexpr f32 kPanelH = 354.0f;
     constexpr f32 kBtnW = 248.0f;
     constexpr f32 kBtnH = 44.0f;
     const f32 px = cx - kPanelW * 0.5f;
@@ -642,10 +679,75 @@ struct ArchitectToolbarLayout {
     const f32 bx = cx - kBtnW * 0.5f;
     return PauseMenuLayout{
         UiRect{px, py, kPanelW, kPanelH},
-        UiRect{bx, py + 96.0f, kBtnW, kBtnH},
-        UiRect{bx, py + 154.0f, kBtnW, kBtnH},
-        UiRect{bx, py + 212.0f, kBtnW, kBtnH},
+        UiRect{bx, py + 94.0f, kBtnW, kBtnH},
+        UiRect{bx, py + 152.0f, kBtnW, kBtnH},
+        UiRect{bx, py + 210.0f, kBtnW, kBtnH},
+        UiRect{bx, py + 268.0f, kBtnW, kBtnH},
     };
+}
+
+[[nodiscard]] inline OptionsMenuLayout computeOptionsMenuLayout(int fbW, int fbH) noexcept {
+    constexpr f32 kPanelW = 820.0f;
+    constexpr f32 kPanelH = 574.0f;
+    constexpr f32 kPad = 24.0f;
+    const f32 px = (static_cast<f32>(fbW) - kPanelW) * 0.5f;
+    const f32 py = (static_cast<f32>(fbH) - kPanelH) * 0.5f;
+    const f32 innerW = kPanelW - kPad * 2.0f;
+
+    OptionsMenuLayout out{};
+    out.panel = UiRect{px, py, kPanelW, kPanelH};
+
+    // Category tabs (Graphics active; Controls & Audio reserved for future updates)
+    const f32 tabY = py + 58.0f;
+    constexpr f32 kTabW = 148.0f;
+    constexpr f32 kTabH = 30.0f;
+    out.graphicsTab = UiRect{px + kPad, tabY, kTabW, kTabH};
+    out.controlsTab = UiRect{px + kPad + (kTabW + 8.0f) * 1.0f, tabY, kTabW, kTabH};
+    out.audioTab    = UiRect{px + kPad + (kTabW + 8.0f) * 2.0f, tabY, kTabW, kTabH};
+
+    // Preset bar (4 presets aligned right/full)
+    const f32 presetY = py + 104.0f;
+    const f32 presetGap = 8.0f;
+    const f32 presetBtnW = (innerW - 150.0f - presetGap * 3.0f) / 4.0f;
+    for (std::size_t i = 0U; i < OptionsMenuLayout::kPresetCount; ++i) {
+        out.presetBtns[i] = UiRect{
+            px + kPad + 150.0f + static_cast<f32>(i) * (presetBtnW + presetGap),
+            presetY,
+            presetBtnW,
+            32.0f,
+        };
+    }
+
+    // Two clean columns of live graphics controls (60px row pitch)
+    constexpr f32 kColGap = 28.0f;
+    const f32 colW = (innerW - kColGap) * 0.5f;
+    const f32 leftX = px + kPad;
+    const f32 rightX = leftX + colW + kColGap;
+    const f32 row0Y = py + 168.0f;
+    constexpr f32 kRowPitch = 56.0f;
+    constexpr f32 kCtrlH = 30.0f;
+    constexpr f32 kSliderH = 22.0f;
+
+    // Left column (5 World & LOD controls)
+    out.renderDistTrack = UiRect{leftX, row0Y + 0.0f * kRowPitch + 20.0f, colW, kSliderH};
+    out.lodToggleBtn    = UiRect{leftX, row0Y + 1.0f * kRowPitch + 16.0f, colW, kCtrlH};
+    out.lodHorizonTrack = UiRect{leftX, row0Y + 2.0f * kRowPitch + 20.0f, colW, kSliderH};
+    out.lodStyleBtn     = UiRect{leftX, row0Y + 3.0f * kRowPitch + 16.0f, colW, kCtrlH};
+    out.lodTreesBtn     = UiRect{leftX, row0Y + 4.0f * kRowPitch + 16.0f, colW, kCtrlH};
+
+    // Right column (6 Quality & Display controls)
+    out.shadowQualityBtn = UiRect{rightX, row0Y + 0.0f * kRowPitch + 16.0f, colW, kCtrlH};
+    out.grassDistTrack   = UiRect{rightX, row0Y + 1.0f * kRowPitch + 20.0f, colW, kSliderH};
+    out.fovTrack         = UiRect{rightX, row0Y + 2.0f * kRowPitch + 20.0f, colW, kSliderH};
+    out.fogDensityBtn    = UiRect{rightX, row0Y + 3.0f * kRowPitch + 16.0f, colW, kCtrlH};
+    out.vsyncBtn         = UiRect{rightX, row0Y + 4.0f * kRowPitch + 16.0f, colW, kCtrlH};
+    out.displayModeBtn   = UiRect{rightX, row0Y + 5.0f * kRowPitch + 16.0f, colW, kCtrlH};
+
+    // Footer bar
+    const f32 footY = py + kPanelH - 54.0f;
+    out.resetBtn = UiRect{leftX, footY, 186.0f, 38.0f};
+    out.backBtn  = UiRect{px + kPanelW - kPad - 186.0f, footY, 186.0f, 38.0f};
+    return out;
 }
 
 [[nodiscard]] inline HotbarLayout computeHotbarLayout(int fbW, int fbH) noexcept {
@@ -972,6 +1074,11 @@ struct PlayerRenderState {
     BodyType bodyType = BodyType::Male;
     u8 hairStyleIdx = 1U;
     glm::vec3 hairColor{0.32f, 0.21f, 0.14f};
+
+    // Player Acoustic / Stealth HUD state
+    f32 noiseRadiusM = 0.0f;
+    f32 noiseLevel01 = 0.0f;
+    const char* noiseLabel = "SILENT";
 };
 
 struct PropGpuMesh {
@@ -1008,6 +1115,8 @@ struct SkyUniformLocs {
     GLint pointLightCount = -1;
     GLint pointLightPosRadius = -1;
     GLint pointLightColor = -1;
+    GLint seasonParams = -1;
+    GLint seasonWeights = -1;
 };
 
 /// OpenGL 4.6 DSA renderer with 3D Frustum Culling for Pure 3D Cubic Chunks.
@@ -1032,6 +1141,9 @@ public:
 
     /// Uploads a 64x64 R8 mask of which (cx, cz) near chunk columns are currently loaded on GPU.
     void updateLoadedColumnMask(const std::array<u8, 64U * 64U>& mask, ColumnCoord origin) const noexcept;
+
+    /// Applies live graphics quality settings (dynamic shadow map resolution, grass distance, fog density, LOD trees).
+    void applyGraphicsSettings(const GraphicsSettings& settings);
 
     /// Renders standalone dark-monochrome Main Menu or World Loading Screen (zero world chunks required).
     void renderMenuScreen(int framebufferWidth, int framebufferHeight, const MenuUiState& menu);
@@ -1071,7 +1183,8 @@ public:
         std::span<const SkeletonBoneDebrisRenderInstance> skeletonDebris = {},
         std::span<const FloatingCombatTextRender> floatingCombatTexts = {},
         std::span<const PlacedTorchRenderInstance> placedTorches = {},
-        const std::array<std::vector<FishRenderInstance>, kFishArchetypeCount>* fishBuckets = nullptr);
+        const std::array<std::vector<FishRenderInstance>, kFishArchetypeCount>* fishBuckets = nullptr,
+        const std::array<std::vector<BirdRenderInstance>, kBirdArchetypeCount>* birdBuckets = nullptr);
 
     [[nodiscard]] glm::vec3 lastRodTipWorldPos() const noexcept { return lastRodTipWorldPos_; }
     [[nodiscard]] bool hasLastRodTipWorldPos() const noexcept { return hasLastRodTipWorldPos_; }
@@ -1255,8 +1368,16 @@ private:
     GLint locWaterRippleCount_ = -1;
     GLint locWaterRipples_ = -1;
 
-    // 2048x2048 OpenGL 4.6 DSA Directional Sun Shadow Map
-    static constexpr GLsizei kShadowMapSize = 2048;
+    void drawOptionsMenuPanel(int framebufferWidth, int framebufferHeight, const MenuUiState& menu, bool dimBackdrop);
+    void recreateShadowMap(GLsizei size);
+
+    // Dynamic OpenGL 4.6 DSA Directional Sun Shadow Map (Off / 1024 / 2048 / 4096)
+    GLsizei shadowMapSize_ = 2048;
+    bool shadowsEnabled_ = true;
+    f32 grassFadeEndM_ = 280.0f;
+    f32 fogDensityScale_ = 1.0f;
+    f32 nearChunkRadiusM_ = 224.0f;
+    LodTreeQuality lodTreeQuality_ = LodTreeQuality::High;
     gl::Framebuffer shadowFbo_;
     gl::Texture shadowDepthTex_;
     gl::Program shadowBlockProgram_;
@@ -1268,6 +1389,8 @@ private:
     GLint locShadowTreeLightVp_ = -1;
     GLint locShadowTreeTimeSec_ = -1;
     GLint locShadowTreeIsFoliage_ = -1;
+    GLint locShadowTreeWind_ = -1;
+    GLint locShadowTreeSeasonParams_ = -1;
     GLint locShadowGrassLightVp_ = -1;
     GLint locShadowGrassTimeSec_ = -1;
     GLint locShadowGrassCameraPos_ = -1;
@@ -1448,6 +1571,19 @@ private:
     GLint locFishFogStart_ = -1;
     GLint locFishFogEnd_ = -1;
     SkyUniformLocs fishSkyLocs_{};
+
+    // 12-Species Multi-Biome Bird Ecosystem (6 Blockbench Archetypes, GPU Wing-Flap/Glide/Perch/Float!)
+    gl::Program birdProgram_;
+    gl::Texture birdArrayTex_;
+    std::array<InstancedTreeMesh, kBirdArchetypeCount> birdArchetypeMeshes_{};
+    GLint locBirdViewProj_ = -1;
+    GLint locBirdLightViewProj_ = -1;
+    GLint locBirdCameraPos_ = -1;
+    GLint locBirdSunDir_ = -1;
+    GLint locBirdNightVis_ = -1;
+    GLint locBirdFogStart_ = -1;
+    GLint locBirdFogEnd_ = -1;
+    SkyUniformLocs birdSkyLocs_{};
 
     GLint locUiViewport_ = -1;
 };

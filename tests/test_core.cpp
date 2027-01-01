@@ -1,7 +1,9 @@
 #include "core/Crafting.hpp"
+#include "core/GraphicsSettings.hpp"
 #include "core/ToolItem.hpp"
 #include "core/Types.hpp"
 #include "gfx/BbModel.hpp"
+#include "world/BirdSystem.hpp"
 #include "world/Blueprint.hpp"
 #include "world/CharacterProfile.hpp"
 #include "world/Chunk.hpp"
@@ -18,7 +20,9 @@
 #include "world/Schematic.hpp"
 #include "world/LodWorld.hpp"
 #include "world/RiverHydrology.hpp"
+#include "world/SeasonSystem.hpp"
 #include "world/SoilSystem.hpp"
+#include "world/SoundSystem.hpp"
 #include "world/TerrainGenerator.hpp"
 #include "world/ThermoSystem.hpp"
 #include "world/TreeSystem.hpp"
@@ -2871,17 +2875,52 @@ int main() {
 
         // Direct analytical RavineEvaluator verification guarantees determinism across inland terrain
         RavineEvaluator rvEval{2026, 0.0f};
-        for (i32 z = 0; z < 3200 && !(sawRavine && sawNaturalBridge && sawSinkhole && sawSulfidePool); z += 8) {
-            for (i32 x = 0; x < 3200 && !(sawRavine && sawNaturalBridge && sawSinkhole && sawSulfidePool); x += 8) {
+        bool verifiedBridgeAnchored = false;
+        for (i32 z = 0; z < 3200 && !(sawRavine && sawNaturalBridge && verifiedBridgeAnchored && sawSinkhole && sawSulfidePool); z += 8) {
+            for (i32 x = 0; x < 3200 && !(sawRavine && sawNaturalBridge && verifiedBridgeAnchored && sawSinkhole && sawSulfidePool); x += 8) {
                 const RavineSample rv = rvEval.sampleColumn(static_cast<f32>(x), static_cast<f32>(z), 48.0f, 0.45f, 0.0f);
                 if (rv.inRavine && rv.carveDepth >= 25.0f) sawRavine = true;
-                if (rv.hasNaturalBridge) sawNaturalBridge = true;
+                if (rv.hasNaturalBridge) {
+                    sawNaturalBridge = true;
+                    // Verify bridge connects continuously to solid cliff walls on BOTH sides (never a floating disc!)
+                    if (!verifiedBridgeAnchored) {
+                        i32 anchoredDirs = 0;
+                        for (i32 ai = 0; ai < 8; ++ai) {
+                            const f32 ang = static_cast<f32>(ai) * (3.14159265f / 4.0f);
+                            const f32 dx = std::cos(ang);
+                            const f32 dz = std::sin(ang);
+                            bool reachedWall = false;
+                            for (i32 step = 1; step <= 26; ++step) {
+                                const RavineSample s2 = rvEval.sampleColumn(
+                                    static_cast<f32>(x) + dx * static_cast<f32>(step),
+                                    static_cast<f32>(z) + dz * static_cast<f32>(step),
+                                    48.0f,
+                                    0.45f,
+                                    0.0f);
+                                if (!s2.inRavine) {
+                                    reachedWall = true;
+                                    break;
+                                }
+                                if (!s2.hasNaturalBridge) {
+                                    break; // Dropped into open chasm before reaching cliff wall
+                                }
+                            }
+                            if (reachedWall) {
+                                ++anchoredDirs;
+                            }
+                        }
+                        if (anchoredDirs >= 2) {
+                            verifiedBridgeAnchored = true;
+                        }
+                    }
+                }
                 if (rv.inSinkhole && rv.hasPoolWater) sawSinkhole = true;
                 if (rv.inSulfidePool && rv.poolType == WaterPoolType::SulfideAcid && rv.acidIntensity01 > 0.5f) {
                     sawSulfidePool = true;
                 }
             }
         }
+        CHECK(verifiedBridgeAnchored);
         // Ocean guard: ravines, sinkholes, and sulfide pools NEVER trigger on ocean (cont < 0.05)
         const RavineSample oceanRv = rvEval.sampleColumn(500.0f, 500.0f, -12.0f, -0.40f, 0.0f);
         CHECK(!oceanRv.inRavine && !oceanRv.inSinkhole && !oceanRv.inSulfidePool && !oceanRv.inSulfideRim);
@@ -3263,6 +3302,645 @@ int main() {
             femaleRig.bones.size(),
             femaleRig.animations.size(),
             static_cast<unsigned>(kHairStyleCount - 1U));
+    }
+
+    // 52. Ocean Fish Expansion (24 Species, 9 Archetypes), Depth-Band Surface Spawning & Deep-Dive Bioluminescence
+    {
+        CHECK(kFishArchetypeCount == 9U);
+        CHECK(kFishSpeciesCount == 24U);
+
+        // Verify all 24 species have valid FishSpeciesDef, texture PNG on disk, and matching FishFightProfile
+        const std::filesystem::path fishAssetDir = std::filesystem::path(VOXEL_ASSETS_DIR) / "models" / "fish";
+        for (std::size_t si = 0U; si < kFishSpeciesCount; ++si) {
+            const FishSpecies sp = static_cast<FishSpecies>(si);
+            const FishSpeciesDef& def = fishSpeciesDef(sp);
+            const FishFightProfile& fp = fishFightProfile(sp);
+            CHECK(def.id == sp);
+            CHECK(fp.species == sp);
+            CHECK(def.preferredDepthMax > def.preferredDepthMin);
+            CHECK(fp.refLengthCm > 5.0f && fp.refWeightKg > 0.01f);
+            CHECK(std::filesystem::exists(fishAssetDir / def.textureFile));
+        }
+
+        // Verify Ocean Deep-Water Depth-Band Spawning:
+        // In a 200m-deep Ocean with a surface player (y=0.8), spawned fish MUST cruise in sunlit
+        // upper waters (-18m .. -0.15m) — NEVER buried at -100m in pitch-black abyss!
+        FishSystem oceanFs{};
+        auto deepOceanWater = [](f32, f32) noexcept -> WaterForceSample {
+            WaterForceSample w{};
+            w.hasWater = true;
+            w.waterSurfaceY = 0.0f;
+            w.carvedBedY = -200.0f;
+            w.depth = 200.0f;
+            w.poolType = WaterPoolType::SaltWater;
+            return w;
+        };
+        auto oceanBiome = [](f32, f32) noexcept -> BiomeId { return BiomeId::Ocean; };
+        auto openWaterSolid = [](i32, i32 wy, i32) noexcept -> bool { return wy <= -201; };
+
+        for (int step = 0; step < 30; ++step) {
+            oceanFs.update(
+                0.05f,
+                glm::vec3{0.0f, 0.8f, 0.0f},
+                glm::vec3{0.0f, 0.8f, 0.0f},
+                false,
+                deepOceanWater,
+                oceanBiome,
+                openWaterSolid,
+                glm::vec3{0.0f, 0.0f, -1.0f});
+        }
+        CHECK(oceanFs.fishCount() >= 8U);
+        bool allInSunlitUpperBand = true;
+        bool sawSaltwater = false;
+        for (const FishEntityState& f : oceanFs.fish()) {
+            const FishSpeciesDef& d = fishSpeciesDef(f.species);
+            CHECK(d.isSaltwater);
+            sawSaltwater = true;
+            if (f.pos.y < -18.5f || f.pos.y > -0.10f) {
+                allInSunlitUpperBand = false;
+            }
+        }
+        CHECK(sawSaltwater);
+        CHECK(allInSunlitUpperBand);
+
+        // Verify 3D Vertical Despawn: diving down to y = -60m despawns surface fish (> 38m vertically away!)
+        // and enables Deep-Sea Bioluminescent Abyssal Lanternfish (animMode == 3)!
+        FishSystem deepFs{};
+        CHECK(deepFs.trySpawnSchoolAt(FishSpecies::AbyssalLanternfish, 8.0f, 0.0f, deepOceanWater, openWaterSolid, -24.0f));
+        CHECK(deepFs.fishCount() >= 8U);
+        for (const FishEntityState& f : deepFs.fish()) {
+            CHECK(fishSpeciesDef(f.species).animMode == 3U);
+            CHECK(f.pos.y <= -11.5f && f.pos.y >= -40.0f);
+        }
+        // Moving focus up to y = +30m (> 38m above lanternfish) must cleanly despawn them!
+        deepFs.update(
+            0.05f,
+            glm::vec3{0.0f, 30.0f, 0.0f},
+            glm::vec3{0.0f, 30.0f, 0.0f},
+            false,
+            deepOceanWater,
+            oceanBiome,
+            openWaterSolid,
+            glm::vec3{0.0f, 0.0f, -1.0f});
+        bool anyLanternRemaining = false;
+        for (const FishEntityState& f : deepFs.fish()) {
+            if (f.species == FishSpecies::AbyssalLanternfish) anyLanternRemaining = true;
+        }
+        CHECK(!anyLanternRemaining);
+
+        std::printf(
+            "Ocean Fish Expansion test passed (species=%zu archetypes=%zu oceanSurfaceFish=%zu).\n",
+            kFishSpeciesCount,
+            kFishArchetypeCount,
+            oceanFs.fishCount());
+    }
+
+    // 53. Multi-Biome Bird Ecosystem (12 Species, 6 Archetypes), Tree-Chop Startle Flush & Day/Night Owl Cycle
+    {
+        CHECK(kBirdArchetypeCount == 6U);
+        CHECK(kBirdSpeciesCount == 12U);
+
+        const std::filesystem::path birdDir = std::filesystem::path(VOXEL_ASSETS_DIR) / "models" / "birds";
+        for (std::size_t ai = 0U; ai < kBirdArchetypeCount; ++ai) {
+            const std::filesystem::path mp = birdDir / birdArchetypeModelFile(static_cast<BirdArchetype>(ai));
+            CHECK(std::filesystem::exists(mp));
+            const BbModelData m = loadBbModel(mp);
+            CHECK(!m.bones.empty() && !m.bones[0].vertices.empty());
+        }
+        for (std::size_t si = 0U; si < kBirdSpeciesCount; ++si) {
+            const BirdSpecies sp = static_cast<BirdSpecies>(si);
+            const BirdSpeciesDef& def = birdSpeciesDef(sp);
+            CHECK(def.id == sp);
+            CHECK(std::filesystem::exists(birdDir / def.textureFile));
+            CHECK(findBirdSpeciesByToken(def.slug) == sp);
+        }
+
+        // Habitat rules + strict SulfideAcid exclusion
+        CHECK(birdCanSpawnInHabitat(BirdSpecies::GoldenEagle, BiomeId::SnowPeaks, false, 0.0f, 0.0f, WaterPoolType::FreshWater, 160.0f));
+        CHECK(birdCanSpawnInHabitat(BirdSpecies::WanderingAlbatross, BiomeId::DeepOcean, true, 80.0f, 0.2f, WaterPoolType::SaltWater, -80.0f));
+        CHECK(birdCanSpawnInHabitat(BirdSpecies::MallardDuck, BiomeId::Lake, true, 2.0f, 0.3f, WaterPoolType::FreshWater, 0.0f));
+        CHECK(!birdCanSpawnInHabitat(BirdSpecies::MallardDuck, BiomeId::Swamp, true, 2.0f, 0.1f, WaterPoolType::SulfideAcid, 0.0f));
+        CHECK(birdCanSpawnInHabitat(BirdSpecies::GreatHornedOwl, BiomeId::Taiga, false, 0.0f, 0.0f, WaterPoolType::FreshWater, 20.0f));
+
+        auto meadowSurf = [](f32, f32) noexcept -> BirdSurfaceSample {
+            BirdSurfaceSample s{};
+            s.groundY = 10.0f;
+            s.biome = BiomeId::TemperateForest;
+            return s;
+        };
+
+        // Tree Chop Startle Flush: Perched Robins on treeKey=42 MUST burst into Takeoff when tree is disturbed!
+        BirdSystem bs{};
+        std::vector<BirdTreePerch> perches{{42ULL, glm::vec3{20.0f, 18.0f, 0.0f}, 2.5f, false}};
+        CHECK(bs.trySpawnFlockAt(
+            BirdSpecies::ForestRobin, glm::vec3{20.0f, 18.0f, 0.0f}, 0.0f, meadowSurf, perches, BirdAIState::Perched, 42ULL));
+        CHECK(bs.birdCount() >= 2U);
+        CHECK(bs.birds()[0].state == BirdAIState::Perched);
+
+        perches[0].disturbed = true; // Player strikes tree with axe!
+        bs.update(0.05f, glm::vec3{0.0f, 11.0f, 0.0f}, glm::vec3{1.0f, 0.0f, 0.0f},
+                  glm::vec3{0.0f, 11.0f, 0.0f}, glm::vec3{2.0f, 0.0f, 0.0f}, 0.0f, meadowSurf, perches);
+        bool allFlushed = true;
+        for (const BirdEntityState& b : bs.birds()) {
+            if (b.state != BirdAIState::Takeoff) allFlushed = false;
+        }
+        CHECK(allFlushed);
+
+        // Day/Night Cycle: Diurnal Robin sleeps at night while Nocturnal Great Horned Owl wakes up!
+        BirdSystem nightBs{};
+        std::vector<BirdTreePerch> calmPerches{{99ULL, glm::vec3{35.0f, 20.0f, 0.0f}, 2.5f, false}};
+        CHECK(nightBs.trySpawnFlockAt(
+            BirdSpecies::ForestRobin, glm::vec3{35.0f, 20.0f, 0.0f}, 0.0f, meadowSurf, calmPerches, BirdAIState::Perched, 99ULL));
+        CHECK(nightBs.trySpawnFlockAt(
+            BirdSpecies::GreatHornedOwl, glm::vec3{35.0f, 20.0f, 0.0f}, 0.0f, meadowSurf, calmPerches, BirdAIState::RoostSleep, 99ULL));
+        nightBs.update(0.05f, glm::vec3{0.0f, 11.0f, 0.0f}, glm::vec3{1.0f, 0.0f, 0.0f},
+                       glm::vec3{0.0f, 11.0f, 0.0f}, glm::vec3{1.0f, 0.0f, 0.0f}, 0.90f, meadowSurf, calmPerches);
+        bool robinSlept = false;
+        bool owlWoke = false;
+        for (const BirdEntityState& b : nightBs.birds()) {
+            if (b.species == BirdSpecies::ForestRobin && b.state == BirdAIState::RoostSleep) robinSlept = true;
+            if (b.species == BirdSpecies::GreatHornedOwl && b.state == BirdAIState::Takeoff) owlWoke = true;
+        }
+        CHECK(robinSlept);
+        CHECK(owlWoke);
+
+        // Render buckets output valid finite instances
+        std::array<std::vector<BirdRenderInstance>, kBirdArchetypeCount> birdBuckets{};
+        nightBs.buildRenderBuckets(birdBuckets);
+        std::size_t bucketTotal = 0U;
+        for (const auto& bk : birdBuckets) bucketTotal += bk.size();
+        CHECK(bucketTotal == nightBs.birdCount());
+
+        std::printf(
+            "Bird Ecosystem test passed (species=%zu archetypes=%zu chopFlush=%d nightOwl=%d).\n",
+            kBirdSpeciesCount,
+            kBirdArchetypeCount,
+            static_cast<int>(allFlushed),
+            static_cast<int>(robinSlept && owlWoke));
+    }
+
+    // 54. Player Acoustic Radius, Surface Material Acoustics, Wind Masking & Bird/Fish Stealth Integration
+    {
+        // A) Surface acoustic multipliers: soft snow/grass < dirt < stone < crunchy gravel/leaf-litter
+        CHECK(surfaceNoiseMultiplier(BlockId::Snow) < surfaceNoiseMultiplier(BlockId::Dirt));
+        CHECK(surfaceNoiseMultiplier(BlockId::Grass) < surfaceNoiseMultiplier(BlockId::Dirt));
+        CHECK(surfaceNoiseMultiplier(BlockId::Dirt) < surfaceNoiseMultiplier(BlockId::Stone));
+        CHECK(surfaceNoiseMultiplier(BlockId::Stone) < surfaceNoiseMultiplier(BlockId::Gravel));
+        CHECK(surfaceNoiseMultiplier(BlockId::Stone) < surfaceNoiseMultiplier(BlockId::ForestLitter));
+
+        auto steadyRadius = [](const PlayerNoiseInput& in) {
+            SoundSystem ss{};
+            for (int i = 0; i < 40; ++i) {
+                ss.updatePlayerNoise(0.05f, in);
+            }
+            return ss;
+        };
+
+        PlayerNoiseInput base{};
+        base.pos = glm::vec3{0.0f, 10.0f, 0.0f};
+        base.underfootBlock = BlockId::Dirt;
+        base.onGround = true;
+
+        PlayerNoiseInput idleIn = base;
+        idleIn.horizontalSpeed = 0.0f;
+        const SoundSystem ssIdle = steadyRadius(idleIn);
+
+        PlayerNoiseInput proneIn = base;
+        proneIn.stance = AcousticStance::Prone;
+        proneIn.horizontalSpeed = 1.1f;
+        const SoundSystem ssProne = steadyRadius(proneIn);
+
+        PlayerNoiseInput sneakIn = base;
+        sneakIn.stance = AcousticStance::Sneaking;
+        sneakIn.horizontalSpeed = 1.9f;
+        const SoundSystem ssSneak = steadyRadius(sneakIn);
+
+        PlayerNoiseInput walkIn = base;
+        walkIn.stance = AcousticStance::Standing;
+        walkIn.horizontalSpeed = 4.4f;
+        const SoundSystem ssWalk = steadyRadius(walkIn);
+
+        PlayerNoiseInput sprintIn = base;
+        sprintIn.stance = AcousticStance::Standing;
+        sprintIn.sprinting = true;
+        sprintIn.horizontalSpeed = 6.8f;
+        const SoundSystem ssSprint = steadyRadius(sprintIn);
+
+        CHECK(ssIdle.effectiveNoiseRadiusM() < 0.25f);
+        CHECK(std::strcmp(ssIdle.noiseStatusLabel(), "SILENT") == 0);
+        CHECK(ssProne.effectiveNoiseRadiusM() > ssIdle.effectiveNoiseRadiusM());
+        CHECK(ssProne.effectiveNoiseRadiusM() < ssSneak.effectiveNoiseRadiusM());
+        CHECK(ssSneak.effectiveNoiseRadiusM() < ssWalk.effectiveNoiseRadiusM());
+        CHECK(ssWalk.effectiveNoiseRadiusM() < ssSprint.effectiveNoiseRadiusM());
+        CHECK(std::strcmp(ssSneak.noiseStatusLabel(), "QUIET") == 0);
+        CHECK(std::strcmp(ssWalk.noiseStatusLabel(), "AUDIBLE") == 0);
+        CHECK(std::strcmp(ssSprint.noiseStatusLabel(), "LOUD") == 0);
+
+        // B) Wind Masking: strong gale wind (18 m/s) reduces effective wildlife hearing radius by ~25%
+        PlayerNoiseInput windyWalk = walkIn;
+        windyWalk.ambientWindSpeedMs = 18.0f;
+        const SoundSystem ssWindyWalk = steadyRadius(windyWalk);
+        CHECK(ssWindyWalk.windMaskFactor() <= 0.76f);
+        CHECK(ssWindyWalk.effectiveNoiseRadiusM() < ssWalk.effectiveNoiseRadiusM() * 0.80f);
+
+        // C) Transient Pulses: expand smoothly and expire cleanly after duration
+        SoundSystem pulseSys{};
+        pulseSys.emitPulse(glm::vec3{0.0f, 10.0f, 0.0f}, 22.0f, SoundCategory::ToolWork, false, 0.80f);
+        CHECK(pulseSys.pulses().size() == 1U);
+        const f32 r0 = pulseSys.pulses()[0].currentRadiusM;
+        pulseSys.updatePlayerNoise(0.10f, idleIn);
+        CHECK(pulseSys.pulses().size() == 1U);
+        CHECK(pulseSys.pulses()[0].currentRadiusM > r0);
+        CHECK(pulseSys.evaluateHearing(glm::vec3{15.0f, 10.0f, 0.0f}, 1.0f, false).heard);
+        for (int i = 0; i < 20; ++i) {
+            pulseSys.updatePlayerNoise(0.05f, idleIn);
+        }
+        CHECK(pulseSys.pulses().empty());
+
+        // D) Live BirdSystem Stealth Integration:
+        //    Perched Forest Robin at 6.5m stays calm while player SNEAKS (~3.5m radius),
+        //    then flushes immediately into Takeoff when player SPRINTS (~18m radius)!
+        auto forestSurf = [](f32, f32) noexcept -> BirdSurfaceSample {
+            BirdSurfaceSample s{};
+            s.groundY = 10.0f;
+            s.biome = BiomeId::TemperateForest;
+            return s;
+        };
+        BirdSystem stealthBs{};
+        std::vector<BirdTreePerch> calmPerch{{77ULL, glm::vec3{6.5f, 11.0f, 0.0f}, 2.0f, false}};
+        CHECK(stealthBs.trySpawnFlockAt(
+            BirdSpecies::ForestRobin, glm::vec3{6.5f, 11.0f, 0.0f}, 0.0f, forestSurf, calmPerch, BirdAIState::Perched, 77ULL));
+        CHECK(!stealthBs.birds().empty());
+
+        stealthBs.update(0.05f, glm::vec3{0.0f, 11.0f, 0.0f}, glm::vec3{1.0f, 0.0f, 0.0f},
+                         glm::vec3{0.0f, 10.0f, 0.0f}, glm::vec3{0.0f}, 0.0f, forestSurf, calmPerch, &ssSneak);
+        CHECK(stealthBs.birds()[0].state == BirdAIState::Perched);
+
+        stealthBs.update(0.05f, glm::vec3{0.0f, 11.0f, 0.0f}, glm::vec3{1.0f, 0.0f, 0.0f},
+                         glm::vec3{0.0f, 10.0f, 0.0f}, glm::vec3{0.0f}, 0.0f, forestSurf, calmPerch, &ssSprint);
+        CHECK(stealthBs.birds()[0].state == BirdAIState::Takeoff);
+
+        // E) Cross-medium underwater hearing: quiet stealth dive at 8m is silent; loud water plunge splash is heard!
+        PlayerNoiseInput diveIn = base;
+        diveIn.stance = AcousticStance::Diving;
+        diveIn.inWater = true;
+        diveIn.submerged = true;
+        diveIn.horizontalSpeed = 1.2f;
+        SoundSystem ssDive = steadyRadius(diveIn);
+        CHECK(!ssDive.evaluateHearing(glm::vec3{8.5f, 9.0f, 0.0f}, 1.0f, true).heard);
+        ssDive.emitPulse(glm::vec3{0.0f, 10.0f, 0.0f}, 14.0f, SoundCategory::WaterSplash, false, 0.8f);
+        CHECK(ssDive.evaluateHearing(glm::vec3{8.5f, 9.0f, 0.0f}, 1.0f, true).heard);
+
+        std::printf(
+            "Sound & Stealth test passed (prone=%.2fm sneak=%.2fm walk=%.2fm sprint=%.2fm windyWalk=%.2fm).\n",
+            static_cast<double>(ssProne.effectiveNoiseRadiusM()),
+            static_cast<double>(ssSneak.effectiveNoiseRadiusM()),
+            static_cast<double>(ssWalk.effectiveNoiseRadiusM()),
+            static_cast<double>(ssSprint.effectiveNoiseRadiusM()),
+            static_cast<double>(ssWindyWalk.effectiveNoiseRadiusM()));
+    }
+
+    // 55. Coastal Beach Surf & Swash Run-Up Mesh Verification (smooth macro shoreDir + signedMacroDepth + dry swash skirt)
+    {
+        SurfaceColumn beachCol{};
+        beachCol.coord = ColumnCoord{0, 0};
+        beachCol.oceanSurfaceY = 0.35f;
+        beachCol.waterPoolType.fill(WaterPoolType::SaltWater);
+        beachCol.paddedPoolType.fill(WaterPoolType::SaltWater);
+        // Sloping sandy beach rising along +X from ocean (x=0, h=-1.2m) to dry beach (x=15, h=+1.05m)
+        for (i32 lz = -1; lz <= kChunkSize; ++lz) {
+            for (i32 lx = -1; lx <= kChunkSize; ++lx) {
+                const f32 h = -1.2f + static_cast<f32>(lx) * 0.15f;
+                const bool wet = (h < beachCol.oceanSurfaceY);
+                const std::size_t pIdx = SurfaceColumn::paddedIndexOf(lx, lz);
+                beachCol.paddedMacroHeight[pIdx] = h;
+                beachCol.paddedHasWater[pIdx] = wet ? 1U : 0U;
+                beachCol.paddedWaterY[pIdx] = beachCol.oceanSurfaceY;
+                beachCol.paddedWaterDepth[pIdx] = wet ? (beachCol.oceanSurfaceY - h) : 0.0f;
+                beachCol.paddedTerrainTopY[pIdx] = std::floor(h * 2.0f) * 0.5f + 0.5f;
+                if (lx >= 0 && lx < kChunkSize && lz >= 0 && lz < kChunkSize) {
+                    const std::size_t idx = SurfaceColumn::indexOf(lx, lz);
+                    beachCol.biome[idx] = wet ? BiomeId::Ocean : BiomeId::Beach;
+                    const f32 fl = std::floor(h);
+                    const f32 fr = h - fl;
+                    i32 sy = static_cast<i32>(fl);
+                    u8 isSlab = 0U;
+                    if (fr < 0.10f) sy -= 1;
+                    else if (fr <= 0.55f) isSlab = 1U;
+                    beachCol.surfaceY[idx] = sy;
+                    beachCol.surfaceIsSlab[idx] = isSlab;
+                    beachCol.surfaceFloatY[idx] = h;
+                    beachCol.macroHeight[idx] = h;
+                    beachCol.slope[idx] = 0.15f;
+                    beachCol.hasWater[idx] = wet ? 1U : 0U;
+                    beachCol.waterSurfaceY[idx] = beachCol.oceanSurfaceY;
+                    beachCol.waterDepth[idx] = wet ? (beachCol.oceanSurfaceY - h) : 0.0f;
+                }
+            }
+        }
+        const WaterMeshData beachWaterMesh = buildColumnWaterMesh(beachCol);
+        CHECK(!beachWaterMesh.empty());
+        std::size_t wetVerts = 0U;
+        std::size_t swashVerts = 0U;
+        bool shoreDirsAlignedPlusX = true;
+        for (const WaterVertex& v : beachWaterMesh.vertices) {
+            if (v.depth >= 0.0f) ++wetVerts;
+            else ++swashVerts;
+            if (v.oceanWaveMeta.z > 0.5f) {
+                // +grad(macroHeight) must point cleanly toward +X (up the beach!) with zero zigzag
+                if (v.oceanWaveMeta.x < 0.95f || std::abs(v.oceanWaveMeta.y) > 0.05f) {
+                    shoreDirsAlignedPlusX = false;
+                }
+            }
+        }
+        CHECK(wetVerts > 0U);
+        CHECK(swashVerts > 0U);
+        CHECK(shoreDirsAlignedPlusX);
+        std::printf(
+            "Beach Surf & Swash test passed (wetVerts=%zu swashVerts=%zu shoreAligned=%d).\n",
+            wetVerts,
+            swashVerts,
+            static_cast<int>(shoreDirsAlignedPlusX));
+    }
+
+    // 56. SRTG-Style Physical Continent Simulation (Determinism, Tectonic Erosion, Priority-Flood Lakes, Monotonic Rivers)
+    {
+        ContinentBuildConfig cfg{};
+        cfg.seed = 4242U;
+        cfg.worldSeed = 4242U;
+        cfg.cellX = 0;
+        cfg.cellZ = 0;
+        cfg.originWorldX = -0.5f * ContinentWorld::kContinentSizeM;
+        cfg.originWorldZ = -0.5f * ContinentWorld::kContinentSizeM;
+        cfg.gridN = ContinentWorld::kContinentGridN;
+        cfg.padCells = ContinentWorld::kContinentPadCells;
+        cfg.cellBlocks = ContinentWorld::kContinentCellM;
+        cfg.seaLevelY = 0.0f;
+        cfg.isSpawnContinent = true;
+
+        const auto contA = SimulatedContinent::build(cfg);
+        const auto contB = SimulatedContinent::build(cfg);
+        CHECK(contA != nullptr);
+        CHECK(contB != nullptr);
+
+        // 1. Strict bit-exact determinism across independent builds (NaN-safe for non-lake cells)
+        CHECK(contA->heightGrid().size() == cfg.gridN * cfg.gridN);
+        CHECK(contA->heightGrid() == contB->heightGrid());
+        bool lakesIdentical = (contA->lakeGrid().size() == contB->lakeGrid().size());
+        for (std::size_t i = 0U; lakesIdentical && i < contA->lakeGrid().size(); ++i) {
+            const f32 la = contA->lakeGrid()[i];
+            const f32 lb = contB->lakeGrid()[i];
+            if (!(std::isnan(la) && std::isnan(lb)) && la != lb) {
+                lakesIdentical = false;
+            }
+        }
+        CHECK(lakesIdentical);
+        CHECK(contA->riverSegments().size() == contB->riverSegments().size());
+
+        // 2. Continent relief, land fraction & Power Diagram biome diversity
+        const ContinentBuildStats& st = contA->stats();
+        CHECK(st.maxHeightY >= 160.0f);
+        CHECK(st.landFraction >= 0.20f && st.landFraction <= 0.85f);
+        CHECK(contA->regions().size() >= 4U);
+
+        // 3. Strictly monotonic downhill meandering river segments (ZERO uphill glitches!)
+        CHECK(contA->riverSegments().size() >= 20U);
+        bool allRiversDownhill = true;
+        for (const RiverSegment& seg : contA->riverSegments()) {
+            if (seg.sa + 1e-3f < seg.sb || seg.sb < cfg.seaLevelY - 1e-2f || seg.wa <= 0.0f || seg.da <= 0.0f) {
+                allRiversDownhill = false;
+                break;
+            }
+        }
+        CHECK(allRiversDownhill);
+
+        // 4. Barnes Priority-Flood spill-level lakes with protective rims
+        const auto& hGrid = contA->heightGrid();
+        const auto& lGrid = contA->lakeGrid();
+        const auto& oGrid = contA->oceanGrid();
+        const std::size_t n = contA->gridN();
+        std::size_t verifiedLakeCells = 0U;
+        bool lakeRimsValid = true;
+        for (std::size_t z = 1U; z + 1U < n; ++z) {
+            for (std::size_t x = 1U; x + 1U < n; ++x) {
+                const std::size_t idx = z * n + x;
+                const f32 lv = lGrid[idx];
+                if (std::isnan(lv)) {
+                    continue;
+                }
+                ++verifiedLakeCells;
+                if (oGrid[idx] != 0U || lv <= hGrid[idx]) {
+                    lakeRimsValid = false;
+                }
+                for (int dz = -1; dz <= 1; ++dz) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dz == 0) continue;
+                        const std::size_t ni =
+                            static_cast<std::size_t>(static_cast<i64>(z) + dz) * n +
+                            static_cast<std::size_t>(static_cast<i64>(x) + dx);
+                        if (std::isnan(lGrid[ni]) && hGrid[ni] + 1e-2f < lv) {
+                            lakeRimsValid = false;
+                        }
+                    }
+                }
+            }
+        }
+        CHECK(lakeRimsValid);
+
+        // 5. End-to-end TerrainGenerator scenic spawn + SurfaceColumn + LOD grid on simulated continent
+        TerrainConfig tCfg{};
+        tCfg.seed = 4242;
+        TerrainGenerator tGen(tCfg);
+        tGen.prewarmSpawnContinent();
+        const ScenicSpawn spawn = tGen.findScenicSpawn();
+        const WaterForceSample spawnWater = tGen.sampleWaterForce(spawn.cameraPos.x, spawn.cameraPos.z);
+        CHECK(!spawnWater.hasWater);
+        const ColumnCoord spawnCol{
+            floorDiv(static_cast<i32>(std::floor(spawn.cameraPos.x)), kChunkSize),
+            floorDiv(static_cast<i32>(std::floor(spawn.cameraPos.z)), kChunkSize)};
+        const SurfaceColumn sc = tGen.generateSurfaceColumn(spawnCol);
+        CHECK(sc.oceanSurfaceY > 0.30f && sc.oceanSurfaceY < 0.40f);
+        CHECK(sc.maxSurfaceY >= sc.minSurfaceY);
+
+        std::vector<LodSample> lodGrid;
+        tGen.sampleLodGrid(spawnCol.x * kChunkSize, spawnCol.z * kChunkSize, 4, 8, lodGrid);
+        CHECK(lodGrid.size() == 64U);
+
+        std::printf(
+            "SRTG Continent Erosion test passed (maxH=%.1fm land=%.1f%% regions=%zu lakes=%zu rivers=%zu catchment=%.2fkm2).\n",
+            static_cast<double>(st.maxHeightY),
+            static_cast<double>(st.landFraction * 100.0f),
+            contA->regions().size(),
+            verifiedLakeCells,
+            contA->riverSegments().size(),
+            static_cast<double>(st.largestCatchmentKm2));
+    }
+
+    // 57. Realistic 4-Season Cycle (12d/season, Sakura Spring Bloom, Full-Forest Autumn, Winter Drop/Frost, Thermo/Crop & Save)
+    {
+        SeasonSystem ss{};
+        CHECK(ss.daysPerSeason() == 12);
+        CHECK(ss.daysPerYear() == 48);
+
+        // Spring peak: Sakura blooms pink & petals fall
+        ss.setSeason(SeasonId::Spring, 0.40f);
+        const SeasonFrameState sp = ss.evaluate();
+        CHECK(sp.season == SeasonId::Spring);
+        CHECK(std::abs((sp.springW + sp.summerW + sp.autumnW + sp.winterW) - 1.0f) < 1e-4f);
+        CHECK(sp.sakuraBloom01 >= 0.95f);
+        CHECK(sp.petalSpawnRate >= 0.65f);
+        CHECK(sp.autumnColor01 < 0.01f);
+        CHECK(sp.leafDrop01 < 0.01f);
+
+        // Summer peak: Sakura is 100% green (NO pink blossoms!) & warmest climate + fastest crops
+        ss.setSeason(SeasonId::Summer, 0.50f);
+        const SeasonFrameState su = ss.evaluate();
+        CHECK(su.season == SeasonId::Summer);
+        CHECK(su.sakuraBloom01 < 0.001f);
+        CHECK(su.petalSpawnRate < 0.001f);
+        CHECK(su.tempOffsetC >= 5.5f);
+        CHECK(su.cropGrowthMul >= 1.20f);
+
+        // Autumn peak: Full-forest crimson/gold foliage & falling leaves
+        ss.setSeason(SeasonId::Autumn, 0.55f);
+        const SeasonFrameState au = ss.evaluate();
+        CHECK(au.season == SeasonId::Autumn);
+        CHECK(au.sakuraBloom01 < 0.001f);
+        CHECK(au.autumnColor01 >= 0.90f);
+        CHECK(au.autumnLeafSpawnRate >= 0.80f);
+
+        // Deep Winter: Bare deciduous branches, frost & snowfall, cold temp
+        ss.setSeason(SeasonId::Winter, 0.50f);
+        const SeasonFrameState wi = ss.evaluate();
+        CHECK(wi.season == SeasonId::Winter);
+        CHECK(wi.sakuraBloom01 < 0.001f);
+        CHECK(wi.leafDrop01 >= 0.85f);
+        CHECK(wi.winterFrost01 >= 0.90f);
+        CHECK(wi.snowSpawnRate >= 0.80f);
+        CHECK(wi.tempOffsetC <= -10.0f);
+
+        // Advancing 1 full year wraps cleanly into Year 2
+        ss.restore(1.0f, 1);
+        ss.advanceDays(48.0f);
+        CHECK(ss.yearNumber() == 2);
+        CHECK(std::abs(ss.yearDay() - 1.0f) < 1e-3f);
+
+        // ThermoSystem coupling: Summer significantly warmer than Winter at identical position/time
+        const f32 summerT = ThermoSystem::sampleAmbientTempC(
+            glm::vec3{0.0f, 10.0f, 0.0f}, BiomeId::FlowerValley, 0.30f, 0.8f, 10.0f, false, su.tempOffsetC);
+        const f32 winterT = ThermoSystem::sampleAmbientTempC(
+            glm::vec3{0.0f, 10.0f, 0.0f}, BiomeId::FlowerValley, 0.30f, 0.8f, 10.0f, false, wi.tempOffsetC);
+        CHECK(summerT - winterT >= 15.0f);
+
+        // WorldStorage persistence round-trip for seasonDay & seasonYear
+        const std::filesystem::path tmpDir = std::filesystem::temp_directory_path() / "voxel_season_test_worlds";
+        std::error_code ec;
+        std::filesystem::remove_all(tmpDir, ec);
+        const auto created = createWorldRecord(tmpDir, "SeasonTest", GameMode::Survival, false, 777);
+        CHECK(created.has_value());
+        if (created.has_value()) {
+            WorldMetadata meta = *created;
+            meta.seasonDay = 29.5f; // Mid Autumn
+            meta.seasonYear = 3;
+            CHECK(saveWorldState(tmpDir, meta, WorldEditDelta{}));
+            const auto loaded = loadWorldMetadata(tmpDir, meta.id);
+            CHECK(loaded.has_value());
+            if (loaded.has_value()) {
+                CHECK(std::abs(loaded->seasonDay - 29.5f) < 1e-2f);
+                CHECK(loaded->seasonYear == 3);
+            }
+        }
+        std::filesystem::remove_all(tmpDir, ec);
+
+        std::printf(
+            "SeasonSystem test passed (springSakura=%.2f summerSakura=%.2f autumnCol=%.2f winterDrop=%.2f summerT=%.1fC winterT=%.1fC).\n",
+            static_cast<double>(sp.sakuraBloom01),
+            static_cast<double>(su.sakuraBloom01),
+            static_cast<double>(au.autumnColor01),
+            static_cast<double>(wi.leafDrop01),
+            static_cast<double>(summerT),
+            static_cast<double>(winterT));
+    }
+
+    // 58. GraphicsSettings Presets, JSON Round-Trip Persistence & High-Craft Smooth/Stepped Distant LOD Mesh
+    {
+        const GraphicsSettings low = makeGraphicsPreset(GraphicsPreset::Low);
+        const GraphicsSettings med = makeGraphicsPreset(GraphicsPreset::Medium);
+        const GraphicsSettings high = makeGraphicsPreset(GraphicsPreset::High);
+        const GraphicsSettings ultra = makeGraphicsPreset(GraphicsPreset::Ultra);
+        CHECK(low.renderDistanceChunks == 8 && low.lodDistanceKm == 2.0f && low.shadowMapResolution() == 1024);
+        CHECK(med.renderDistanceChunks == 12 && med.lodDistanceKm == 4.0f && med.shadowMapResolution() == 2048);
+        CHECK(high.renderDistanceChunks == 14 && high.lodDistanceKm == 6.0f && high.lodStyle == LodStyle::Smooth);
+        CHECK(ultra.renderDistanceChunks == 20 && ultra.lodDistanceKm == 10.0f && ultra.shadowMapResolution() == 4096);
+        CHECK(detectGraphicsPreset(high) == GraphicsPreset::High);
+
+        // Sanitize out-of-range fields cleanly and verify Custom preset detection
+        GraphicsSettings custom = high;
+        custom.renderDistanceChunks = 999;
+        custom.lodDistanceKm = -5.0f;
+        custom.fovDeg = 200.0f;
+        custom.grassDistanceM = 12.0f;
+        custom.lodStyle = LodStyle::VoxelStepped;
+        sanitizeGraphicsSettings(custom);
+        CHECK(custom.renderDistanceChunks == 24);
+        CHECK(custom.lodDistanceKm == 1.5f);
+        CHECK(custom.fovDeg == 105.0f);
+        CHECK(custom.grassDistanceM == 80.0f);
+        CHECK(custom.preset == GraphicsPreset::Custom);
+
+        // Atomic JSON save/load round-trip
+        const std::filesystem::path tmpSettings = std::filesystem::temp_directory_path() / "voxel_test_settings.json";
+        std::error_code ec;
+        std::filesystem::remove(tmpSettings, ec);
+        custom.lodDistanceKm = 7.5f;
+        custom.shadowQuality = ShadowQuality::Off;
+        custom.vsync = VsyncMode::Adaptive;
+        custom.displayMode = WindowDisplayMode::Borderless;
+        custom.fogDensity = FogDensity::Rich;
+        CHECK(saveGraphicsSettings(tmpSettings, custom));
+        const GraphicsSettings loaded = loadGraphicsSettings(tmpSettings);
+        CHECK(loaded.renderDistanceChunks == custom.renderDistanceChunks);
+        CHECK(loaded.lodEnabled == custom.lodEnabled);
+        CHECK(loaded.lodStyle == LodStyle::VoxelStepped);
+        CHECK(std::abs(loaded.lodDistanceKm - 7.5f) < 0.05f);
+        CHECK(loaded.shadowQuality == ShadowQuality::Off);
+        CHECK(loaded.shadowMapResolution() == 0);
+        CHECK(loaded.vsync == VsyncMode::Adaptive);
+        CHECK(loaded.displayMode == WindowDisplayMode::Borderless);
+        CHECK(loaded.fogDensity == FogDensity::Rich);
+        std::filesystem::remove(tmpSettings, ec);
+
+        // High-Craft Smooth Sculpted vs Classic Voxel-Stepped LOD tile mesh verification
+        const LodMeshData smoothMesh = buildLodTileMesh(gen, LodTileKey{1, 0, 0}, LodBuildOptions{LodStyle::Smooth, LodTreeQuality::High});
+        const LodMeshData steppedMesh = buildLodTileMesh(gen, LodTileKey{1, 0, 0}, LodBuildOptions{LodStyle::VoxelStepped, LodTreeQuality::High});
+        CHECK(!smoothMesh.empty());
+        CHECK(!steppedMesh.empty());
+        bool smoothNormalsValid = true;
+        for (const LodVertex& v : smoothMesh.vertices) {
+            const f32 nLen = glm::length(v.normal);
+            if (!std::isfinite(nLen) || nLen < 0.90f || nLen > 1.10f ||
+                !std::isfinite(v.pos.x) || !std::isfinite(v.pos.y) || !std::isfinite(v.pos.z)) {
+                smoothNormalsValid = false;
+                break;
+            }
+        }
+        CHECK(smoothNormalsValid);
+        // Smooth heightfield uses fewer or comparable triangles than multi-skirt stepped voxel boxes
+        CHECK(smoothMesh.indices.size() < steppedMesh.indices.size() * 2U);
+
+        // Dynamic horizon scaling in LodWorld::updateStreaming
+        LodWorld lw{TerrainConfig{}, 1U, gen.hydrology(), gen.continentWorld()};
+        std::vector<LodTileKey> unl;
+        lw.updateStreaming(glm::vec3{0.0f, 64.0f, 0.0f}, glm::vec3{0.0f, 0.0f, -1.0f}, 224.0f, 2000.0f, LodBuildOptions{LodStyle::Smooth, LodTreeQuality::Low}, unl);
+        lw.clearAllTiles(unl);
+        CHECK(lw.loadedTileCount() == 0U);
+
+        std::printf(
+            "GraphicsOptions & High-Craft LOD test passed (smoothVerts=%zu smoothTris=%zu steppedTris=%zu lodTrees=%zu).\n",
+            smoothMesh.vertices.size(),
+            smoothMesh.indices.size() / 3U,
+            steppedMesh.indices.size() / 3U,
+            smoothMesh.trees.size());
     }
 
     std::printf(

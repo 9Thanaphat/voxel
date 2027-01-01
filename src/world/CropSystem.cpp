@@ -137,7 +137,8 @@ void CropSystem::step(
     const BlockQueryFn& blockFn,
     const BiomeQueryFn& biomeFn,
     const NearWaterQueryFn& nearWaterFn,
-    const TempQueryFn& tempFn) {
+    const TempQueryFn& tempFn,
+    f32 seasonGrowthMul) {
     if (crops_.empty() || dt <= 0.0f) {
         return;
     }
@@ -201,20 +202,20 @@ void CropSystem::step(
         const f32 phFactor = std::clamp(1.0f - phDist * 0.28f, 0.25f, 1.0f);
         const f32 nutrientFactor = (0.45f + npkAvg * 0.90f) * phFactor;
 
-        // 3) Temperature (optimal 18..34 C, stalls below 6 C)
+        // 3) Temperature (optimal 18..34 C, dormant below 4 C in Winter!)
         f32 tempFactor = 1.0f;
-        if (airTempC < 6.0f) {
+        if (airTempC < 4.0f) {
             tempFactor = 0.0f;
         } else if (airTempC < 18.0f) {
-            tempFactor = (airTempC - 6.0f) / 12.0f;
+            tempFactor = (airTempC - 4.0f) / 14.0f;
         } else if (airTempC > 36.0f) {
             tempFactor = std::clamp(1.0f - (airTempC - 36.0f) * 0.08f, 0.2f, 1.0f);
         }
 
-        // 4) Daylight
+        // 4) Daylight & Season agronomy multiplier
         const f32 lightFactor = (sunElev > -0.05f) ? 1.0f : 0.25f;
 
-        crop.growthRate = moistFactor * nutrientFactor * tempFactor * lightFactor;
+        crop.growthRate = moistFactor * nutrientFactor * tempFactor * lightFactor * std::max(0.0f, seasonGrowthMul);
         crop.stageProgress += (stepDt / kBaseSecondsPerStage) * crop.growthRate;
 
         while (crop.stageProgress >= 1.0f && crop.stage < kRiceStageCount - 1U) {

@@ -105,7 +105,7 @@ void ChunkWorld::workerLoop(std::stop_token stoken) {
                 meshTask.column.get(),
                 meshTask.skipWorldBlock);
             std::scoped_lock lock(resultMutex_);
-            meshResults_.push_back(CompletedChunkMesh{meshTask.coord, std::move(mesh)});
+            meshResults_.push_back(PendingMeshResult{meshTask.coord, meshTask.version, std::move(mesh)});
         } else if (hasCol) {
             // Fast terrain-only column generation (SurfaceColumn + WaterMesh)
             auto col = std::make_shared<SurfaceColumn>(generator_.generateSurfaceColumn(colTask));
@@ -200,7 +200,11 @@ void ChunkWorld::workerLoop(std::stop_token stoken) {
                         glm::vec4{xform(cl.center), cl.radius},
                         glm::vec4{xform(cl.crownCenter), cl.rotationRad + tp.yawRad},
                         glm::vec4{leafColor, cl.shade},
-                        glm::vec4{static_cast<f32>(cl.phase) / 255.0f, pal.foliageLayer, static_cast<f32>(cl.variant), 1.0f},
+                        glm::vec4{
+                            static_cast<f32>(cl.phase) / 255.0f,
+                            pal.foliageLayer,
+                            static_cast<f32>(cl.variant),
+                            static_cast<f32>(static_cast<u8>(tp.species))},
                     });
                 }
                 deco.trees.push_back(std::move(td));
@@ -225,20 +229,21 @@ void ChunkWorld::workerLoop(std::stop_token stoken) {
     }
 }
 
-void ChunkWorld::scheduleMesh(ChunkCoord coord) {
-    if (meshInFlight_.contains(coord)) {
-        return;
-    }
+bool ChunkWorld::scheduleMesh(ChunkCoord coord) {
     const auto it = chunks_.find(coord);
     if (it == chunks_.end() || !it->second) {
-        return;
+        return true; // Chunk no longer loaded -> safe to remove from dirtyMeshes_
+    }
+    if (meshInFlight_.contains(coord)) {
+        return false; // Wait for in-flight mesh to complete; keep dirty so fresh neighbors get meshed!
     }
     const auto colIt = columns_.find(ColumnCoord{coord.x, coord.z});
     if (colIt == columns_.end() || !colIt->second) {
-        return;
+        return false; // Column temporarily absent -> retry next frame
     }
     MeshTask task{};
     task.coord = coord;
+    task.version = chunkVersions_[coord];
     task.chunk = it->second;
     task.column = colIt->second;
     task.skipWorldBlock = carvedVisualBlock_;
@@ -252,17 +257,16 @@ void ChunkWorld::scheduleMesh(ChunkCoord coord) {
             task.neighbors.faces[i] = nit->second;
         }
     }
-    meshInFlight_.insert(coord);
     {
         std::scoped_lock lock(queueMutex_);
-        if (meshQueue_.size() >= 192U) {
-            meshInFlight_.erase(coord);
-            dirtyMeshes_.insert(coord);
-            return;
+        if (meshQueue_.size() >= 256U) {
+            return false; // Queue full -> keep in dirtyMeshes_ and retry next frame (NEVER drop!)
         }
+        meshInFlight_.insert(coord);
         meshQueue_.push_back(std::move(task));
     }
     queueCv_.notify_one();
+    return true;
 }
 
 void ChunkWorld::updateStreaming(
@@ -270,10 +274,10 @@ void ChunkWorld::updateStreaming(
     const glm::vec3& cameraForward,
     std::vector<ChunkCoord>& outUnloaded) {
     const ChunkCoord center = worldToChunkCoord(cameraPos.x, cameraPos.y, cameraPos.z);
-    // View-directional near chunks: stretches full 1m detail forward to 20 chunks (320m)
-    // in your line of sight while trimming behind you to 9 chunks (144m)!
-    const i32 hRadFwd = std::max(config_.horizontalRadius, 20);
-    const i32 hRadBack = std::max(8, config_.horizontalRadius - 3);
+    // View-directional near chunks: stretches full 1m detail forward in your line of sight
+    // while dynamically respecting the user's Render Distance setting (8..24 chunks)!
+    const i32 hRadFwd = std::clamp(config_.horizontalRadius + 4, 10, 28);
+    const i32 hRadBack = std::max(6, config_.horizontalRadius - 3);
     const i32 vRad = config_.verticalRadius;
     const i32 unloadH = hRadFwd + 3;
     const i32 unloadV = vRad + 2;
@@ -336,6 +340,7 @@ void ChunkWorld::updateStreaming(
             continue;
         }
         chunks_[res.coord] = std::move(res.chunk);
+        chunkVersions_[res.coord] = ++nextChunkVersion_;
         dirtyMeshes_.insert(res.coord);
         // Mark 6 face-neighbors dirty so seam faces get culled seamlessly
         for (const ChunkCoord& off : kFaceOffsets) {
@@ -356,6 +361,7 @@ void ChunkWorld::updateStreaming(
             isOutOfDirectionalRange(c.x, c.z, 3)) {
             outUnloaded.push_back(c);
             dirtyMeshes_.erase(c);
+            chunkVersions_.erase(c);
             it = chunks_.erase(it);
         } else {
             ++it;
@@ -534,7 +540,7 @@ void ChunkWorld::updateStreaming(
         std::vector<Candidate> dirtyList;
         dirtyList.reserve(dirtyMeshes_.size());
         for (const ChunkCoord& cc : dirtyMeshes_) {
-            if (meshInFlight_.contains(cc)) {
+            if (meshInFlight_.contains(cc) || !columns_.contains(ColumnCoord{cc.x, cc.z})) {
                 continue;
             }
             const glm::vec3 chunkCenter{
@@ -552,25 +558,36 @@ void ChunkWorld::updateStreaming(
             [](const Candidate& a, const Candidate& b) noexcept { return a.priorityScore < b.priorityScore; });
 
         for (std::size_t i = 0; i < meshBudget; ++i) {
-            scheduleMesh(dirtyList[i].coord);
-            dirtyMeshes_.erase(dirtyList[i].coord);
+            if (scheduleMesh(dirtyList[i].coord)) {
+                dirtyMeshes_.erase(dirtyList[i].coord);
+            } else {
+                break; // Mesh queue full -> keep all remaining dirty chunks queued for next frame!
+            }
         }
     }
 }
 
 std::vector<CompletedChunkMesh> ChunkWorld::drainCompletedMeshes(std::size_t maxCount) {
-    std::vector<CompletedChunkMesh> out;
+    std::vector<PendingMeshResult> raw;
     {
         std::scoped_lock lock(resultMutex_);
         const std::size_t n = std::min(maxCount, meshResults_.size());
-        out.reserve(n);
+        raw.reserve(n);
         for (std::size_t i = 0; i < n; ++i) {
-            out.push_back(std::move(meshResults_.front()));
+            raw.push_back(std::move(meshResults_.front()));
             meshResults_.pop_front();
         }
     }
-    for (const auto& item : out) {
+    std::vector<CompletedChunkMesh> out;
+    out.reserve(raw.size());
+    for (auto& item : raw) {
         meshInFlight_.erase(item.coord);
+        // Reject zombie meshes from chunks already unloaded, or stale pre-edit meshes!
+        const auto vit = chunkVersions_.find(item.coord);
+        if (vit == chunkVersions_.end() || vit->second != item.version || !chunks_.contains(item.coord)) {
+            continue;
+        }
+        out.push_back(CompletedChunkMesh{item.coord, std::move(item.mesh)});
     }
     return out;
 }
@@ -657,12 +674,14 @@ bool ChunkWorld::setBlock(
 
     if (nextChunk->isAllAir()) {
         chunks_.erase(cc);
+        chunkVersions_.erase(cc);
         emptyAirChunks_.insert(cc);
         dirtyMeshes_.erase(cc);
         outImmediateMeshes.push_back(CompletedChunkMesh{cc, {}});
     } else {
         emptyAirChunks_.erase(cc);
         chunks_[cc] = std::move(nextChunk);
+        chunkVersions_[cc] = ++nextChunkVersion_;
         dirtyMeshes_.erase(cc);
     }
 
@@ -671,6 +690,7 @@ bool ChunkWorld::setBlock(
         if (it == chunks_.end() || !it->second) {
             return;
         }
+        chunkVersions_[target] = ++nextChunkVersion_;
         ChunkNeighbors nb{};
         for (std::size_t i = 0; i < 6U; ++i) {
             const ChunkCoord nc{
@@ -730,9 +750,11 @@ void ChunkWorld::loadBlockEdits(const std::vector<SavedBlockEdit>& edits) {
             patched->recomputeSolidCount();
             if (patched->isAllAir()) {
                 chunks_.erase(cc);
+                chunkVersions_.erase(cc);
                 emptyAirChunks_.insert(cc);
             } else {
                 chunks_[cc] = std::move(patched);
+                chunkVersions_[cc] = ++nextChunkVersion_;
                 dirtyMeshes_.insert(cc);
             }
         }
@@ -801,6 +823,7 @@ void ChunkWorld::setCarvedVisualBlock(
         if (it == chunks_.end() || !it->second) {
             continue;
         }
+        chunkVersions_[target] = ++nextChunkVersion_;
         ChunkNeighbors nb{};
         for (std::size_t i = 0; i < 6U; ++i) {
             const ChunkCoord nc{

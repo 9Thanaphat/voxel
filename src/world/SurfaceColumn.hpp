@@ -52,10 +52,13 @@ struct SurfaceColumn {
     std::array<glm::vec2, static_cast<std::size_t>(kChunkArea)> waterFlowXZ{};
 
     // 1-cell padded [-1..kChunkSize] water heights/depths/flags so WaterMesher has zero chunk-boundary seams
+    f32 oceanSurfaceY = 0.35f;
     std::array<u8, static_cast<std::size_t>(kWaterPadDim * kWaterPadDim)> paddedHasWater{};
     std::array<f32, static_cast<std::size_t>(kWaterPadDim * kWaterPadDim)> paddedWaterY{};
     std::array<f32, static_cast<std::size_t>(kWaterPadDim * kWaterPadDim)> paddedWaterDepth{};
     std::array<WaterPoolType, static_cast<std::size_t>(kWaterPadDim * kWaterPadDim)> paddedPoolType{};
+    std::array<f32, static_cast<std::size_t>(kWaterPadDim * kWaterPadDim)> paddedMacroHeight{};
+    std::array<f32, static_cast<std::size_t>(kWaterPadDim * kWaterPadDim)> paddedTerrainTopY{};
 
     [[nodiscard]] static constexpr std::size_t indexOf(i32 lx, i32 lz) noexcept {
         return static_cast<std::size_t>(lx + lz * kChunkSize);

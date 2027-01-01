@@ -187,6 +187,11 @@ public:
 
     [[nodiscard]] std::size_t loadedChunkCount() const noexcept { return chunks_.size(); }
 
+    /// Dynamically updates near full-detail chunk render radius (8..24 chunks) from Graphics Options.
+    void setHorizontalRadius(i32 radius) noexcept {
+        config_.horizontalRadius = std::clamp(radius, 8, 24);
+    }
+
     /// Returns the cached SurfaceColumn pointer for `col`, if currently loaded.
     [[nodiscard]] std::shared_ptr<const SurfaceColumn> cachedColumn(ColumnCoord col) const noexcept {
         if (const auto it = columns_.find(col); it != columns_.end()) {
@@ -211,10 +216,17 @@ private:
 
     struct MeshTask {
         ChunkCoord coord{};
+        u64 version = 0ULL;
         std::shared_ptr<const Chunk> chunk;
         ChunkNeighbors neighbors{};
         std::shared_ptr<const SurfaceColumn> column;
         std::optional<glm::ivec3> skipWorldBlock;
+    };
+
+    struct PendingMeshResult {
+        ChunkCoord coord{};
+        u64 version = 0ULL;
+        ChunkMeshData mesh{};
     };
 
     struct GeneratedChunkResult {
@@ -234,7 +246,7 @@ private:
     };
 
     void workerLoop(std::stop_token stoken);
-    void scheduleMesh(ChunkCoord coord);
+    [[nodiscard]] bool scheduleMesh(ChunkCoord coord);
 
     ChunkWorldConfig config_{};
     TerrainGenerator generator_;
@@ -245,6 +257,8 @@ private:
     std::unordered_set<ColumnCoord, ColumnCoordHash> decoScheduled_;
     std::deque<CompletedColumnWater> readyWater_;
     std::unordered_map<ChunkCoord, std::shared_ptr<const Chunk>, ChunkCoordHash> chunks_;
+    std::unordered_map<ChunkCoord, u64, ChunkCoordHash> chunkVersions_;
+    u64 nextChunkVersion_ = 1ULL;
     std::unordered_set<ChunkCoord, ChunkCoordHash> emptyAirChunks_;
     std::unordered_set<ChunkCoord, ChunkCoordHash> genInFlight_;
     std::unordered_set<ChunkCoord, ChunkCoordHash> meshInFlight_;
@@ -265,7 +279,7 @@ private:
     std::mutex resultMutex_;
     std::deque<GeneratedColumnResult> colResults_;
     std::deque<GeneratedChunkResult> genResults_;
-    std::deque<CompletedChunkMesh> meshResults_;
+    std::deque<PendingMeshResult> meshResults_;
     std::deque<CompletedColumnDecoration> decoResults_;
 
     std::vector<std::jthread> workers_;

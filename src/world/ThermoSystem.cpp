@@ -62,7 +62,8 @@ f32 ThermoSystem::sampleAmbientTempC(
     f32 timeOfDay01,
     f32 sunElev,
     f32 groundY,
-    bool hasWater) noexcept {
+    bool hasWater,
+    f32 seasonTempOffsetC) noexcept {
     const BiomeClimateProfile prof = climateForBiome(biome);
 
     // 1. Environmental lapse rate: cooler at higher altitude (-0.08 °C/m above sea level)
@@ -73,7 +74,10 @@ f32 ThermoSystem::sampleAmbientTempC(
     const f32 diurnalWave = std::sin((timeOfDay01 - 0.104f) * kTwoPi);
     const f32 solarDirectBonus = std::max(0.0f, sunElev) * 2.2f;
 
-    f32 outdoorTemp = prof.baseTempC - lapseCooling + diurnalWave * prof.diurnalAmpC + solarDirectBonus;
+    // Tropical/arid deserts experience gentler seasonal cooling than temperate/boreal biomes
+    const f32 seasonLatScale = (biome == BiomeId::Desert || biome == BiomeId::Savanna) ? 0.55f : 1.0f;
+    f32 outdoorTemp = prof.baseTempC + seasonTempOffsetC * seasonLatScale - lapseCooling +
+                      diurnalWave * prof.diurnalAmpC + solarDirectBonus;
 
     // 3. Evaporative / water-body moderation near rivers, lakes, and oceans
     if (hasWater && worldPos.y < groundY + 12.0f) {
@@ -135,7 +139,8 @@ void ThermoSystem::recenterGrid(
     f32 timeOfDay01,
     f32 sunElev,
     const BiomeQueryFn& biomeFn,
-    const HeightQueryFn& heightFn) {
+    const HeightQueryFn& heightFn,
+    f32 seasonTempOffsetC) {
     // Snap grid origin in 8-block steps so cellular temps persist smoothly as the player moves!
     constexpr i32 kSnap = 8;
     const i32 targetOx = floorDiv(static_cast<i32>(std::floor(focusPos.x)) - kGridX / 2, kSnap) * kSnap;
@@ -183,7 +188,8 @@ void ThermoSystem::recenterGrid(
                         timeOfDay01,
                         sunElev,
                         colGround[cIdx],
-                        false);
+                        false,
+                        seasonTempOffsetC);
                 }
             }
         }
@@ -200,7 +206,8 @@ void ThermoSystem::tickSolver(
     const WindSample& localWind,
     const BiomeQueryFn& biomeFn,
     const HeightQueryFn& heightFn,
-    const BlockQueryFn& blockFn) {
+    const BlockQueryFn& blockFn,
+    f32 seasonTempOffsetC) {
     // 1. Refresh voxel block cache & top-down outdoor sky-visibility mask
     std::vector<f32> colGround(static_cast<std::size_t>(kGridX * kGridZ), 0.0f);
     std::vector<BiomeId> colBiome(static_cast<std::size_t>(kGridX * kGridZ), BiomeId::Meadow);
@@ -261,7 +268,8 @@ void ThermoSystem::tickSolver(
                         timeOfDay01,
                         sunElev,
                         colGround[cIdx],
-                        false);
+                        false,
+                        seasonTempOffsetC);
                     nextTemp_[idx] = tCurr + (tAmb - tCurr) * 0.35f;
                     continue;
                 }
@@ -345,7 +353,8 @@ void ThermoSystem::tickSolver(
                         timeOfDay01,
                         sunElev,
                         colGround[cIdx],
-                        false);
+                        false,
+                        seasonTempOffsetC);
                     const f32 relax = isWindExposed ? outdoorRelax : 0.0085f;
                     tNew = tNew + (tAmb - tNew) * relax;
                 } else if (mat.isFixedSink) {
@@ -390,14 +399,15 @@ void ThermoSystem::step(
     const WindSample& localWind,
     const BiomeQueryFn& biomeFn,
     const HeightQueryFn& heightFn,
-    const BlockQueryFn& blockFn) {
-    recenterGrid(focusPos, timeOfDay01, sunElev, biomeFn, heightFn);
+    const BlockQueryFn& blockFn,
+    f32 seasonTempOffsetC) {
+    recenterGrid(focusPos, timeOfDay01, sunElev, biomeFn, heightFn, seasonTempOffsetC);
 
     tickAccumSec_ += std::clamp(dt, 0.0f, 0.25f);
     int stepsRun = 0;
     while (tickAccumSec_ >= kFixedTickSec && stepsRun < 2) {
         tickAccumSec_ -= kFixedTickSec;
-        tickSolver(timeOfDay01, sunElev, localWind, biomeFn, heightFn, blockFn);
+        tickSolver(timeOfDay01, sunElev, localWind, biomeFn, heightFn, blockFn, seasonTempOffsetC);
         ++stepsRun;
     }
 }
@@ -450,9 +460,10 @@ ThermoSample ThermoSystem::sampleAt(
     f32 sunElev,
     f32 groundY,
     bool hasWater,
-    f32 localWindSpeedMs) const noexcept {
+    f32 localWindSpeedMs,
+    f32 seasonTempOffsetC) const noexcept {
     ThermoSample out{};
-    out.ambientTempC = sampleAmbientTempC(worldPos, biome, timeOfDay01, sunElev, groundY, hasWater);
+    out.ambientTempC = sampleAmbientTempC(worldPos, biome, timeOfDay01, sunElev, groundY, hasWater, seasonTempOffsetC);
     out.airTempC = sampleGridTempC(worldPos, out.ambientTempC);
     out.heatDeltaC = out.airTempC - out.ambientTempC;
     out.feelsLikeC = computeFeelsLikeC(out.airTempC, localWindSpeedMs);

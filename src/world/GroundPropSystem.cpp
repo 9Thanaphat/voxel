@@ -381,9 +381,17 @@ ColumnGroundPropResult generateColumnGroundProps(
             if (!isSalt) {
                 continue;
             }
-            const f32 depth = column.waterDepth[idx];
+            const f32 topY = static_cast<f32>(column.surfaceY[idx]) + (column.surfaceIsSlab[idx] != 0U ? 0.5f : 1.0f) - 0.03f;
+            const f32 depth = column.waterSurfaceY[idx] - topY;
             const f32 sl = column.slope[idx];
-            if (depth < 0.55f || depth > 22.0f || sl > 1.10f) {
+            const bool isRockyBed = (biome == BiomeId::RockyCoast ||
+                                     column.surfaceBlock[idx] == BlockId::Basalt ||
+                                     column.surfaceBlock[idx] == BlockId::Slate ||
+                                     column.surfaceBlock[idx] == BlockId::Stone ||
+                                     column.surfaceBlock[idx] == BlockId::Gravel);
+            const f32 minBenthosDepth = isRockyBed ? 1.85f : 3.20f;
+            // Keep shallow sandy beach surf zones clean rippled sand — NO corals, sponges or urchins right in breaking waves!
+            if (biome == BiomeId::Beach || depth < minBenthosDepth || depth > 22.0f || sl > 1.10f) {
                 continue;
             }
             if (!isCoralSubstrate(column.surfaceBlock[idx])) {
@@ -394,7 +402,7 @@ ColumnGroundPropResult generateColumnGroundProps(
             const i32 wzInt = originZ + lz;
             const f32 temp = column.temperature[idx];
             const f32 reefPatch = valueNoise2DProp(reefSeed, static_cast<f32>(wxInt) * 0.017f, static_cast<f32>(wzInt) * 0.017f);
-            const bool inWarmReef = (temp > 0.36f && depth >= 1.35f && depth <= 15.5f && reefPatch > 0.45f);
+            const bool inWarmReef = (temp > 0.36f && depth >= 3.80f && depth <= 15.5f && reefPatch > 0.45f);
             const f32 reefStrength = inWarmReef ? std::clamp((reefPatch - 0.45f) / 0.34f, 0.0f, 1.0f) : 0.0f;
 
             const u64 cellKey = splitMix64(
@@ -419,7 +427,6 @@ ColumnGroundPropResult generateColumnGroundProps(
                 continue;
             }
 
-            const f32 topY = static_cast<f32>(column.surfaceY[idx]) + (column.surfaceIsSlab[idx] != 0U ? 0.5f : 1.0f) - 0.03f;
             const u64 h3 = splitMix64(h2 + 67ULL);
             const u64 h4 = splitMix64(h3 + 113ULL);
             const f32 yaw = hashTo01(h3) * kTwoPi;
@@ -431,10 +438,11 @@ ColumnGroundPropResult generateColumnGroundProps(
             glm::vec3 tint{1.0f};
 
             if (roll < coralChance) {
+                const f32 maxCoralScaleY = std::clamp((depth - 0.35f) / 0.95f, 0.45f, 1.60f);
                 if (pick < 0.42f || (depth < 1.85f && pick < 0.88f)) {
                     kind = GroundPropKind::BrainCoral;
                     const f32 sc = 0.85f + hashTo01(h4 >> 16U) * 0.60f;
-                    scale = glm::vec3{sc, sc * (0.85f + tintJit * 0.30f), sc};
+                    scale = glm::vec3{sc, std::min(sc * (0.85f + tintJit * 0.30f), maxCoralScaleY), sc};
                     // Natural olive-lime, warm ochre-gold, or muted teal-green brain coral hues!
                     if (tintJit < 0.40f) tint = glm::vec3{1.02f, 1.04f, 0.90f};
                     else if (tintJit < 0.75f) tint = glm::vec3{1.14f, 0.96f, 0.74f};
@@ -442,14 +450,14 @@ ColumnGroundPropResult generateColumnGroundProps(
                 } else if (pick < 0.70f) {
                     kind = GroundPropKind::TableCoral;
                     const f32 sc = 0.82f + hashTo01(h4 >> 16U) * 0.58f;
-                    scale = glm::vec3{sc, sc * (0.88f + tintJit * 0.24f), sc};
+                    scale = glm::vec3{sc, std::min(sc * (0.88f + tintJit * 0.24f), maxCoralScaleY), sc};
                     if (tintJit < 0.45f) tint = glm::vec3{1.05f, 0.96f, 1.04f};       // Lavender-pink
                     else if (tintJit < 0.78f) tint = glm::vec3{1.12f, 0.88f, 0.76f};  // Warm coral-peach
                     else tint = glm::vec3{0.88f, 1.04f, 1.12f};                        // Pale reef sky-violet
                 } else if (pick < 0.91f) {
                     kind = GroundPropKind::TubeSponge;
                     const f32 sc = 0.80f + hashTo01(h4 >> 16U) * 0.55f;
-                    scale = glm::vec3{sc, sc * (0.90f + tintJit * 0.42f), sc};
+                    scale = glm::vec3{sc, std::min(sc * (0.90f + tintJit * 0.42f), maxCoralScaleY), sc};
                     if (tintJit < 0.52f) tint = glm::vec3{1.04f, 1.00f, 0.88f};       // Golden saffron
                     else if (tintJit < 0.80f) tint = glm::vec3{1.10f, 0.76f, 0.66f};  // Burnt orange sponge
                     else tint = glm::vec3{0.92f, 0.74f, 1.14f};                        // Violet tube sponge

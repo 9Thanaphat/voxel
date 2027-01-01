@@ -18,6 +18,7 @@ import {
   Sparkles,
   Camera,
   Fish,
+  Feather,
   Box,
 } from 'lucide-react';
 import {
@@ -26,6 +27,7 @@ import {
   MONSTERS,
   MELEE_WEAPONS,
   FISH_SPECIES,
+  BIRD_SPECIES,
   WILDLIFE,
   TREES,
   SURVIVAL_SYSTEMS,
@@ -45,6 +47,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('overview');
   const [biomeCategory, setBiomeCategory] = useState('all');
   const [fishFilter, setFishFilter] = useState('all');
+  const [birdFilter, setBirdFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedBiomeId, setSelectedBiomeId] = useState(null);
   const [selectedFishId, setSelectedFishId] = useState(null);
@@ -111,15 +114,30 @@ export default function App() {
     setSelectedBiomeId(BIOMES[wrapped].id);
   };
 
+  const filteredBirds = useMemo(() => {
+    return BIRD_SPECIES.filter((b) => {
+      if (birdFilter !== 'all' && b.guild !== birdFilter) return false;
+      if (!normalizedQuery) return true;
+      return (
+        b.name.toLowerCase().includes(normalizedQuery) ||
+        b.nameTh.toLowerCase().includes(normalizedQuery) ||
+        b.behavior.toLowerCase().includes(normalizedQuery) ||
+        b.habitats.some((h) => h.toLowerCase().includes(normalizedQuery))
+      );
+    });
+  }, [birdFilter, normalizedQuery]);
+
+  const allCreatureModels = useMemo(() => [...FISH_SPECIES, ...BIRD_SPECIES], []);
+
   const selectedFishIndex = useMemo(
-    () => FISH_SPECIES.findIndex((f) => f.id === selectedFishId),
-    [selectedFishId]
+    () => allCreatureModels.findIndex((f) => f.id === selectedFishId),
+    [allCreatureModels, selectedFishId]
   );
-  const selectedFish = selectedFishIndex >= 0 ? FISH_SPECIES[selectedFishIndex] : null;
+  const selectedFish = selectedFishIndex >= 0 ? allCreatureModels[selectedFishIndex] : null;
 
   const openFishByIndex = (idx) => {
-    const wrapped = (idx + FISH_SPECIES.length) % FISH_SPECIES.length;
-    setSelectedFishId(FISH_SPECIES[wrapped].id);
+    const wrapped = (idx + allCreatureModels.length) % allCreatureModels.length;
+    setSelectedFishId(allCreatureModels[wrapped].id);
   };
 
   const handleGlobalSearchChange = (val) => {
@@ -355,10 +373,10 @@ export default function App() {
                   </span>
                 </div>
                 <h3 className="font-display mt-4 text-xl font-bold text-white">
-                  ปลา 12 ชนิด (3D) & พันธุ์ไม้ 10 ชนิด
+                  ปลา 24 ชนิด · นก 12 ชนิด (3D) & พันธุ์ไม้
                 </h3>
                 <p className="mt-2 text-sm leading-relaxed text-zinc-400">
-                  ชมภาพและหมุนดูโมเดล 3D จริงของปลาน้ำจืด-น้ำเค็มทั้ง 12 ชนิดพร้อมท่าว่ายพริ้ว คู่กับพันธุ์ไม้ 10 ชนิดและแผนสัตว์ป่าบนบก
+                  ชมภาพและหมุนดูโมเดล 3D จริงของปลา 24 ชนิดและนก 12 ชนิด (เกาะต้นไม้, ร่อนรับลม, เป็ดลอยน้ำ, นกฮูกกลางคืน) คู่กับพันธุ์ไม้ 10 ชนิด
                 </p>
               </div>
 
@@ -657,21 +675,21 @@ export default function App() {
               <div className="flex flex-col justify-between gap-4 border-b border-white/12 pb-6 md:flex-row md:items-end">
                 <div>
                   <p className="font-mono-tech text-xs tracking-[0.2em] text-emerald-300 uppercase">
-                    LIVE IN-GAME · 12 SPECIES · 7 BLOCKBENCH ARCHETYPES
+                    LIVE IN-GAME · 24 SPECIES · 9 BLOCKBENCH ARCHETYPES
                   </p>
                   <h1 className="font-display mt-1 flex items-center gap-2.5 text-3xl font-bold text-white">
                     <Fish className="h-7 w-7 text-white" />
-                    ปลาน้ำจืดและปลาน้ำเค็ม (12 ชนิด)
+                    ปลาน้ำจืดและปลาน้ำเค็ม (24 ชนิด)
                   </h1>
                   <p className="mt-2 max-w-3xl text-sm text-zinc-400">
-                    ว่ายน้ำเป็นฝูงด้วยระบบ Boids + หันหัวทวนกระแสน้ำจริง + แตกฮือเมื่อผู้เล่นดำน้ำเข้าใกล้ — ขับเคลื่อนด้วย GPU Sinusoidal Spine-Wag Shader (รองรับฝูงปลาตัวเล็กหลายร้อยตัวพร้อมกัน)
+                    ว่ายน้ำเป็นฝูงด้วยระบบ Boids + แยกโซนความลึกทะเลตั้งแต่แนวปะการังน้ำตื้นถึงปลาน้ำลึกเรืองแสง + หันหัวทวนกระแสน้ำจริง — ขับเคลื่อนด้วย GPU Sinusoidal Spine-Wag & Ray Wing-Flap Shader
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {[
-                    { id: 'all', label: 'ทั้งหมด (12)' },
-                    { id: 'freshwater', label: 'น้ำจืด (6)' },
-                    { id: 'saltwater', label: 'น้ำเค็ม (6)' },
+                    { id: 'all', label: 'ทั้งหมด (24)' },
+                    { id: 'freshwater', label: 'น้ำจืด (8)' },
+                    { id: 'saltwater', label: 'น้ำเค็ม (16)' },
                   ].map((opt) => (
                     <button
                       key={opt.id}
@@ -748,6 +766,119 @@ export default function App() {
 
                     <div className="flex flex-wrap gap-1.5 border-t border-white/10 px-4 py-3">
                       {fish.habitats.map((h) => (
+                        <span
+                          key={h}
+                          className="font-mono-tech border border-white/12 bg-white/[0.03] px-2 py-0.5 text-[10px] text-zinc-300"
+                        >
+                          {h}
+                        </span>
+                      ))}
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </section>
+
+            {/* 12 Live Multi-Biome Bird Species */}
+            <section className="space-y-6">
+              <div className="flex flex-col justify-between gap-4 border-b border-white/12 pb-6 md:flex-row md:items-end">
+                <div>
+                  <p className="font-mono-tech text-xs tracking-[0.2em] text-amber-300 uppercase">
+                    LIVE IN-GAME · 12 SPECIES · 6 BLOCKBENCH ARCHETYPES · 8-STATE AI
+                  </p>
+                  <h2 className="font-display mt-1 flex items-center gap-2.5 text-3xl font-bold text-white">
+                    <Feather className="h-7 w-7 text-white" />
+                    นกป่า ทะเล และนกกลางคืน (12 ชนิด)
+                  </h2>
+                  <p className="mt-2 max-w-3xl text-sm text-zinc-400">
+                    เกาะบนต้นไม้จริง (สับต้นไม้แล้วแตกรังบินหนี!), ลงกระโดดจิกพื้นหญ้า, เป็ดลอยว่ายบนผิวน้ำ, นกอินทรี/อัลบาทรอสร่อนรับลมเทอร์มอลแบบเอียงปีก และนกฮูกตื่นออกบินเฉพาะตอนกลางคืน
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    { id: 'all', label: 'ทั้งหมด (12)' },
+                    { id: 'woodland', label: 'ป่า & ทุ่ง (4)' },
+                    { id: 'raptor', label: 'นักล่า & ผา (3)' },
+                    { id: 'water', label: 'ทะเล & น้ำ (4)' },
+                    { id: 'nocturnal', label: 'กลางคืน (1)' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setBirdFilter(opt.id)}
+                      className={`border px-3.5 py-1.5 text-xs font-medium transition ${
+                        birdFilter === opt.id
+                          ? 'border-white bg-white text-black'
+                          : 'border-white/15 bg-white/[0.04] text-zinc-300 hover:border-white/35 hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+                {filteredBirds.map((bird) => (
+                  <article
+                    key={bird.id}
+                    onClick={() => setSelectedFishId(bird.id)}
+                    className="hud-card group flex cursor-pointer flex-col justify-between overflow-hidden"
+                  >
+                    <div>
+                      <div className="relative aspect-[16/10] w-full overflow-hidden bg-zinc-950">
+                        <img
+                          src={bird.image}
+                          alt={`${bird.name} (${bird.nameTh})`}
+                          loading="lazy"
+                          className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-t from-[#0b0c10] via-black/15 to-transparent" />
+
+                        <div className="absolute top-3 right-3 left-3 flex items-center justify-between gap-2">
+                          <span
+                            className={`font-mono-tech border px-2 py-0.5 text-[10px] uppercase backdrop-blur ${
+                              bird.guild === 'nocturnal'
+                                ? 'border-amber-400/55 bg-amber-950/75 text-amber-200'
+                                : bird.guild === 'water'
+                                  ? 'border-sky-400/45 bg-sky-950/75 text-sky-200'
+                                  : 'border-emerald-400/45 bg-emerald-950/75 text-emerald-200'
+                            }`}
+                          >
+                            {bird.waterLabel}
+                          </span>
+                          <span className="font-mono-tech inline-flex items-center gap-1 border border-white/25 bg-black/75 px-2 py-0.5 text-[10px] text-white backdrop-blur transition group-hover:border-white group-hover:bg-white group-hover:text-black">
+                            <Box className="h-3 w-3" />
+                            ดูโมเดล 3D
+                          </span>
+                        </div>
+
+                        <div className="absolute right-4 bottom-2.5 left-4 flex items-end justify-between gap-2">
+                          <div>
+                            <h3 className="font-display text-lg font-bold text-white">
+                              {bird.name}
+                            </h3>
+                            <p className="text-xs text-zinc-300">{bird.nameTh}</p>
+                          </div>
+                          <span className="font-mono-tech border border-white/15 bg-black/70 px-2 py-0.5 text-[10px] text-zinc-200">
+                            {bird.sizeTier}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="space-y-3 p-4">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-mono-tech text-zinc-500">{bird.archetype}</span>
+                          <span className="font-mono-tech text-zinc-400">
+                            ฝูง {bird.schoolSize}
+                          </span>
+                        </div>
+                        <p className="text-sm leading-relaxed text-zinc-300">{bird.behavior}</p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5 border-t border-white/10 px-4 py-3">
+                      {bird.habitats.map((h) => (
                         <span
                           key={h}
                           className="font-mono-tech border border-white/12 bg-white/[0.03] px-2 py-0.5 text-[10px] text-zinc-300"

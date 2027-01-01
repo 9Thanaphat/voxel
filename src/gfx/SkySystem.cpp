@@ -202,19 +202,20 @@ void SkyCycle::rebuildRamps() noexcept {
     );
 }
 
-void SkyCycle::advance(f32 dt) noexcept {
+f32 SkyCycle::advance(f32 dt) noexcept {
     if (!autoTick_ || dt <= 0.0f) {
-        return;
+        return 0.0f;
     }
-    skipSeconds(dt);
+    return skipSeconds(dt);
 }
 
-void SkyCycle::skipSeconds(f32 deltaSec) noexcept {
+f32 SkyCycle::skipSeconds(f32 deltaSec) noexcept {
     const f32 total = settings_.totalTime();
     timeSec_ = std::fmod(timeSec_ + deltaSec, total);
     if (timeSec_ < 0.0f) {
         timeSec_ += total;
     }
+    return (total > 1e-4f) ? (deltaSec / total) : 0.0f;
 }
 
 void SkyCycle::toggleDayNight() noexcept {
@@ -228,8 +229,9 @@ void SkyCycle::toggleDayNight() noexcept {
     }
 }
 
-SkyFrameState SkyCycle::evaluate() const noexcept {
+SkyFrameState SkyCycle::evaluate(const SeasonFrameState& season) const noexcept {
     SkyFrameState s{};
+    s.season = season;
     const f32 pct = settings_.timePercent(timeSec_);
     s.timeOfDay01 = pct;
 
@@ -238,12 +240,12 @@ SkyFrameState SkyCycle::evaluate() const noexcept {
     }
     s.stopPositions = glm::vec4{0.38f, 0.47f, 0.61f, 1.0f};
 
-    // Orbit sun across sky with slight southern tilt so shadows sweep organically over mountains
+    // Orbit sun across sky with seasonal solar tilt (higher warm summer arc, lower crisp winter sun!)
     const f32 angle = settings_.time2Pi(timeSec_); // 0=sunrise, pi/2=noon, pi=sunset, 3pi/2=midnight
     const glm::vec3 rawSun{
         std::cos(angle) * 0.92f,
-        std::sin(angle),
-        0.38f,
+        std::sin(angle) + season.sunTiltOffset * 0.16f,
+        0.38f - season.sunTiltOffset * 0.45f,
     };
     s.sunDir = glm::normalize(rawSun);
 

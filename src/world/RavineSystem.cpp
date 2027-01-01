@@ -121,42 +121,94 @@ RavineSample RavineEvaluator::sampleColumn(
     const f32 inlandMask = smoothstep(0.11f, 0.24f, cont) * smoothstep(seaLevelY_ + 6.0f, seaLevelY_ + 18.0f, macroH);
 
     // -------------------------------------------------------------------------
-    // 1. WINDING TECTONIC CHASMS / RAVINES (28..74m deep, stepped ledges, natural bridges)
+    // 1. FINITE WINDING TECTONIC CHASMS / RAVINES (cell-anchored open fissures)
+    //    Uses a single-valued longitudinal meander vCenter(u) over finite length [-halfLen..+halfLen]
+    //    so fissures ALWAYS have natural tapered endpoints and NEVER curl into closed O-rings/donuts!
+    //    Natural stone bridges span 100% wall-to-wall across lateral width at fixed u stations
+    //    so bridges are ALWAYS anchored into both cliff faces (zero floating rock discs!).
     // -------------------------------------------------------------------------
     if (inlandMask > 0.05f && riverInfluence01 < 0.35f) {
-        // Macro envelope restricts ravines to dramatic spaced belts (~1 every 750-1000m),
-        // smoothly tapering completely to zero BEFORE reaching any river, stream, or lake valley!
-        const f32 regionMask = valueNoise2D(seed_ ^ 0xA101ULL, wx * 0.00088f, wz * 0.00088f);
-        const f32 activeEnv = smoothstep(0.57f, 0.72f, regionMask) * inlandMask * (1.0f - smoothstep(0.05f, 0.32f, riverInfluence01));
-        if (activeEnv > 0.03f) {
-            // Domain-warped winding tectonic fissure curve
-            const f32 warpX = fbm2D(seed_ ^ 0xB202ULL, wx * 0.0022f, wz * 0.0022f, 3) * 95.0f;
-            const f32 warpZ = fbm2D(seed_ ^ 0xB303ULL, wx * 0.0022f + 19.4f, wz * 0.0022f - 13.7f, 3) * 95.0f;
-            const f32 qx = wx + warpX;
-            const f32 qz = wz + warpZ;
+        const f32 riverFade = 1.0f - smoothstep(0.05f, 0.30f, riverInfluence01);
+        constexpr f32 kRavineCell = 780.0f;
+        const i32 baseCx = static_cast<i32>(std::floor(wx / kRavineCell));
+        const i32 baseCz = static_cast<i32>(std::floor(wz / kRavineCell));
 
-            const f32 fissureRaw = fbm2D(seed_ ^ 0xC404ULL, qx * 0.00145f, qz * 0.00145f, 2);
-            const f32 absF = std::abs(fissureRaw);
+        for (i32 dz = -1; dz <= 1; ++dz) {
+            for (i32 dx = -1; dx <= 1; ++dx) {
+                const i32 cx = baseCx + dx;
+                const i32 cz = baseCz + dz;
+                const u64 h = cellHash(seed_, cx, cz, 0xA101C404ULL);
+                if (hash01(h) > 0.36f) {
+                    continue; // ~36% of 780m inland cells host an open-ended tectonic fissure
+                }
 
-            // Variable half-width in fissure-noise units (~4.5..11.5m real-world half-width -> 9..23m wide)
-            const f32 widthVar = 0.0155f + 0.0145f * valueNoise2D(seed_ ^ 0xC505ULL, qx * 0.0045f, qz * 0.0045f);
-            const f32 halfBand = widthVar * (0.45f + 0.55f * activeEnv);
-            const f32 rimBand = halfBand * 1.48f;
+                const f32 centerX = (static_cast<f32>(cx) + 0.18f + 0.64f * hash01(splitMix64(h ^ 0x11ULL))) * kRavineCell;
+                const f32 centerZ = (static_cast<f32>(cz) + 0.18f + 0.64f * hash01(splitMix64(h ^ 0x22ULL))) * kRavineCell;
+                const f32 halfLen = 90.0f + 75.0f * hash01(splitMix64(h ^ 0x33ULL)); // 180..330m total fissure length
 
-            if (absF < rimBand) {
-                const f32 rimNorm = absF / std::max(rimBand, 1e-4f);
-                out.rimFactor01 = std::max(out.rimFactor01, 1.0f - smoothstep(0.55f, 1.0f, rimNorm));
-            }
+                const f32 maxBound = halfLen + 64.0f;
+                const f32 relX = wx - centerX;
+                const f32 relZ = wz - centerZ;
+                if (std::abs(relX) > maxBound || std::abs(relZ) > maxBound) {
+                    continue;
+                }
 
-            if (absF < halfBand) {
-                const f32 normDist = absF / std::max(halfBand, 1e-4f); // 0 = center, 1 = rim
-                // Steep canyon profile with slight flattening at the very bottom
-                const f32 depthProfile = std::pow(1.0f - normDist * normDist, 0.58f);
+                const f32 theta = hash01(splitMix64(h ^ 0x44ULL)) * 3.14159265f;
+                const f32 tx = std::cos(theta);
+                const f32 tz = std::sin(theta);
+                const f32 nx = -tz;
+                const f32 nz = tx;
+
+                const f32 u = relX * tx + relZ * tz;
+                const f32 v = relX * nx + relZ * nz;
+                if (std::abs(u) > halfLen + 12.0f) {
+                    continue;
+                }
+
+                // Smoothly taper width & depth down to 0 at both fissure endpoints (open-ended scar!)
+                const f32 absS = std::abs(u) / halfLen;
+                const f32 endTaper = 1.0f - smoothstep(0.72f, 1.0f, absS);
+                const f32 activeEnv = endTaper * inlandMask * riverFade;
+                if (activeEnv <= 0.03f) {
+                    continue;
+                }
+
+                // Single-valued S-curve meander along u (mathematically impossible to self-loop!)
+                const f32 s = std::clamp(u / halfLen, -1.0f, 1.0f);
+                const f32 amp1  = 14.0f + 18.0f * hash01(splitMix64(h ^ 0x55ULL));
+                const f32 freq1 = 1.9f  + 1.4f  * hash01(splitMix64(h ^ 0x66ULL));
+                const f32 ph1   = hash01(splitMix64(h ^ 0x77ULL)) * 6.2831853f;
+                const f32 amp2  = 5.0f  + 8.0f  * hash01(splitMix64(h ^ 0x88ULL));
+                const f32 freq2 = 4.3f  + 2.8f  * hash01(splitMix64(h ^ 0x99ULL));
+                const f32 ph2   = hash01(splitMix64(h ^ 0xAAULL)) * 6.2831853f;
+
+                const f32 vCenter = amp1 * std::sin(s * freq1 + ph1) + amp2 * std::sin(s * freq2 + ph2);
+                const f32 dvdu = (amp1 * freq1 * std::cos(s * freq1 + ph1) +
+                                  amp2 * freq2 * std::cos(s * freq2 + ph2)) / halfLen;
+                const f32 wallJit = fbm2D(seed_ ^ 0xB202ULL, wx * 0.032f, wz * 0.032f, 2) * 2.2f;
+                const f32 perpDist = std::abs(v - vCenter + wallJit) / std::sqrt(1.0f + dvdu * dvdu);
+
+                // Variable half-width: ~5.2..11.0m -> 10.4..22m wide canyon, pinching cleanly at ends
+                const f32 widthVar = 5.2f + 5.8f * valueNoise2D(seed_ ^ 0xC505ULL, wx * 0.012f, wz * 0.012f);
+                const f32 halfW = widthVar * (0.30f + 0.70f * activeEnv);
+                const f32 rimW = halfW * 1.48f;
+
+                if (perpDist < rimW) {
+                    const f32 rimNorm = perpDist / std::max(rimW, 1e-4f);
+                    out.rimFactor01 = std::max(out.rimFactor01, 1.0f - smoothstep(0.55f, 1.0f, rimNorm));
+                }
+
+                if (perpDist >= halfW) {
+                    continue;
+                }
+
+                const f32 normDist = perpDist / std::max(halfW, 1e-4f); // 0 = center, 1 = rim
+                const f32 depthProfile = std::pow(1.0f - normDist * normDist, 0.56f);
 
                 // Depth scales from 28m in lowlands up to 74m in highlands/mountains
-                const f32 depthNoise = valueNoise2D(seed_ ^ 0xD606ULL, qx * 0.0032f, qz * 0.0032f);
+                const f32 depthNoise = valueNoise2D(seed_ ^ 0xD606ULL, wx * 0.008f, wz * 0.008f);
                 const f32 elevBonus = std::clamp((macroH - seaLevelY_ - 14.0f) * 0.34f, 0.0f, 30.0f);
-                const f32 maxDepth = (28.0f + depthNoise * 18.0f + elevBonus) * (0.62f + 0.38f * activeEnv);
+                const f32 maxDepth = (28.0f + depthNoise * 18.0f + elevBonus) * (0.30f + 0.70f * activeEnv);
                 const f32 rawCarve = maxDepth * depthProfile;
 
                 // Subtle geological ledge quantization along ravine walls (every ~12m)
@@ -165,28 +217,48 @@ RavineSample RavineEvaluator::sampleColumn(
                 const f32 ledgeShelf = smoothstep(0.18f, 0.42f, ledgeFrac) * (1.0f - smoothstep(0.42f, 0.68f, ledgeFrac));
                 const f32 carveDepth = std::max(0.0f, rawCarve - ledgeShelf * 1.6f * smoothstep(0.35f, 0.85f, normDist));
 
-                if (carveDepth > 2.0f) {
+                // Wall-to-wall Natural Stone Arch Bridge anchored cleanly into BOTH cliff rims!
+                bool hasBridge = false;
+                f32 bTopY = macroH;
+                f32 bBotY = macroH - 4.0f;
+                if (maxDepth > 22.0f && endTaper > 0.72f) {
+                    const f32 edgeWob = signedNoise2D(seed_ ^ 0xE707ULL, wx * 0.14f, wz * 0.14f) * 1.1f;
+                    auto testBridge = [&](f32 uBridge, f32 halfSpanU) noexcept {
+                        const f32 du = std::abs(u - uBridge);
+                        if (du < halfSpanU + edgeWob) {
+                            const f32 uNorm = std::clamp(du / std::max(halfSpanU, 1.0f), 0.0f, 1.0f);
+                            const f32 sag = (1.0f - normDist * normDist) * 1.4f;
+                            // Arch deck thickens solidly into cliff piers near normDist -> 1.0
+                            const f32 archThick = 4.0f + 5.5f * (normDist * normDist) + (1.0f - uNorm * uNorm) * 1.2f;
+                            hasBridge = true;
+                            bTopY = macroH - sag * 0.35f;
+                            bBotY = bTopY - archThick;
+                        }
+                    };
+                    if (hash01(splitMix64(h ^ 0xBB01ULL)) < 0.68f) {
+                        const f32 uB1 = (-0.28f + 0.56f * hash01(splitMix64(h ^ 0xBB02ULL))) * halfLen;
+                        const f32 span1 = 4.5f + 2.8f * hash01(splitMix64(h ^ 0xBB03ULL));
+                        testBridge(uB1, span1);
+                    }
+                    if (!hasBridge && halfLen > 120.0f && hash01(splitMix64(h ^ 0xCC01ULL)) < 0.28f) {
+                        const f32 uB2 = (0.36f + 0.16f * hash01(splitMix64(h ^ 0xCC02ULL))) * halfLen;
+                        const f32 span2 = 4.2f + 2.4f * hash01(splitMix64(h ^ 0xCC03ULL));
+                        testBridge(uB2, span2);
+                    }
+                }
+
+                if ((carveDepth > 2.0f || hasBridge) && carveDepth >= out.carveDepth) {
                     out.inRavine = true;
                     out.carveDepth = carveDepth;
                     out.floorY = macroH - carveDepth;
                     out.centerDistNorm = normDist;
                     out.wallFactor01 = smoothstep(0.18f, 0.88f, normDist);
-
-                    // Natural Stone Bridges: ~12% along fissure length where depth is deep enough (> 22m)
-                    if (maxDepth > 22.0f) {
-                        const f32 bridgeSignal = valueNoise2D(seed_ ^ 0xE707ULL, qx * 0.0135f, qz * 0.0135f);
-                        if (bridgeSignal > 0.815f) {
-                            const f32 archSpan = smoothstep(0.815f, 0.865f, bridgeSignal);
-                            const f32 archThick = 4.2f + archSpan * 3.4f;
-                            const f32 sag = (1.0f - normDist * normDist) * 2.2f;
-                            out.hasNaturalBridge = true;
-                            out.bridgeTopY = macroH - sag * 0.35f;
-                            out.bridgeBottomY = out.bridgeTopY - archThick;
-                        }
-                    }
+                    out.hasNaturalBridge = hasBridge;
+                    out.bridgeTopY = bTopY;
+                    out.bridgeBottomY = bBotY;
 
                     // Chasm floor subterranean stream/pool if bottom drops low enough
-                    const f32 waterNoise = valueNoise2D(seed_ ^ 0xF808ULL, qx * 0.0028f, qz * 0.0028f);
+                    const f32 waterNoise = valueNoise2D(seed_ ^ 0xF808ULL, wx * 0.008f, wz * 0.008f);
                     if (out.floorY < seaLevelY_ + 8.0f && normDist < 0.56f && waterNoise > 0.36f) {
                         const f32 baseWaterY = std::max(macroH - maxDepth + 2.4f, seaLevelY_ - 22.0f);
                         if (baseWaterY > out.floorY + 0.45f) {

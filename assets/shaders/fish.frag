@@ -4,6 +4,7 @@ in vec3 v_WorldPos;
 in vec3 v_Normal;
 in vec2 v_Uv;
 in float v_Layer;
+in float v_Biolum;
 
 layout(binding = 3) uniform sampler2DArray u_FishArray;
 layout(binding = 4) uniform sampler2DShadow u_ShadowMap;
@@ -81,6 +82,13 @@ void main() {
 
     vec3 lit = tex.rgb * (hemiAmb + u_SunColor * (nDotL * sunVis * 0.92 + caustic * sunVis))
              + u_SunColor * spec;
+
+    // Soft cyan photophore bioluminescence for deep-sea Abyssal Lanternfish!
+    if (v_Biolum > 0.5) {
+        float cyanSpot = smoothstep(0.62, 0.90, tex.b) * smoothstep(0.48, 0.85, tex.g);
+        float pulse = 0.85 + 0.25 * sin(u_TimeSec * 3.1 + v_WorldPos.x * 0.7 + v_WorldPos.z * 0.7);
+        lit += vec3(0.22, 0.95, 1.00) * cyanSpot * (1.35 * pulse);
+    }
 
     // Local point lights (torches/campfires near shore)
     int cnt = min(u_PointLightCount, 8);

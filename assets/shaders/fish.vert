@@ -7,7 +7,7 @@ layout(location = 2) in vec2 a_Uv;
 // Per-instance attributes (48 bytes = FishRenderInstance)
 layout(location = 3) in vec4 a_WorldPosScale;      // xyz = world pos, w = uniform scale
 layout(location = 4) in vec4 a_YawPitchPhaseSpeed; // x = yawRad, y = pitchRad, z = wagPhase, w = wagSpeedMul
-layout(location = 5) in vec4 a_SpeciesWagFlags;    // x = texLayer (0..11), y = wagAmp, z = flatVertMode, w = halfLen
+layout(location = 5) in vec4 a_SpeciesWagFlags;    // x = texLayer (0..23), y = wagAmp, z = animMode (0..3), w = halfLen
 
 uniform mat4 u_ViewProj;
 
@@ -15,6 +15,7 @@ out vec3 v_WorldPos;
 out vec3 v_Normal;
 out vec2 v_Uv;
 out float v_Layer;
+out float v_Biolum;
 
 void main() {
     vec3 worldCenter = a_WorldPosScale.xyz;
@@ -24,7 +25,7 @@ void main() {
     float wagPhase = a_YawPitchPhaseSpeed.z;
     float texLayer = a_SpeciesWagFlags.x;
     float wagAmp = a_SpeciesWagFlags.y;
-    float flatVertMode = a_SpeciesWagFlags.z;
+    float animMode = a_SpeciesWagFlags.z;
     float halfLen = max(a_SpeciesWagFlags.w, 0.10);
 
     vec3 local = a_Pos * scale;
@@ -36,11 +37,16 @@ void main() {
     float waveK = 4.6 / max(scaledHalf, 0.10);
     float wag = sin(wagPhase - local.z * waveK) * (wagAmp * scale) * bendW;
 
-    if (flatVertMode > 0.5) {
-        // Sand Flounder vertical undulating glide!
+    if (animMode > 0.5 && animMode < 1.5) {
+        // Mode 1: Sand Flounder vertical undulating glide!
         local.y += wag * 0.85;
+    } else if (animMode >= 1.5 && animMode < 2.5) {
+        // Mode 2: Spotted Eagle Ray graceful sinusoidal wing-flapping + gentle whip-tail wave!
+        float wingT = clamp(abs(local.x) / max(scaledHalf * 0.85, 0.10), 0.0, 1.0);
+        float flap = sin(wagPhase - wingT * 1.55 - local.z * 2.0) * (wagAmp * scale) * (wingT * wingT);
+        local.y += flap + wag * 0.18;
     } else {
-        // Classic lateral fish tail-swish + tiny subtle nose yaw counter-balance
+        // Mode 0 & 3: Classic lateral fish tail-swish
         local.x += wag;
     }
 
@@ -74,6 +80,7 @@ void main() {
     v_Normal = worldNormal;
     v_Uv = a_Uv;
     v_Layer = texLayer;
+    v_Biolum = (animMode >= 2.5) ? 1.0 : 0.0;
 
     gl_Position = u_ViewProj * vec4(worldPos, 1.0);
 }

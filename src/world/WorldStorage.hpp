@@ -64,6 +64,8 @@ struct WorldMetadata {
     f32 yawDeg = -45.0f;
     f32 pitchDeg = -8.0f;
     f32 timeOfDay01 = 0.25f;
+    f32 seasonDay = 3.84f; // Starts in Mid-Early Spring (Day 4/12, full Sakura bloom!)
+    i32 seasonYear = 1;
     f32 health = 100.0f;
     f32 hunger = 100.0f;
 

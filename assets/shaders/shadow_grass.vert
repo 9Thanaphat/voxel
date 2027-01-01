@@ -46,31 +46,35 @@ void main() {
     if (waterW >= 2.85) {
         vec2 rawFlow = a_WaterFlow.xy;
         float flowSpd = length(rawFlow);
-        vec2 flowDir = (flowSpd > 0.03) ? (rawFlow / flowSpd) : vec2(cos(phase + basePos.x * 0.13), sin(phase + basePos.z * 0.13));
+        vec2 driftDir = vec2(0.85, 0.52);
+        float flowBlend = smoothstep(0.02, 0.14, flowSpd);
+        vec2 flowDir = normalize(mix(driftDir, (flowSpd > 1e-4) ? (rawFlow / flowSpd) : driftDir, flowBlend));
         vec2 flowPerp = vec2(-flowDir.y, flowDir.x);
+        float effSpd = mix(0.45, flowSpd, flowBlend);
         float worldY = basePos.y + a_Pos.y * height;
-        float kPhase = worldY * 0.85 - u_TimeSec * (1.35 + min(flowSpd, 1.5) * 0.65) + phase;
-        bendXZ = flowDir * (sin(kPhase) * 0.24 * distScale) + flowPerp * (cos(kPhase * 0.72 + 1.3) * 0.16 * distScale);
+        float kPhase = dot(basePos.xz, flowDir) * 0.18 + worldY * 0.65 - u_TimeSec * (1.35 + min(effSpd, 1.8) * 0.70) + 0.25 * sin(phase);
+        float steadyLean = (0.30 + 0.28 * (1.0 - exp(-effSpd * 1.1))) * distScale;
+        bendXZ = flowDir * (steadyLean + sin(kPhase) * 0.22 * distScale) + flowPerp * (cos(kPhase * 0.72 + 1.1) * 0.07 * distScale);
     } else if (waterW >= 1.90) {
         bendXZ = vec2(0.0);
     } else if (waterW > 0.01) {
         vec2 rawFlow = a_WaterFlow.xy;
         float flowSpd = length(rawFlow);
-        vec2 flowDir = (flowSpd > 0.03)
-            ? (rawFlow / flowSpd)
-            : vec2(cos(phase * 1.3 + basePos.x * 0.17), sin(phase * 1.3 + basePos.z * 0.17));
+        vec2 driftDir = vec2(0.85, 0.52);
+        float flowBlend = smoothstep(0.02, 0.14, flowSpd);
+        vec2 flowDir = normalize(mix(driftDir, (flowSpd > 1e-4) ? (rawFlow / flowSpd) : driftDir, flowBlend));
         vec2 flowPerp = vec2(-flowDir.y, flowDir.x);
-        float effSpd = max(flowSpd, 0.18);
-        float flowNorm = clamp(effSpd / 1.35, 0.16, 2.45);
-        float stalkCurve = a_Pos.y * (0.35 + 0.65 * a_Pos.y);
-        float downstreamLean = (0.14 + 0.36 * height) * (1.0 - exp(-flowSpd * 0.95)) * tipW * distScale;
-        float waveRate = 1.65 + effSpd * 1.80;
-        float cPhase = dot(basePos.xz, flowDir) * 0.48 - u_TimeSec * waveRate + phase;
-        float frondWave = sin(cPhase - a_Pos.y * 2.7);
-        float eddyWave = cos(cPhase * 0.78 + a_Pos.y * 1.9 + 1.1);
-        float oscAmp = (0.095 + 0.135 * height) * flowNorm * stalkCurve * distScale;
-        vec2 waterBendXZ = flowDir * (downstreamLean + frondWave * oscAmp * 0.78)
-                         + flowPerp * (eddyWave * oscAmp * 0.68);
+        float effSpd = mix(0.45, flowSpd, flowBlend);
+        float flowNorm = clamp(effSpd / 1.15, 0.28, 2.35);
+        float stalkCurve = a_Pos.y * (0.38 + 0.62 * a_Pos.y);
+        float downstreamLean = (0.26 + 0.44 * height) * (1.0 - exp(-effSpd * 1.25)) * stalkCurve * distScale;
+        float waveRate = 1.55 + effSpd * 1.75;
+        float cPhase = dot(basePos.xz, flowDir) * 0.34 - u_TimeSec * waveRate + 0.22 * sin(phase);
+        float frondWave = sin(cPhase - a_Pos.y * 2.2);
+        float eddyWave = cos(cPhase * 0.78 + a_Pos.y * 1.6 + 1.1);
+        float oscAmp = (0.075 + 0.115 * height) * flowNorm * stalkCurve * distScale;
+        vec2 waterBendXZ = flowDir * (downstreamLean + frondWave * oscAmp * 0.85)
+                         + flowPerp * (eddyWave * oscAmp * 0.22);
         bendXZ = mix(airBendXZ, waterBendXZ, clamp(waterW, 0.0, 1.0));
     }
     local.x += bendXZ.x;

@@ -18,7 +18,7 @@ struct WaterVertex {
     f32 depth = 1.0f;
     f32 foam = 0.0f;         // [0..1] whitewater foam on rapids & waterfalls
     glm::vec3 waterTint{0.13f, 0.21f, 0.19f};
-    // Ocean wave metadata: xy = shoreDirXZ (pointing INTO beach), z = oceanExposure [0..1], w = shoreProximity [0..1]
+    // Ocean wave metadata: xy = smooth macro shoreDirXZ (pointing INTO beach), z = oceanExposure [0..1], w = signedMacroDepth (>0 sea, <0 beach)
     glm::vec4 oceanWaveMeta{0.0f, 0.0f, 0.0f, 0.0f};
 };
 

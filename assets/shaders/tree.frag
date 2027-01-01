@@ -23,6 +23,7 @@ uniform float u_FogStart;
 uniform float u_FogEnd;
 uniform int u_IsFoliage;
 uniform vec4 u_PlayerBendPos; // xyz = player torso world pos, w = bush parting radius (m)
+uniform vec4 u_SeasonParams;  // x=sakuraBloom, y=autumnColor, z=leafDrop, w=winterFrost
 uniform int u_PointLightCount;
 uniform vec4 u_PointLightPosRadius[8];
 uniform vec4 u_PointLightColor[8];
@@ -157,6 +158,12 @@ void main() {
             bark = mix(bark, vec3(0.18, 0.16, 0.15), darkBand * 0.84);
         }
         baseColor = bark * v_Shade;
+        // Delicate winter frost/snow accumulation on upward-facing winter branches!
+        if (u_SeasonParams.w > 0.02 && n.y > 0.46) {
+            float frostN = valueNoise(v_WorldPos.xz * 0.45 + v_WorldPos.y * 0.25);
+            float snowCap = smoothstep(0.46, 0.84, n.y) * u_SeasonParams.w * smoothstep(0.25, 0.72, frostN);
+            baseColor = mix(baseColor, vec3(0.88, 0.92, 0.96), snowCap * 0.72);
+        }
     } else {
         // Camera-proximity & TPS line-of-sight see-through fade when standing inside leaves/bushes!
         float foliageOpacity = smoothstep(0.55, 2.35, dist);
@@ -197,6 +204,12 @@ void main() {
         vec3 deepLeaf = v_Color * vec3(0.46, 0.54, 0.60);
         vec3 brightLeaf = v_Color * vec3(1.18, 1.14, 0.92);
         baseColor = mix(deepLeaf, brightLeaf, qLeaf) * v_Shade;
+        // Winter snow dusting on top-facing evergreen conifers (Pine, Redwood, Cypress -> v_Layer > 0.5)
+        if (u_SeasonParams.w > 0.02 && v_Layer > 0.5 && n.y > 0.30) {
+            float fPatch = valueNoise(v_WorldPos.xz * 0.32 + v_WorldPos.y * 0.18);
+            float pineSnow = smoothstep(0.30, 0.76, n.y) * u_SeasonParams.w * mix(0.55, 1.0, fPatch);
+            baseColor = mix(baseColor, vec3(0.90, 0.93, 0.97), pineSnow * 0.78);
+        }
     }
 
     float rawDot = dot(n, sunDir);

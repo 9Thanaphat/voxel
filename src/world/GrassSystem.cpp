@@ -22,6 +22,11 @@ constexpr f32 kTwoPi = 6.28318530717958647692f;
     return static_cast<f32>(state & 0xFFFFFFU) / static_cast<f32>(0x1000000U);
 }
 
+[[nodiscard]] inline f32 smooth01(f32 e0, f32 e1, f32 x) noexcept {
+    const f32 t = std::clamp((x - e0) / std::max(e1 - e0, 1e-5f), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
 [[nodiscard]] inline f32 valueNoise2D(u64 seed, f32 x, f32 z) noexcept {
     const i32 xi = static_cast<i32>(std::floor(x));
     const i32 zi = static_cast<i32>(std::floor(z));
@@ -190,8 +195,10 @@ ColumnGrassResult generateColumnGrass(
                         continue;
                     }
 
-                    // 1S-c. Warm/Temperate Coral Reef Gardens (Staghorn, Elkhorn, Sea Fan, Fire, Organ Pipe, Anemone!)
-                    const bool inReefZone = (temp > 0.36f && waterDepth >= 1.35f && waterDepth <= 15.5f && reefPatch > 0.45f);
+                    // 1S-c. Warm/Temperate Offshore Coral Reef Gardens (STRICTLY past the sandy beach surf zone >= 3.8m deep!)
+                    const bool inReefZone = (biome != BiomeId::Beach && temp > 0.36f &&
+                                             actualClearance >= 3.20f && waterDepth >= 3.80f && waterDepth <= 15.5f &&
+                                             reefPatch > 0.45f);
                     if (inReefZone) {
                         const f32 reefIntensity = std::clamp((reefPatch - 0.45f) / 0.34f, 0.0f, 1.0f);
                         const f32 coralChance = 0.28f * reefIntensity;
@@ -278,12 +285,15 @@ ColumnGrassResult generateColumnGrass(
                         }
                     }
 
-                    // 1S-e. Shallow Seagrass Meadows, Sea Lettuce, Red Seaweed (Dulse) & Coastal Bladderwrack!
-                    if (waterDepth <= 14.0f) {
-                        const bool isRocky = (biome == BiomeId::RockyCoast || bedBlock == BlockId::Basalt ||
-                                              bedBlock == BlockId::Slate || bedBlock == BlockId::Stone || bedBlock == BlockId::Gravel);
+                    // 1S-e. Offshore Seagrass Meadows, Sea Lettuce, Red Seaweed & Rocky-Coast Bladderwrack
+                    //       Keep shallow sandy beach surf zones (< 3.2m) clean rippled sand (no seagrass right in breaking surf!)
+                    const bool isRocky = (biome == BiomeId::RockyCoast || bedBlock == BlockId::Basalt ||
+                                          bedBlock == BlockId::Slate || bedBlock == BlockId::Stone || bedBlock == BlockId::Gravel);
+                    const f32 minFloraDepth = isRocky ? 2.10f : 3.25f;
+                    if (biome != BiomeId::Beach && waterDepth >= minFloraDepth && waterDepth <= 14.0f) {
+                        const f32 surfFade = smooth01(minFloraDepth, minFloraDepth + 2.0f, waterDepth);
                         const f32 clump = std::clamp(meadowPatch * 1.65f - 0.42f, 0.0f, 1.0f);
-                        const f32 chance = (isRocky ? 0.22f : 0.28f) * clump;
+                        const f32 chance = (isRocky ? 0.22f : 0.28f) * clump * surfFade;
                         if (next01(rng) < chance) {
                             const f32 ox = 0.16f + next01(rng) * 0.68f;
                             const f32 oz = 0.16f + next01(rng) * 0.68f;
@@ -628,40 +638,65 @@ ColumnGrassResult generateColumnGrass(
             }
 
             const f32 curv = column.curvature[idx];
+            const f32 temp = column.temperature[idx];
+            const f32 weird = column.weirdness[idx];
+            const f32 elevF = column.surfaceFloatY[idx];
             const f32 meadowFactor = 1.0f - forest;
             const f32 slopeFade = 1.0f - std::clamp((slope - 0.58f) / 0.38f, 0.0f, 0.72f);
-            f32 baseChance = (0.46f + meadowFactor * 0.36f + patch * 0.20f) * slopeFade;
-            if (biome == BiomeId::Swamp) {
-                // Keep dry swamp floor open with muddy paths, moss, and scattered wetland tufts
-                baseChance = (0.22f + patch * 0.22f) * slopeFade;
-            } else if (biome == BiomeId::Taiga || biome == BiomeId::RedwoodForest) {
-                // Keep boreal & redwood forest floors clean so dark Podzol/ForestLitter & mossy boulders shine through!
-                baseChance = (0.18f + patch * 0.24f) * slopeFade;
-            } else if (biome == BiomeId::HighlandMoor) {
-                // Rugged moorland heather tufts (sparser on rocky convex crests!)
-                const f32 rockThin = (curv > 0.22f) ? 0.35f : 1.0f;
-                baseChance = (0.34f + patch * 0.24f) * slopeFade * rockThin;
-            } else if (biome == BiomeId::RockyCoast) {
-                baseChance = (slope < 0.52f) ? (0.20f + patch * 0.16f) : 0.0f;
-            } else if (biome == BiomeId::FlowerValley) {
-                baseChance = (0.64f + patch * 0.28f) * slopeFade;
-            } else if (biome == BiomeId::AutumnForest) {
-                baseChance = (0.34f + patch * 0.22f) * slopeFade;
-            } else if (biome == BiomeId::AlpineTundra) {
-                baseChance *= 0.42f;
-            } else if (biome == BiomeId::Swamp) {
-                baseChance = (0.54f + patch * 0.26f) * slopeFade;
-            } else if (biome == BiomeId::Savanna) {
-                baseChance = (0.48f + patch * 0.24f) * slopeFade;
-            }
+
+            // Continuous Climate-Space Ecotone Weights:
+            // Eliminates harsh 1-block grass height / density / species walls at biome boundaries!
+            const f32 coolW     = 1.0f - smooth01(0.28f, 0.44f, temp);
+            const f32 elevCoolW = smooth01(60.0f, 82.0f, elevF);
+            const f32 redwoodW  = smooth01(0.50f, 0.68f, moist) * smooth01(0.30f, 0.52f, forest);
+            const f32 coniferW  = std::clamp(std::max({coolW, elevCoolW, redwoodW}), 0.0f, 1.0f);
+
+            const f32 moorW = smooth01(38.0f, 56.0f, elevF) * (1.0f - smooth01(0.42f, 0.58f, moist)) *
+                              (1.0f - smooth01(0.38f, 0.56f, forest));
+            const f32 tundraW = smooth01(98.0f, 118.0f, elevF) * (1.0f - smooth01(0.40f, 0.56f, temp));
+            const f32 alpineShortW = std::clamp(std::max(moorW, tundraW), 0.0f, 1.0f);
+
+            const f32 swampW = (1.0f - smooth01(3.0f, 14.0f, elevF)) *
+                               smooth01(0.58f, 0.74f, moist) * smooth01(0.24f, 0.36f, temp);
+            const f32 flowerW = smooth01(0.18f, 0.36f, weird) *
+                                smooth01(0.32f, 0.42f, temp) * (1.0f - smooth01(0.56f, 0.68f, temp)) *
+                                smooth01(0.38f, 0.50f, moist) * (1.0f - smooth01(48.0f, 66.0f, elevF));
+            const f32 autumnW = smooth01(-0.14f, -0.32f, weird) *
+                                (1.0f - smooth01(0.50f, 0.62f, temp)) *
+                                smooth01(0.34f, 0.48f, moist) * smooth01(0.28f, 0.46f, forest);
+            const f32 aridW = smooth01(0.50f, 0.65f, temp) * (1.0f - smooth01(0.24f, 0.40f, moist));
+            const f32 snowW = std::max(
+                smooth01(138.0f, 154.0f, elevF),
+                smooth01(110.0f, 126.0f, elevF) * (1.0f - smooth01(0.20f, 0.30f, temp)));
+            const f32 coastFade = (biome == BiomeId::RockyCoast) ? (1.0f - smooth01(0.40f, 0.56f, slope)) : 1.0f;
+
+            // Smoothly interpolated grass density across all biome transitions (no sharp density cliff!)
+            const f32 meadowChance  = 0.46f + meadowFactor * 0.34f + patch * 0.20f;
+            const f32 coniferChance = 0.20f + patch * 0.24f;
+            const f32 swampChance   = 0.24f + patch * 0.22f;
+            const f32 rockThin      = 1.0f - smooth01(0.18f, 0.34f, curv) * 0.60f * moorW;
+            f32 baseChance = meadowChance;
+            baseChance = baseChance + (coniferChance - baseChance) * coniferW;
+            baseChance = baseChance + (swampChance - baseChance) * swampW;
+            baseChance = baseChance + ((0.32f + patch * 0.22f) - baseChance) * alpineShortW;
+            baseChance = baseChance + ((0.64f + patch * 0.26f) - baseChance) * flowerW;
+            baseChance = baseChance + ((0.36f + patch * 0.22f) - baseChance) * (autumnW * 0.65f);
+            baseChance *= slopeFade * rockThin * coastFade * (1.0f - aridW * 0.85f) * (1.0f - snowW);
 
             if (next01(rng) > baseChance) {
                 continue;
             }
 
-            // Place 1 tuft normally, or 2 overlapping tufts in dense sunlit meadows & flower valleys!
-            const bool lushCarpetBiome = (biome == BiomeId::Meadow || biome == BiomeId::FlowerValley);
-            const i32 tuftCount = (lushCarpetBiome && meadowFactor > 0.48f && patch > 0.42f && next01(rng) < 0.44f) ? 2 : 1;
+            // Open sunlit meadow factor (0 deep inside conifer/alpine/swamp -> 1 in open warm meadow)
+            const f32 openMeadowW = std::clamp(
+                (1.0f - coniferW) * (1.0f - alpineShortW) * (1.0f - swampW * 0.72f) *
+                (1.0f - aridW * 0.65f) * (1.0f - forest * 0.45f),
+                0.0f,
+                1.0f);
+
+            // Place 1 tuft normally, or 2 overlapping tufts smoothly in open sunlit meadows & flower valleys!
+            const f32 doubleChance = 0.44f * smooth01(0.35f, 0.78f, openMeadowW + flowerW * 0.4f);
+            const i32 tuftCount = (patch > 0.42f && next01(rng) < doubleChance) ? 2 : 1;
 
             for (i32 t = 0; t < tuftCount; ++t) {
                 const f32 ox = 0.16f + next01(rng) * 0.68f;
@@ -674,45 +709,48 @@ ColumnGrassResult generateColumnGrass(
                 f32 layer = 0.0f;
                 bool isTall = false;
 
-                if (biome == BiomeId::FlowerValley && next01(rng) < 0.44f) {
-                    // Rich colorful wildflower clusters!
+                const f32 flowerProb = 0.44f * flowerW;
+                // Tall grass probability AND height ramp smoothly with openMeadowW so grass never forms a hard cliff wall!
+                const f32 tallProb = std::clamp(
+                    (0.24f + tallPatch * 0.34f + meadowFactor * 0.16f + moist * 0.10f) *
+                    smooth01(0.08f, 0.75f, openMeadowW),
+                    0.0f,
+                    0.72f);
+
+                if (flowerProb > 0.02f && next01(rng) < flowerProb) {
                     layer = 7.0f;
-                    height = 0.72f + next01(rng) * 0.42f;
-                    widthScale = 0.92f + next01(rng) * 0.30f;
-                } else if (biome == BiomeId::Taiga || biome == BiomeId::RedwoodForest) {
-                    // Low woodland ferns & moss tufts (NEVER wall-to-wall tall meadow grass in pine forests!)
-                    layer = (next01(rng) < 0.76f) ? 1.0f : 0.0f;
-                    height = 0.56f + next01(rng) * 0.42f;
-                    widthScale = 0.90f + next01(rng) * 0.34f;
-                } else if (biome == BiomeId::HighlandMoor || biome == BiomeId::AlpineTundra || biome == BiomeId::RockyCoast) {
-                    // Short wind-swept heather & moor grass
-                    layer = (next01(rng) < 0.68f) ? 0.0f : 1.0f;
-                    height = 0.46f + next01(rng) * 0.42f;
-                    widthScale = 0.84f + next01(rng) * 0.28f;
+                    height = 0.66f + 0.14f * flowerW + next01(rng) * 0.38f;
+                    widthScale = 0.90f + next01(rng) * 0.30f;
+                } else if (next01(rng) < tallProb) {
+                    isTall = true;
+                    // Height smoothly ramps from ~0.82m along forest ecotones up to ~1.98m in full open meadows!
+                    const f32 tallEase = smooth01(0.10f, 0.88f, openMeadowW);
+                    height = (0.78f + 0.64f * tallEase) + next01(rng) * (0.34f + 0.24f * tallEase);
+                    widthScale = 0.88f + 0.08f * tallEase + next01(rng) * 0.30f;
+                    layer = (forest > 0.48f || moist > 0.66f) ? 3.0f : 2.0f;
                 } else {
-                    const f32 tallProb = std::clamp(
-                        0.26f + tallPatch * 0.32f + meadowFactor * 0.16f + moist * 0.12f,
-                        0.18f,
-                        0.72f);
-                    isTall = (next01(rng) < tallProb);
-                    if (isTall) {
-                        height = 1.42f + next01(rng) * 0.58f;
-                        widthScale = 0.96f + next01(rng) * 0.32f;
-                        layer = (forest > 0.48f || moist > 0.66f) ? 3.0f : 2.0f;
-                    } else {
-                        height = 0.66f + next01(rng) * 0.36f;
-                        widthScale = 0.86f + next01(rng) * 0.28f;
-                        layer = (forest > 0.44f && next01(rng) < 0.68f) ? 1.0f : 0.0f;
-                    }
+                    // Short understory blends continuously between woodland ferns (layer 1) and short grass (layer 0)
+                    const f32 fernProb = std::clamp(
+                        0.10f + coniferW * 0.68f + smooth01(0.35f, 0.68f, forest) * 0.45f - alpineShortW * 0.42f,
+                        0.06f,
+                        0.82f);
+                    layer = (next01(rng) < fernProb) ? 1.0f : 0.0f;
+                    const f32 baseShortH = 0.66f - 0.10f * coniferW - 0.18f * alpineShortW;
+                    height = baseShortH + next01(rng) * 0.38f;
+                    widthScale = 0.86f + 0.04f * coniferW + next01(rng) * 0.28f;
                 }
 
-                // Subtle naturalistic per-tuft color variation
+                // Subtle naturalistic per-tuft color variation blended continuously across ecotones
                 const f32 hueRoll = next01(rng);
                 glm::vec3 tint = baseTint;
-                if (biome == BiomeId::AutumnForest && hueRoll < 0.24f) {
-                    tint = glm::vec3{0.66f, 0.42f, 0.20f}; // Warm fallen-leaf russet understory
-                } else if (biome == BiomeId::HighlandMoor && hueRoll < 0.22f) {
-                    tint = (hueRoll < 0.10f) ? glm::vec3{0.52f, 0.36f, 0.42f} : glm::vec3{0.56f, 0.38f, 0.24f};
+                if (autumnW > 0.12f && hueRoll < 0.24f * autumnW) {
+                    const glm::vec3 russet{0.66f, 0.42f, 0.20f};
+                    tint = tint + (russet - tint) * smooth01(0.12f, 0.72f, autumnW);
+                } else if (moorW > 0.12f && hueRoll < 0.22f * moorW) {
+                    const glm::vec3 heather = (hueRoll < 0.10f * moorW)
+                        ? glm::vec3{0.52f, 0.36f, 0.42f}
+                        : glm::vec3{0.56f, 0.38f, 0.24f};
+                    tint = tint + (heather - tint) * smooth01(0.12f, 0.72f, moorW);
                 } else if (meadowFactor > 0.45f && hueRoll < 0.06f) {
                     tint = glm::vec3{0.58f, 0.36f, 0.22f};
                 } else {

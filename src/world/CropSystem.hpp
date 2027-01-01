@@ -83,7 +83,8 @@ public:
         const BlockQueryFn& blockFn,
         const BiomeQueryFn& biomeFn,
         const NearWaterQueryFn& nearWaterFn,
-        const TempQueryFn& tempFn);
+        const TempQueryFn& tempFn,
+        f32 seasonGrowthMul = 1.0f);
 
     /// Raycasts against planted crops for HUD inspection & harvesting.
     [[nodiscard]] std::optional<CropHit> raycast(

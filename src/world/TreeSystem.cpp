@@ -519,27 +519,27 @@ TreePalette treePaletteFor(TreeSpecies species, u32 treeSeed) noexcept {
         case TreeSpecies::Birch:
             p.barkColor = {0.76f, 0.74f, 0.69f}; // Pale Birch bark (dark lenticel bands in tree.frag)
             p.foliageLayer = 0.0f;
-            p.foliageTint = (v < 0.38f)
-                ? glm::vec3{0.62f, 0.58f, 0.28f}  // Muted Olive-Gold Birch
-                : glm::vec3{0.38f, 0.54f, 0.28f}; // Natural Woodland Birch
+            p.foliageTint = (v < 0.45f)
+                ? glm::vec3{0.42f, 0.58f, 0.28f}  // Sunlit Woodland Birch Green (turns luminous gold in Autumn!)
+                : glm::vec3{0.34f, 0.54f, 0.26f}; // Fresh Woodland Birch
             break;
         case TreeSpecies::Maple:
             p.barkColor = {0.34f, 0.25f, 0.19f};
             p.foliageLayer = 0.0f;
-            if (v < 0.42f) {
-                p.foliageTint = {0.74f, 0.30f, 0.20f}; // Natural Russet Crimson Maple
-            } else if (v < 0.78f) {
-                p.foliageTint = {0.82f, 0.48f, 0.22f}; // Warm Burnt Orange Maple
+            if (v < 0.45f) {
+                p.foliageTint = {0.28f, 0.52f, 0.24f}; // Summer Maple Green (ignites fiery scarlet in Autumn!)
             } else {
-                p.foliageTint = {0.82f, 0.64f, 0.26f}; // Muted Amber Gold Maple
+                p.foliageTint = {0.35f, 0.55f, 0.26f}; // Warm Canopy Maple Green
             }
             break;
         case TreeSpecies::Sakura:
             p.barkColor = {0.30f, 0.22f, 0.21f};
             p.foliageLayer = 0.0f;
+            // Base summer cherry foliage green — GPU Season shader blossoms it pastel pink in Spring
+            // and shifts it to peach-amber/crimson in Autumn!
             p.foliageTint = (v < 0.55f)
-                ? glm::vec3{0.88f, 0.66f, 0.72f}  // Soft Pastel Sakura Blossom
-                : glm::vec3{0.84f, 0.56f, 0.66f}; // Muted Rose Sakura
+                ? glm::vec3{0.34f, 0.56f, 0.28f}  // Fresh Summer Cherry Leaf
+                : glm::vec3{0.40f, 0.60f, 0.30f}; // Sunlit Cherry Canopy Green
             break;
         case TreeSpecies::Acacia:
             p.barkColor = {0.42f, 0.36f, 0.29f};
@@ -1146,6 +1146,11 @@ std::vector<TreePlacement> generateColumnTrees(
             TreeSpecies species = TreeSpecies::Oak;
 
             const f32 mixRoll = hashToUnitFloat(splitMix64(rng ^ 0x517CC1B727220A95ULL));
+            const f32 ecotoneRoll = hashToUnitFloat(splitMix64(rng ^ 0xA47E2B19C83D1125ULL));
+            const f32 tempVal = column.temperature[idx];
+            const f32 moistVal = column.moisture[idx];
+            const f32 weirdVal = column.weirdness[idx];
+
             switch (biome) {
                 case BiomeId::Desert:
                 case BiomeId::Badlands:
@@ -1169,36 +1174,42 @@ std::vector<TreePlacement> generateColumnTrees(
                     scaleLo = 0.95f;
                     scaleHi = 1.48f;
                     break;
-                case BiomeId::RedwoodForest:
-                    // Towering temperate rainforest Redwoods + dark Pines
-                    baseDensity = 0.28f + woodlandMask * 0.42f;
-                    if (mixRoll < 0.62f) {
+                case BiomeId::RedwoodForest: {
+                    // Towering temperate rainforest Redwoods + Pines, gently mixing with Oaks/Birches along edges!
+                    const f32 coreW = smoothstep01(0.56f, 0.70f, moistVal) * smoothstep01(0.36f, 0.54f, forestVal);
+                    baseDensity = (0.14f + 0.14f * coreW) + woodlandMask * (0.34f + 0.08f * coreW);
+                    const f32 redwoodChance = 0.18f + 0.44f * coreW;
+                    const f32 pineChance = redwoodChance + 0.26f;
+                    if (mixRoll < redwoodChance) {
                         species = TreeSpecies::Redwood;
-                        scaleLo = 1.30f;
-                        scaleHi = 2.05f;
-                    } else if (mixRoll < 0.88f) {
+                        scaleLo = 1.05f + 0.25f * coreW;
+                        scaleHi = 1.55f + 0.50f * coreW;
+                    } else if (mixRoll < pineChance) {
                         species = TreeSpecies::Pine;
-                        scaleLo = 1.15f;
-                        scaleHi = 1.75f;
+                        scaleLo = 1.08f;
+                        scaleHi = 1.68f;
                     } else {
-                        species = TreeSpecies::Oak;
+                        species = (ecotoneRoll < 0.65f) ? TreeSpecies::Oak : TreeSpecies::Birch;
                     }
                     break;
-                case BiomeId::Taiga:
-                    // Cool mountain boreal conifers
-                    baseDensity = 0.18f + woodlandMask * 0.46f;
-                    if (mixRoll < 0.68f) {
+                }
+                case BiomeId::Taiga: {
+                    // Cool mountain boreal conifers mingling softly with Birches & Oaks near warmer edges!
+                    const f32 coldCore = 1.0f - smoothstep01(0.24f, 0.38f, tempVal);
+                    baseDensity = 0.16f + woodlandMask * 0.44f;
+                    if (mixRoll < (0.46f + 0.24f * coldCore)) {
                         species = TreeSpecies::Pine;
-                        scaleLo = 1.10f;
-                        scaleHi = 1.75f;
-                    } else if (mixRoll < 0.86f) {
+                        scaleLo = 1.08f;
+                        scaleHi = 1.72f;
+                    } else if (mixRoll < (0.68f + 0.18f * coldCore)) {
                         species = TreeSpecies::Cypress;
                         scaleLo = 1.00f;
                         scaleHi = 1.55f;
                     } else {
-                        species = TreeSpecies::Birch;
+                        species = (ecotoneRoll < 0.70f) ? TreeSpecies::Birch : TreeSpecies::Oak;
                     }
                     break;
+                }
                 case BiomeId::AlpineTundra:
                     // Sparse wind-swept dwarf pines near treeline
                     baseDensity = 0.04f + woodlandMask * 0.10f;
@@ -1222,12 +1233,12 @@ std::vector<TreePlacement> generateColumnTrees(
                     break;
                 case BiomeId::AutumnForest:
                     // Vivid golden-crimson Autumn Forest (Maple & Birch stands!)
-                    baseDensity = 0.24f + woodlandMask * 0.42f;
-                    if (mixRoll < 0.64f) {
+                    baseDensity = 0.22f + woodlandMask * 0.42f;
+                    if (mixRoll < 0.62f) {
                         species = TreeSpecies::Maple;
                         scaleLo = 1.05f;
                         scaleHi = 1.62f;
-                    } else if (mixRoll < 0.90f) {
+                    } else if (mixRoll < 0.88f) {
                         species = TreeSpecies::Birch;
                         scaleLo = 1.05f;
                         scaleHi = 1.55f;
@@ -1246,10 +1257,21 @@ std::vector<TreePlacement> generateColumnTrees(
                         species = TreeSpecies::Sakura;
                     }
                     break;
-                case BiomeId::TemperateForest:
-                    // Dense mixed broadleaf woodland (Oak, Birch, Maple + occasional Pine)
-                    baseDensity = 0.24f + woodlandMask * 0.44f;
-                    if (mixRoll < 0.50f) {
+                case BiomeId::TemperateForest: {
+                    // Dense mixed broadleaf woodland — softly interleaves young Pines/Redwoods/Maples near ecotone edges!
+                    baseDensity = 0.22f + woodlandMask * 0.44f;
+                    const f32 nearRedwood = smoothstep01(0.51f, 0.63f, moistVal) * smoothstep01(0.36f, 0.52f, forestVal);
+                    const f32 nearTaiga   = 1.0f - smoothstep01(0.33f, 0.44f, tempVal);
+                    const f32 nearAutumn  = smoothstep01(-0.12f, -0.26f, weirdVal);
+                    if (nearRedwood > 0.15f && ecotoneRoll < nearRedwood * 0.32f) {
+                        species = (mixRoll < 0.55f) ? TreeSpecies::Pine : TreeSpecies::Redwood;
+                        scaleLo = 1.02f;
+                        scaleHi = 1.48f;
+                    } else if (nearTaiga > 0.15f && ecotoneRoll < nearTaiga * 0.35f) {
+                        species = TreeSpecies::Pine;
+                    } else if (nearAutumn > 0.15f && ecotoneRoll < nearAutumn * 0.42f) {
+                        species = TreeSpecies::Maple;
+                    } else if (mixRoll < 0.50f) {
                         species = TreeSpecies::Oak;
                     } else if (mixRoll < 0.72f) {
                         species = (grove > 0.50f) ? TreeSpecies::Birch : TreeSpecies::Maple;
@@ -1259,11 +1281,16 @@ std::vector<TreePlacement> generateColumnTrees(
                         scaleHi = 1.65f;
                     }
                     break;
+                }
                 case BiomeId::Meadow:
-                default:
-                    // Open golden-olive sunlit meadows with scattered Oaks & Birches
+                default: {
+                    // Open golden-olive sunlit meadows with scattered Oaks, Birches & ecotone fringe pines
                     baseDensity = 0.03f + woodlandMask * 0.22f;
-                    if (mixRoll < 0.65f) {
+                    const f32 nearRedwood = smoothstep01(0.52f, 0.64f, moistVal);
+                    const f32 nearTaiga   = 1.0f - smoothstep01(0.33f, 0.44f, tempVal);
+                    if ((nearRedwood > 0.20f || nearTaiga > 0.20f) && ecotoneRoll < std::max(nearRedwood, nearTaiga) * 0.36f) {
+                        species = TreeSpecies::Pine;
+                    } else if (mixRoll < 0.65f) {
                         species = TreeSpecies::Oak;
                     } else if (mixRoll < 0.88f) {
                         species = TreeSpecies::Birch;
@@ -1271,6 +1298,7 @@ std::vector<TreePlacement> generateColumnTrees(
                         species = TreeSpecies::Pine;
                     }
                     break;
+                }
             }
 
             if (hashToUnitFloat(rng) >= baseDensity * 0.78f) {

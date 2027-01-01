@@ -891,6 +891,8 @@ struct Frustum {
         glGetUniformLocation(programId, "u_PointLightCount"),
         glGetUniformLocation(programId, "u_PointLightPosRadius[0]"),
         glGetUniformLocation(programId, "u_PointLightColor[0]"),
+        glGetUniformLocation(programId, "u_SeasonParams"),
+        glGetUniformLocation(programId, "u_SeasonWeights"),
     };
 }
 
@@ -939,6 +941,14 @@ void uploadSkyUniforms(
                     glm::value_ptr(pointLights.color[0]));
             }
         }
+    }
+    if (locs.seasonParams >= 0) {
+        const glm::vec4 sp = sky.season.shaderParams();
+        glProgramUniform4fv(programId, locs.seasonParams, 1, glm::value_ptr(sp));
+    }
+    if (locs.seasonWeights >= 0) {
+        const glm::vec4 sw = sky.season.shaderWeights();
+        glProgramUniform4fv(programId, locs.seasonWeights, 1, glm::value_ptr(sw));
     }
 }
 
@@ -1252,7 +1262,7 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
             fm.vbo = gl::createBuffer();
             fm.ebo = gl::createBuffer();
             fm.instanceVbo = gl::createBuffer();
-            fm.instanceCapacity = 256U;
+            fm.instanceCapacity = 384U;
             fm.indexCount = static_cast<u32>(indices.size());
 
             glNamedBufferStorage(fm.vbo.id(), static_cast<GLsizeiptr>(verts.size() * sizeof(BbVertex)), verts.data(), 0);
@@ -1290,6 +1300,87 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
         }
     }
 
+    // 12-Species Multi-Biome Bird Ecosystem (6 Blockbench Archetypes, GPU Wing Kinematics)
+    birdProgram_ = gl::loadShaderProgram(
+        assetsDir / "shaders" / "bird.vert",
+        assetsDir / "shaders" / "bird.frag");
+    locBirdViewProj_ = glGetUniformLocation(birdProgram_.id(), "u_ViewProj");
+    locBirdLightViewProj_ = glGetUniformLocation(birdProgram_.id(), "u_LightViewProj");
+    locBirdCameraPos_ = glGetUniformLocation(birdProgram_.id(), "u_CameraPos");
+    locBirdSunDir_ = glGetUniformLocation(birdProgram_.id(), "u_SunDir");
+    locBirdNightVis_ = glGetUniformLocation(birdProgram_.id(), "u_NightVis");
+    locBirdFogStart_ = glGetUniformLocation(birdProgram_.id(), "u_FogStart");
+    locBirdFogEnd_ = glGetUniformLocation(birdProgram_.id(), "u_FogEnd");
+    birdSkyLocs_ = querySkyUniformLocs(birdProgram_.id());
+
+    {
+        std::vector<std::filesystem::path> birdTexPaths;
+        birdTexPaths.reserve(kBirdSpeciesCount);
+        for (std::size_t si = 0U; si < kBirdSpeciesCount; ++si) {
+            const BirdSpeciesDef& def = birdSpeciesDef(static_cast<BirdSpecies>(si));
+            birdTexPaths.push_back(assetsDir / "models" / "birds" / def.textureFile);
+        }
+        birdArrayTex_ = loadRgbaTexture2DArray(birdTexPaths, true);
+
+        for (std::size_t ai = 0U; ai < kBirdArchetypeCount; ++ai) {
+            const std::filesystem::path modelPath =
+                assetsDir / "models" / "birds" / birdArchetypeModelFile(static_cast<BirdArchetype>(ai));
+            const BbModelData bb = loadBbModel(modelPath);
+            std::vector<BbVertex> verts;
+            std::vector<u32> indices;
+            for (const BbBone& bone : bb.bones) {
+                const u32 baseVert = static_cast<u32>(verts.size());
+                verts.insert(verts.end(), bone.vertices.begin(), bone.vertices.end());
+                for (const u32 idx : bone.indices) {
+                    indices.push_back(baseVert + idx);
+                }
+            }
+            if (verts.empty() || indices.empty()) {
+                continue;
+            }
+            InstancedTreeMesh& bm = birdArchetypeMeshes_[ai];
+            bm.vao = gl::createVertexArray();
+            bm.vbo = gl::createBuffer();
+            bm.ebo = gl::createBuffer();
+            bm.instanceVbo = gl::createBuffer();
+            bm.instanceCapacity = 192U;
+            bm.indexCount = static_cast<u32>(indices.size());
+
+            glNamedBufferStorage(bm.vbo.id(), static_cast<GLsizeiptr>(verts.size() * sizeof(BbVertex)), verts.data(), 0);
+            glNamedBufferStorage(bm.ebo.id(), static_cast<GLsizeiptr>(indices.size() * sizeof(u32)), indices.data(), 0);
+            glNamedBufferStorage(bm.instanceVbo.id(), static_cast<GLsizeiptr>(bm.instanceCapacity * sizeof(BirdRenderInstance)), nullptr, GL_DYNAMIC_STORAGE_BIT);
+
+            glVertexArrayVertexBuffer(bm.vao.id(), 0, bm.vbo.id(), 0, static_cast<GLsizei>(sizeof(BbVertex)));
+            glVertexArrayVertexBuffer(bm.vao.id(), 1, bm.instanceVbo.id(), 0, static_cast<GLsizei>(sizeof(BirdRenderInstance)));
+            glVertexArrayElementBuffer(bm.vao.id(), bm.ebo.id());
+
+            glEnableVertexArrayAttrib(bm.vao.id(), 0);
+            glVertexArrayAttribFormat(bm.vao.id(), 0, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BbVertex, pos)));
+            glVertexArrayAttribBinding(bm.vao.id(), 0, 0);
+
+            glEnableVertexArrayAttrib(bm.vao.id(), 1);
+            glVertexArrayAttribFormat(bm.vao.id(), 1, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BbVertex, normal)));
+            glVertexArrayAttribBinding(bm.vao.id(), 1, 0);
+
+            glEnableVertexArrayAttrib(bm.vao.id(), 2);
+            glVertexArrayAttribFormat(bm.vao.id(), 2, 2, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BbVertex, uv)));
+            glVertexArrayAttribBinding(bm.vao.id(), 2, 0);
+
+            glVertexArrayBindingDivisor(bm.vao.id(), 1, 1);
+            glEnableVertexArrayAttrib(bm.vao.id(), 3);
+            glVertexArrayAttribFormat(bm.vao.id(), 3, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BirdRenderInstance, worldPosScale)));
+            glVertexArrayAttribBinding(bm.vao.id(), 3, 1);
+
+            glEnableVertexArrayAttrib(bm.vao.id(), 4);
+            glVertexArrayAttribFormat(bm.vao.id(), 4, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BirdRenderInstance, yawPitchRollPhase)));
+            glVertexArrayAttribBinding(bm.vao.id(), 4, 1);
+
+            glEnableVertexArrayAttrib(bm.vao.id(), 5);
+            glVertexArrayAttribFormat(bm.vao.id(), 5, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(BirdRenderInstance, speciesPostureFlags)));
+            glVertexArrayAttribBinding(bm.vao.id(), 5, 1);
+        }
+    }
+
     waterProgram_ = gl::loadShaderProgram(
         assetsDir / "shaders" / "water.vert",
         assetsDir / "shaders" / "water.frag");
@@ -1321,6 +1412,8 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
     locShadowTreeLightVp_ = glGetUniformLocation(shadowTreeProgram_.id(), "u_LightViewProj");
     locShadowTreeTimeSec_ = glGetUniformLocation(shadowTreeProgram_.id(), "u_TimeSec");
     locShadowTreeIsFoliage_ = glGetUniformLocation(shadowTreeProgram_.id(), "u_IsFoliage");
+    locShadowTreeWind_ = glGetUniformLocation(shadowTreeProgram_.id(), "u_WindDirAndSpeed");
+    locShadowTreeSeasonParams_ = glGetUniformLocation(shadowTreeProgram_.id(), "u_SeasonParams");
 
     shadowGrassProgram_ = gl::loadShaderProgram(
         assetsDir / "shaders" / "shadow_grass.vert",
@@ -1332,21 +1425,8 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
     locShadowGrassFadeEnd_ = glGetUniformLocation(shadowGrassProgram_.id(), "u_GrassFadeEnd");
     locShadowGrassPlayerBend_ = glGetUniformLocation(shadowGrassProgram_.id(), "u_PlayerBendPos");
 
-    shadowDepthTex_ = gl::createTexture(GL_TEXTURE_2D);
-    glTextureStorage2D(shadowDepthTex_.id(), 1, GL_DEPTH_COMPONENT24, kShadowMapSize, kShadowMapSize);
-    glTextureParameteri(shadowDepthTex_.id(), GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTextureParameteri(shadowDepthTex_.id(), GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTextureParameteri(shadowDepthTex_.id(), GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
-    glTextureParameteri(shadowDepthTex_.id(), GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
-    const std::array<f32, 4> shadowBorder{1.0f, 1.0f, 1.0f, 1.0f};
-    glTextureParameterfv(shadowDepthTex_.id(), GL_TEXTURE_BORDER_COLOR, shadowBorder.data());
-    glTextureParameteri(shadowDepthTex_.id(), GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
-    glTextureParameteri(shadowDepthTex_.id(), GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
-
     shadowFbo_ = gl::createFramebuffer();
-    glNamedFramebufferTexture(shadowFbo_.id(), GL_DEPTH_ATTACHMENT, shadowDepthTex_.id(), 0);
-    glNamedFramebufferDrawBuffer(shadowFbo_.id(), GL_NONE);
-    glNamedFramebufferReadBuffer(shadowFbo_.id(), GL_NONE);
+    recreateShadowMap(shadowMapSize_);
 
     // Setup instanced branch VAO
     {
@@ -2362,8 +2442,54 @@ LodGpuMesh Renderer::uploadLodMesh(const LodMeshData& meshData) const {
     glVertexArrayAttribFormat(gpu.vao.id(), 3, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(LodVertex, waterMeta)));
     glVertexArrayAttribBinding(gpu.vao.id(), 3, 0);
 
+    glEnableVertexArrayAttrib(gpu.vao.id(), 4);
+    glVertexArrayAttribFormat(gpu.vao.id(), 4, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(LodVertex, detailMeta)));
+    glVertexArrayAttribBinding(gpu.vao.id(), 4, 0);
+
     gpu.indexCount = static_cast<u32>(meshData.indices.size());
     return gpu;
+}
+
+void Renderer::recreateShadowMap(GLsizei size) {
+    const GLsizei safeSize = std::clamp(size, static_cast<GLsizei>(16), static_cast<GLsizei>(4096));
+    shadowMapSize_ = safeSize;
+    shadowDepthTex_ = gl::createTexture(GL_TEXTURE_2D);
+    glTextureStorage2D(shadowDepthTex_.id(), 1, GL_DEPTH_COMPONENT24, shadowMapSize_, shadowMapSize_);
+    glTextureParameteri(shadowDepthTex_.id(), GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTextureParameteri(shadowDepthTex_.id(), GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTextureParameteri(shadowDepthTex_.id(), GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+    glTextureParameteri(shadowDepthTex_.id(), GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
+    const std::array<f32, 4> shadowBorder{1.0f, 1.0f, 1.0f, 1.0f};
+    glTextureParameterfv(shadowDepthTex_.id(), GL_TEXTURE_BORDER_COLOR, shadowBorder.data());
+    glTextureParameteri(shadowDepthTex_.id(), GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+    glTextureParameteri(shadowDepthTex_.id(), GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+
+    glNamedFramebufferTexture(shadowFbo_.id(), GL_DEPTH_ATTACHMENT, shadowDepthTex_.id(), 0);
+    glNamedFramebufferDrawBuffer(shadowFbo_.id(), GL_NONE);
+    glNamedFramebufferReadBuffer(shadowFbo_.id(), GL_NONE);
+}
+
+void Renderer::applyGraphicsSettings(const GraphicsSettings& settings) {
+    const bool wantShadows = (settings.shadowQuality != ShadowQuality::Off);
+    const GLsizei wantShadowSize = wantShadows ? static_cast<GLsizei>(settings.shadowMapResolution()) : static_cast<GLsizei>(16);
+    if (wantShadowSize != shadowMapSize_) {
+        recreateShadowMap(wantShadowSize);
+        cachedShadowCamPos_ = glm::vec3{1e9f};
+    }
+    if (wantShadows != shadowsEnabled_) {
+        shadowsEnabled_ = wantShadows;
+        cachedShadowCamPos_ = glm::vec3{1e9f};
+    }
+    if (std::abs(grassFadeEndM_ - settings.grassDistanceM) > 1.0f) {
+        grassFadeEndM_ = std::clamp(settings.grassDistanceM, 80.0f, 440.0f);
+        cachedGrassTotalCount_ = std::numeric_limits<std::size_t>::max(); // Force instant grass VBO rebuild
+    }
+    fogDensityScale_ = settings.fogMultiplier();
+    nearChunkRadiusM_ = static_cast<f32>(std::clamp(settings.renderDistanceChunks, 8, 24) * kChunkSize);
+    if (lodTreeQuality_ != settings.lodTreeQuality) {
+        lodTreeQuality_ = settings.lodTreeQuality;
+        cachedLodTileCount_ = std::numeric_limits<std::size_t>::max(); // Force instant LOD tree refresh
+    }
 }
 
 WaterGpuMesh Renderer::uploadWaterMesh(const WaterMeshData& meshData) const {
@@ -2550,7 +2676,7 @@ RenderStats Renderer::renderFrame(
     ColumnCoord loadedMaskOrigin,
     f32 fogEnd,
     f32 timeSec,
-    const SkyFrameState& sky,
+    const SkyFrameState& skyIn,
     const PerfStats& perfStats,
     const WaterForceSample& hudWaterSample,
     const WindSample& hudWind,
@@ -2572,7 +2698,8 @@ RenderStats Renderer::renderFrame(
     std::span<const SkeletonBoneDebrisRenderInstance> skeletonDebris,
     std::span<const FloatingCombatTextRender> floatingCombatTexts,
     std::span<const PlacedTorchRenderInstance> placedTorches,
-    const std::array<std::vector<FishRenderInstance>, kFishArchetypeCount>* fishBuckets) {
+    const std::array<std::vector<FishRenderInstance>, kFishArchetypeCount>* fishBuckets,
+    const std::array<std::vector<BirdRenderInstance>, kBirdArchetypeCount>* birdBuckets) {
     RenderStats stats{};
 
     // Non-stalling readback of GPU timer from 2 frames ago + start timing current frame
@@ -2592,6 +2719,8 @@ RenderStats Renderer::renderFrame(
     const int safeH = std::max(1, framebufferHeight);
     glViewport(0, 0, safeW, safeH);
 
+    SkyFrameState sky = skyIn;
+    sky.valleyFogParams.x *= fogDensityScale_;
     const glm::vec3 skyColor = sky.horizonColor;
     glClearColor(skyColor.r, skyColor.g, skyColor.b, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -2624,7 +2753,7 @@ RenderStats Renderer::renderFrame(
         -kShadowHalfExtent, kShadowHalfExtent,
         10.0f, 560.0f);
     // Snap focus in light-space texel increments so shadows NEVER crawl or shimmer as camera moves!
-    const f32 texelWorld = (kShadowHalfExtent * 2.0f) / static_cast<f32>(kShadowMapSize);
+    const f32 texelWorld = (kShadowHalfExtent * 2.0f) / static_cast<f32>(std::max<GLsizei>(shadowMapSize_, 16));
     glm::vec4 focusLS = rawLightView * glm::vec4{rawFocus, 1.0f};
     focusLS.x = std::floor(focusLS.x / texelWorld) * texelWorld;
     focusLS.y = std::floor(focusLS.y / texelWorld) * texelWorld;
@@ -3017,28 +3146,18 @@ RenderStats Renderer::renderFrame(
             }
             const glm::vec3 dTree = tree.basePos - camTransform.position;
             const f32 dTreeSq = glm::dot(dTree, dTree);
-            if (dTreeSq > 118.0f * 118.0f) {
+            if (dTreeSq > 165.0f * 165.0f) {
                 continue;
             }
             if (!tree.falling && !lightFrustum.intersectsAabb(tree.boundsMin, tree.boundsMax)) {
                 continue;
             }
             if (tree.chopProgress > 0.0f || tree.falling || tree.stumpOnly || tree.shakeTimer > 0.0f) {
-                emitDynamicTreeGeometry(tree, true, dTreeSq > 52.0f * 52.0f, branchInstances_, foliageInstances_);
+                emitDynamicTreeGeometry(tree, true, false, branchInstances_, foliageInstances_);
                 continue;
             }
             branchInstances_.insert(branchInstances_.end(), tree.shadowBranches.begin(), tree.shadowBranches.end());
-            if (dTreeSq > 82.0f * 82.0f) {
-                for (std::size_t fi = 0; fi < tree.foliage.size(); fi += 3U) {
-                    foliageInstances_.push_back(tree.foliage[fi]);
-                }
-            } else if (dTreeSq > 52.0f * 52.0f) {
-                for (std::size_t fi = 0; fi < tree.foliage.size(); fi += 2U) {
-                    foliageInstances_.push_back(tree.foliage[fi]);
-                }
-            } else {
-                foliageInstances_.insert(foliageInstances_.end(), tree.foliage.begin(), tree.foliage.end());
-            }
+            foliageInstances_.insert(foliageInstances_.end(), tree.foliage.begin(), tree.foliage.end());
         }
         cachedShadowBranchCount_ = uploadInstances(shadowBranchMesh_, branchInstances_);
         cachedShadowFoliageCount_ = uploadInstances(shadowFoliageMesh_, foliageInstances_);
@@ -3050,14 +3169,11 @@ RenderStats Renderer::renderFrame(
     const u32 shadowBranchCount = cachedShadowBranchCount_;
     const u32 shadowFoliageCount = cachedShadowFoliageCount_;
 
-    // Cached GPU-resident Grass & Lily Pad VBOs: front-pack near shadow grass [0..grassShadowCount)
-    // so Pass 0 only draws near grass (~10x faster shadow pass!) and Pass 3.5 draws all grass in 1 call!
-    constexpr f32 kGrassFadeStart = 245.0f;
-    constexpr f32 kGrassFadeEnd = 320.0f;
-    constexpr f32 kGrassThinDistSq = 105.0f * 105.0f;
-    constexpr f32 kGrassFarThinDistSq = 190.0f * 190.0f;
-    constexpr f32 kGrassMaxColDistSq = (kGrassFadeEnd + 16.0f) * (kGrassFadeEnd + 16.0f);
-    constexpr f32 kGrassShadowNearDistSq = 56.0f * 56.0f;
+    // Cached GPU-resident Grass & Lily Pad VBOs dynamically scaled by Graphics Settings!
+    const f32 kGrassFadeEnd = std::clamp(grassFadeEndM_, 80.0f, 440.0f);
+    const f32 kGrassFadeStart = std::max(40.0f, kGrassFadeEnd * 0.76f);
+    const f32 kGrassMaxColDistSq = (kGrassFadeEnd + 24.0f) * (kGrassFadeEnd + 24.0f);
+    constexpr f32 kGrassShadowNearDistSq = 92.0f * 92.0f;
 
     const auto grassView = registry.view<const ColumnGrassData>();
     std::size_t totalGrassEntities = 0U;
@@ -3100,20 +3216,8 @@ RenderStats Renderer::renderFrame(
             }
             if (distSq <= kGrassShadowNearDistSq) {
                 grassInstances_.insert(grassInstances_.end(), gd.instances.begin(), gd.instances.end());
-            } else if (distSq <= kGrassThinDistSq) {
-                grassFarScratch_.insert(grassFarScratch_.end(), gd.instances.begin(), gd.instances.end());
-            } else if (distSq <= kGrassFarThinDistSq) {
-                for (std::size_t i = 0; i < gd.instances.size(); i += 2U) {
-                    GrassInstanceData inst = gd.instances[i];
-                    inst.posAndScale.w *= 1.24f;
-                    grassFarScratch_.push_back(inst);
-                }
             } else {
-                for (std::size_t i = 0; i < gd.instances.size(); i += 3U) {
-                    GrassInstanceData inst = gd.instances[i];
-                    inst.posAndScale.w *= 1.42f;
-                    grassFarScratch_.push_back(inst);
-                }
+                grassFarScratch_.insert(grassFarScratch_.end(), gd.instances.begin(), gd.instances.end());
             }
         }
         cachedGrassShadowCount_ = static_cast<u32>(grassInstances_.size());
@@ -3127,15 +3231,16 @@ RenderStats Renderer::renderFrame(
     const u32 grassCount = cachedGrassCount_;
     const u32 grassShadowCount = cachedGrassShadowCount_;
 
-    // Pass 0: Render Directional Sun Shadow Map (2048x2048 depth-only)
+    // Pass 0: Render Directional Sun Shadow Map (dynamic Off / 1024 / 2048 / 4096 depth-only)
     glBindFramebuffer(GL_FRAMEBUFFER, shadowFbo_.id());
-    glViewport(0, 0, kShadowMapSize, kShadowMapSize);
+    glViewport(0, 0, shadowMapSize_, shadowMapSize_);
     glClear(GL_DEPTH_BUFFER_BIT);
-    glEnable(GL_POLYGON_OFFSET_FILL);
-    glPolygonOffset(2.0f, 4.0f);
-
     const auto chunkView = registry.view<const ChunkTag, const ChunkGpuMesh>();
-    glUseProgram(shadowBlockProgram_.id());
+    if (shadowsEnabled_) {
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(2.0f, 4.0f);
+
+        glUseProgram(shadowBlockProgram_.id());
     glProgramUniformMatrix4fv(shadowBlockProgram_.id(), locShadowBlockLightVp_, 1, GL_FALSE, glm::value_ptr(lightViewProj));
     for (const auto [entity, tag, gpuMesh] : chunkView.each()) {
         (void)entity;
@@ -3160,6 +3265,18 @@ RenderStats Renderer::renderFrame(
         glUseProgram(shadowTreeProgram_.id());
         glProgramUniformMatrix4fv(shadowTreeProgram_.id(), locShadowTreeLightVp_, 1, GL_FALSE, glm::value_ptr(lightViewProj));
         glProgramUniform1f(shadowTreeProgram_.id(), locShadowTreeTimeSec_, timeSec);
+        if (locShadowTreeWind_ >= 0) {
+            glProgramUniform3f(
+                shadowTreeProgram_.id(),
+                locShadowTreeWind_,
+                hudWind.globalFlowDirXZ.x,
+                hudWind.globalFlowDirXZ.y,
+                hudWind.localSpeedMs);
+        }
+        if (locShadowTreeSeasonParams_ >= 0) {
+            const glm::vec4 sp = sky.season.shaderParams();
+            glProgramUniform4fv(shadowTreeProgram_.id(), locShadowTreeSeasonParams_, 1, glm::value_ptr(sp));
+        }
         if (shadowBranchCount > 0U) {
             glProgramUniform1i(shadowTreeProgram_.id(), locShadowTreeIsFoliage_, 0);
             glBindVertexArray(shadowBranchMesh_.vao.id());
@@ -3192,8 +3309,8 @@ RenderStats Renderer::renderFrame(
         glProgramUniformMatrix4fv(shadowGrassProgram_.id(), locShadowGrassLightVp_, 1, GL_FALSE, glm::value_ptr(lightViewProj));
         glProgramUniform1f(shadowGrassProgram_.id(), locShadowGrassTimeSec_, timeSec);
         glProgramUniform3fv(shadowGrassProgram_.id(), locShadowGrassCameraPos_, 1, glm::value_ptr(camTransform.position));
-        glProgramUniform1f(shadowGrassProgram_.id(), locShadowGrassFadeStart_, 42.0f);
-        glProgramUniform1f(shadowGrassProgram_.id(), locShadowGrassFadeEnd_, 58.0f);
+        glProgramUniform1f(shadowGrassProgram_.id(), locShadowGrassFadeStart_, 75.0f);
+        glProgramUniform1f(shadowGrassProgram_.id(), locShadowGrassFadeEnd_, 95.0f);
         if (locShadowGrassPlayerBend_ >= 0) {
             const glm::vec4 bend = playerState.visible
                 ? glm::vec4{playerState.worldPos + glm::vec3{0.0f, 0.85f, 0.0f}, 1.35f}
@@ -3211,6 +3328,7 @@ RenderStats Renderer::renderFrame(
     }
 
     glDisable(GL_POLYGON_OFFSET_FILL);
+    } // end if (shadowsEnabled_)
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, safeW, safeH);
     glClearColor(skyColor.r, skyColor.g, skyColor.b, 1.0f);
@@ -3380,7 +3498,8 @@ RenderStats Renderer::renderFrame(
                                   const glm::vec3& leafCol,
                                   f32 foliageLayer,
                                   f32 yawRad,
-                                  bool threeTiers) {
+                                  bool threeTiers,
+                                  f32 speciesId) {
         const bool isConifer = (foliageLayer > 0.5f);
         branchInstances_.push_back(BranchInstanceData{
             glm::vec4{basePos, trunkRad},
@@ -3397,21 +3516,21 @@ RenderStats Renderer::renderFrame(
                 glm::vec4{basePos + glm::vec3{0.0f, height * 0.40f, 0.0f}, crownRad * 0.92f},
                 glm::vec4{crownCenter, yawRad},
                 glm::vec4{leafCol, 0.78f},
-                glm::vec4{0.0f, 1.0f, 0.0f, 1.0f},
+                glm::vec4{0.0f, 1.0f, 0.0f, speciesId},
             });
             if (threeTiers) {
                 foliageInstances_.push_back(FoliageInstanceData{
                     glm::vec4{basePos + glm::vec3{cY * 0.15f, height * 0.63f, sY * 0.15f}, crownRad * 0.70f},
                     glm::vec4{crownCenter, yawRad + 2.1f},
                     glm::vec4{leafCol, 0.92f},
-                    glm::vec4{0.33f, 1.0f, 1.0f, 1.0f},
+                    glm::vec4{0.33f, 1.0f, 1.0f, speciesId},
                 });
             }
             foliageInstances_.push_back(FoliageInstanceData{
                 glm::vec4{basePos + glm::vec3{0.0f, height * 0.84f, 0.0f}, crownRad * 0.46f},
                 glm::vec4{crownCenter, yawRad + 4.2f},
                 glm::vec4{leafCol, 1.06f},
-                glm::vec4{0.67f, 1.0f, 2.0f, 1.0f},
+                glm::vec4{0.67f, 1.0f, 2.0f, speciesId},
             });
         } else {
             // Asymmetric multi-lobe broadleaf canopy sharing one spherical crownCenter
@@ -3421,20 +3540,20 @@ RenderStats Renderer::renderFrame(
                 glm::vec4{basePos + glm::vec3{-cY * off * 0.6f, height * 0.58f, -sY * off * 0.6f}, crownRad * 0.84f},
                 glm::vec4{crownCenter, yawRad},
                 glm::vec4{leafCol, 0.82f},
-                glm::vec4{0.0f, 0.0f, 0.0f, 1.0f},
+                glm::vec4{0.0f, 0.0f, 0.0f, speciesId},
             });
             foliageInstances_.push_back(FoliageInstanceData{
                 glm::vec4{basePos + glm::vec3{cY * off * 0.85f, height * 0.76f, sY * off * 0.85f}, crownRad * 0.72f},
                 glm::vec4{crownCenter, yawRad + 2.2f},
                 glm::vec4{leafCol, 1.04f},
-                glm::vec4{0.35f, 0.0f, 1.0f, 1.0f},
+                glm::vec4{0.35f, 0.0f, 1.0f, speciesId},
             });
             if (threeTiers) {
                 foliageInstances_.push_back(FoliageInstanceData{
                     glm::vec4{basePos + glm::vec3{-sY * off * 0.85f, height * 0.68f, cY * off * 0.85f}, crownRad * 0.68f},
                     glm::vec4{crownCenter, yawRad + 4.3f},
                     glm::vec4{leafCol, 0.94f},
-                    glm::vec4{0.70f, 0.0f, 2.0f, 1.0f},
+                    glm::vec4{0.70f, 0.0f, 2.0f, speciesId},
                 });
             }
         }
@@ -3464,7 +3583,7 @@ RenderStats Renderer::renderFrame(
             }
             const glm::vec3 toTree = tree.basePos - camTransform.position;
             const f32 distSq = glm::dot(toTree, toTree);
-            if (distSq > 340.0f * 340.0f) {
+            if (distSq > 512.0f * 512.0f) {
                 continue;
             }
             if (!tree.falling && !frustum.intersectsAabb(tree.boundsMin, tree.boundsMax)) {
@@ -3472,88 +3591,62 @@ RenderStats Renderer::renderFrame(
             }
 
             const bool isDynamicTree = (tree.chopProgress > 0.0f || tree.falling || tree.stumpOnly || tree.shakeTimer > 0.0f);
-            const bool midLod = (distSq > 70.0f * 70.0f);
-            const bool farLod = !isDynamicTree && (distSq > 140.0f * 140.0f);
             ++treesDrawnCount;
 
             if (isDynamicTree) {
-                emitDynamicTreeGeometry(tree, false, midLod, branchInstances_, foliageInstances_);
+                emitDynamicTreeGeometry(tree, false, false, branchInstances_, foliageInstances_);
                 continue;
             }
 
-            if (farLod) {
-                if (!tree.foliage.empty()) {
-                    pushLayeredLodTree(
-                        tree.basePos,
-                        tree.treeHeight,
-                        std::max(1.5f, tree.treeRadius * 0.76f),
-                        tree.baseTrunkRadius * 1.12f,
-                        tree.barkColor,
-                        tree.leafColor,
-                        tree.foliageLayer,
-                        tree.yawRad,
-                        true);
-                } else {
-                    branchInstances_.push_back(BranchInstanceData{
-                        glm::vec4{tree.basePos, tree.baseTrunkRadius * 1.12f},
-                        glm::vec4{tree.basePos + glm::vec3{0.0f, tree.treeHeight * 0.72f, 0.0f}, tree.baseTrunkRadius * 0.42f},
-                        glm::vec4{tree.barkColor, 0.0f},
-                    });
-                }
-                continue;
-            }
-
-            if (midLod) {
-                branchInstances_.insert(branchInstances_.end(), tree.shadowBranches.begin(), tree.shadowBranches.end());
-                for (std::size_t fi = 0; fi < tree.foliage.size(); fi += 2U) {
-                    FoliageInstanceData inst = tree.foliage[fi];
-                    inst.centerAndRadius.w *= 1.24f;
-                    foliageInstances_.push_back(inst);
-                }
-            } else {
-                branchInstances_.insert(branchInstances_.end(), tree.branches.begin(), tree.branches.end());
-                foliageInstances_.insert(foliageInstances_.end(), tree.foliage.begin(), tree.foliage.end());
-            }
+            // Full 3D detail across entire visible line of sight (zero midLod thinning or farLod blob downgrade!)
+            branchInstances_.insert(branchInstances_.end(), tree.branches.begin(), tree.branches.end());
+            foliageInstances_.insert(foliageInstances_.end(), tree.foliage.begin(), tree.foliage.end());
         }
 
-        // Also push distant LOD forest tree impostors (outside directional near-chunk radius out to 1580m!)
-        constexpr f32 kLodTreeMaxDistSq = 1580.0f * 1580.0f;
-        constexpr f32 kLodTreeThreeTierDistSq = 820.0f * 820.0f;
-        for (const auto [le, ltag, lgpu] : lodView.each()) {
-            (void)le;
-            (void)lgpu;
-            if (ltag.trees.empty()) {
-                continue;
-            }
-            if (!frustum.intersectsAabb(ltag.boundsMin, ltag.boundsMax)) {
-                continue;
-            }
-            for (const LodTreeImpostor& imp : ltag.trees) {
-                const glm::vec3 d = imp.basePos - camTransform.position;
-                const f32 dSq = glm::dot(d, d);
-                if (dSq > kLodTreeMaxDistSq) {
+        // Also push distant LOD forest tree impostors (outside directional near-chunk radius out to 1650m!)
+        if (lodTreeQuality_ != LodTreeQuality::Off) {
+            const f32 maxLodTreeDist = (lodTreeQuality_ == LodTreeQuality::High) ? 1650.0f : 920.0f;
+            const f32 kLodTreeMaxDistSq = maxLodTreeDist * maxLodTreeDist;
+            constexpr f32 kLodTreeThreeTierDistSq = 820.0f * 820.0f;
+            const f32 nearBackCut = std::max(80.0f, nearChunkRadiusM_ - 56.0f);
+            const f32 nearFwdCut = nearChunkRadiusM_ + 48.0f;
+            for (const auto [le, ltag, lgpu] : lodView.each()) {
+                (void)le;
+                (void)lgpu;
+                if (ltag.trees.empty()) {
                     continue;
                 }
-                const f32 horizDist = std::hypot(d.x, d.z);
-                const f32 dotFwd = (horizDist > 1.0f) ? ((d.x * fwdXZ.x + d.z * fwdXZ.z) / horizDist) : 1.0f;
-                const f32 coneT = std::clamp((dotFwd + 0.25f) / 0.90f, 0.0f, 1.0f);
-                const f32 smoothT = coneT * coneT * (3.0f - 2.0f * coneT);
-                const f32 nearTreeCut = 135.0f + (305.0f - 135.0f) * smoothT;
-                if (horizDist < nearTreeCut) {
+                if (!frustum.intersectsAabb(ltag.boundsMin, ltag.boundsMax)) {
                     continue;
                 }
-                const f32 trunkRad = std::max(0.24f, imp.crownRadius * 0.14f);
-                pushLayeredLodTree(
-                    imp.basePos,
-                    imp.height,
-                    imp.crownRadius,
-                    trunkRad,
-                    glm::vec3{0.31f, 0.23f, 0.16f},
-                    imp.foliageColor,
-                    imp.foliageLayer,
-                    imp.yawRad,
-                    dSq < kLodTreeThreeTierDistSq);
-                ++treesDrawnCount;
+                for (const LodTreeImpostor& imp : ltag.trees) {
+                    const glm::vec3 d = imp.basePos - camTransform.position;
+                    const f32 dSq = glm::dot(d, d);
+                    if (dSq > kLodTreeMaxDistSq) {
+                        continue;
+                    }
+                    const f32 horizDist = std::hypot(d.x, d.z);
+                    const f32 dotFwd = (horizDist > 1.0f) ? ((d.x * fwdXZ.x + d.z * fwdXZ.z) / horizDist) : 1.0f;
+                    const f32 coneT = std::clamp((dotFwd + 0.25f) / 0.90f, 0.0f, 1.0f);
+                    const f32 smoothT = coneT * coneT * (3.0f - 2.0f * coneT);
+                    const f32 nearTreeCut = nearBackCut + (nearFwdCut - nearBackCut) * smoothT;
+                    if (horizDist < nearTreeCut) {
+                        continue;
+                    }
+                    const f32 trunkRad = std::max(0.24f, imp.crownRadius * 0.14f);
+                    pushLayeredLodTree(
+                        imp.basePos,
+                        imp.height,
+                        imp.crownRadius,
+                        trunkRad,
+                        glm::vec3{0.31f, 0.23f, 0.16f},
+                        imp.foliageColor,
+                        imp.foliageLayer,
+                        imp.yawRad,
+                        dSq < kLodTreeThreeTierDistSq,
+                        static_cast<f32>(static_cast<u8>(imp.species)));
+                    ++treesDrawnCount;
+                }
             }
         }
 
@@ -4126,13 +4219,36 @@ RenderStats Renderer::renderFrame(
 
             evaluateBbPose(activePlayerModel, pose, playerBoneMatrices_);
 
+            const bool isFpsHorizontal = playerState.hideHead &&
+                (playerState.swimBlend > 0.15f || playerState.diveBlend > 0.15f || playerState.proneBlend > 0.15f);
+            const bool hasRightHandVisual = playerState.heldItem.isTool() || playerState.heldItem.isResource() ||
+                playerState.heldItem.isBlock() || (playerState.swingProgress01 > 0.0f);
+            const bool hasLeftHandVisual = (playerState.combatShieldName != nullptr) ||
+                (playerState.fireAction != FireActionKind::None) ||
+                (playerState.equipPhase != EquipAnimPhase::None);
+
             for (std::size_t bi = 0; bi < activeBoneMeshes.size(); ++bi) {
                 const PropGpuMesh& boneMesh = activeBoneMeshes[bi];
                 if (boneMesh.indexCount == 0U) {
                     continue;
                 }
-                if (playerState.hideHead && activePlayerModel.bones[bi].name == "head") {
-                    continue;
+                if (playerState.hideHead) {
+                    const std::string& bn = activePlayerModel.bones[bi].name;
+                    // Clean First-Person view: hide head, torso, pelvis, shoulders & legs so looking straight down,
+                    // digging/bridging, high FOV, or diving underwater is NEVER blocked by body geometry!
+                    // (All bones + hair + back-holstered tools remain 100% visible in Third-Person [F5].)
+                    if (bn == "head" || bn == "torso" || bn == "pelvis" ||
+                        bn == "arm_upper_l" || bn == "arm_upper_r" ||
+                        bn == "leg_upper_l" || bn == "leg_upper_r" ||
+                        bn == "leg_lower_l" || bn == "leg_lower_r") {
+                        continue;
+                    }
+                    if (bn == "arm_lower_l" && (!hasLeftHandVisual || isFpsHorizontal)) {
+                        continue;
+                    }
+                    if (bn == "arm_lower_r" && isFpsHorizontal && !hasRightHandVisual) {
+                        continue;
+                    }
                 }
                 glBindVertexArray(boneMesh.vao.id());
                 glProgramUniformMatrix4fv(
@@ -4173,13 +4289,15 @@ RenderStats Renderer::renderFrame(
                 }
             }
 
-            // Render up to 2 Smart Auto-Holstered 3D Tools strapped cleanly across the player's back (torso bone)!
-            if (const i32 torsoBoneIdx = activePlayerModel.findBone("torso");
-                torsoBoneIdx >= 0 && static_cast<std::size_t>(torsoBoneIdx) < playerBoneMatrices_.size()) {
-                renderBackHolsteredTools(
-                    playerBoneMatrices_[static_cast<std::size_t>(torsoBoneIdx)],
-                    playerState.backHolster,
-                    &stats.trianglesDrawn);
+            // Render up to 2 Smart Auto-Holstered 3D Tools strapped cleanly across the player's back (TPS only!)
+            if (!playerState.hideHead) {
+                if (const i32 torsoBoneIdx = activePlayerModel.findBone("torso");
+                    torsoBoneIdx >= 0 && static_cast<std::size_t>(torsoBoneIdx) < playerBoneMatrices_.size()) {
+                    renderBackHolsteredTools(
+                        playerBoneMatrices_[static_cast<std::size_t>(torsoBoneIdx)],
+                        playerState.backHolster,
+                        &stats.trianglesDrawn);
+                }
             }
 
             if (playerState.heldItem.isTool() || playerState.heldItem.isResource()) {
@@ -4332,12 +4450,52 @@ RenderStats Renderer::renderFrame(
                         if (locPropTintColor_ >= 0) {
                             glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
                         }
-                        const glm::vec2 bendXZ = playerState.fishing.rodBendLocalXZ;
-                        // Graceful elastic forward bow toward water/fish (+0.18 baseline droop even at Idle!)
-                        const f32 baseIdleBow = (playerState.fishing.state == FishingState::Idle) ? 0.16f : 0.0f;
-                        const f32 bendFwdRad = (bendXZ.y + baseIdleBow) * 1.32f; // Up to ~75 deg dramatic forward bow under max tension!
-                        const f32 bendLatRad = bendXZ.x * 0.68f; // Lateral flex toward the fighting fish!
+                        const FishingRenderState& fs = playerState.fishing;
+                        const glm::vec2 bendXZ = fs.rodBendLocalXZ;
                         constexpr std::array<f32, 4> kBendWeights{{0.0f, 0.16f, 0.34f, 0.50f}};
+
+                        // True 3D directional rod flex: when line is out (Bobbing / FishBiting / Fighting / CatchLanding),
+                        // compute the exact 3D pull vector from the rod handle to the fish/bobber in rod-local space
+                        // so the flexible wooden rod bows DIRECTLY toward wherever the fish pulls (left, right, forward, or deep)!
+                        const bool use3DPullBend =
+                            (fs.state == FishingState::Bobbing ||
+                             fs.state == FishingState::Biting ||
+                             fs.state == FishingState::Fighting ||
+                             fs.state == FishingState::CatchLanding);
+
+                        glm::vec3 pullAxisLocal{1.0f, 0.0f, 0.0f};
+                        f32 pullBendRad = 0.0f;
+                        if (use3DPullBend) {
+                            const glm::vec3 rodRootW = glm::vec3(toolMat * glm::vec4{0.0f, 0.35f, 0.0f, 1.0f});
+                            const glm::vec3 toLineW = fs.lineEndPos - rodRootW;
+                            const f32 toLineLen = glm::length(toLineW);
+                            if (toLineLen > 0.15f) {
+                                const glm::mat3 invRodRot = glm::inverse(glm::mat3(toolMat));
+                                const glm::vec3 pullLocal = glm::normalize(invRodRot * (toLineW / toLineLen));
+                                const glm::vec3 rawAxis = glm::cross(glm::vec3{0.0f, 1.0f, 0.0f}, pullLocal);
+                                const f32 axisLen = glm::length(rawAxis);
+                                if (axisLen > 1e-4f) {
+                                    pullAxisLocal = rawAxis / axisLen;
+                                }
+                                const f32 angleToLine = std::acos(std::clamp(pullLocal.y, -1.0f, 1.0f));
+                                f32 desiredBend = 0.24f; // Gentle bobber weight droop
+                                if (fs.state == FishingState::Biting) {
+                                    desiredBend = 0.58f + 0.24f * std::sin(timeSec * 22.0f);
+                                } else if (fs.state == FishingState::Fighting) {
+                                    const f32 thrash = std::sin(timeSec * 24.0f) * (0.04f + 0.07f * fs.lineTension01);
+                                    // Strong dramatic bow directly toward the fish: ~38 deg tired -> ~84 deg max tension!
+                                    desiredBend = 0.66f + 0.80f * fs.lineTension01 + thrash;
+                                } else if (fs.state == FishingState::CatchLanding) {
+                                    desiredBend = 0.45f;
+                                }
+                                // Physically a rod bent by a taut line bows toward the line without overshooting past it!
+                                pullBendRad = std::clamp(desiredBend, 0.0f, std::max(0.18f, angleToLine * 0.94f));
+                            }
+                        }
+
+                        const f32 baseIdleBow = (fs.state == FishingState::Idle) ? 0.16f : 0.0f;
+                        const f32 bendFwdRad = (bendXZ.y + baseIdleBow) * 1.32f;
+                        const f32 bendLatRad = bendXZ.x * 0.68f;
 
                         glm::mat4 segMat = toolMat;
                         for (std::size_t si = 0U; si < 4U; ++si) {
@@ -4345,11 +4503,17 @@ RenderStats Renderer::renderFrame(
                                 const glm::vec3 delta = fishingRodSegPivots_[si] - fishingRodSegPivots_[si - 1U];
                                 segMat = glm::translate(segMat, delta);
                                 const f32 w = kBendWeights[si];
-                                if (std::abs(bendFwdRad * w) > 1e-4f) {
-                                    segMat = glm::rotate(segMat, bendFwdRad * w, glm::vec3{1.0f, 0.0f, 0.0f});
-                                }
-                                if (std::abs(bendLatRad * w) > 1e-4f) {
-                                    segMat = glm::rotate(segMat, bendLatRad * w, glm::vec3{0.0f, 0.0f, 1.0f});
+                                if (use3DPullBend) {
+                                    if (std::abs(pullBendRad * w) > 1e-4f) {
+                                        segMat = glm::rotate(segMat, pullBendRad * w, pullAxisLocal);
+                                    }
+                                } else {
+                                    if (std::abs(bendFwdRad * w) > 1e-4f) {
+                                        segMat = glm::rotate(segMat, bendFwdRad * w, glm::vec3{1.0f, 0.0f, 0.0f});
+                                    }
+                                    if (std::abs(bendLatRad * w) > 1e-4f) {
+                                        segMat = glm::rotate(segMat, bendLatRad * w, glm::vec3{0.0f, 0.0f, 1.0f});
+                                    }
                                 }
                             }
                             glProgramUniformMatrix4fv(propProgram_.id(), locPropModel_, 1, GL_FALSE, glm::value_ptr(segMat));
@@ -4771,7 +4935,7 @@ RenderStats Renderer::renderFrame(
             for (std::size_t ri = 0U; ri < kReefPropKindCount; ++ri) {
                 reefPropInstances_[ri].clear();
             }
-            constexpr f32 kMaxPropDistSq = 78.0f * 78.0f;
+            constexpr f32 kMaxPropDistSq = 360.0f * 360.0f;
             const auto gpView = registry.view<const ColumnGroundProps>();
             for (const auto [e, gpCol] : gpView.each()) {
                 (void)e;
@@ -4780,7 +4944,7 @@ RenderStats Renderer::renderFrame(
                 }
                 const glm::vec3 colCenter = 0.5f * (gpCol.boundsMin + gpCol.boundsMax);
                 const glm::vec3 toCol = colCenter - camTransform.position;
-                if (glm::dot(toCol, toCol) > (92.0f * 92.0f)) {
+                if (glm::dot(toCol, toCol) > (380.0f * 380.0f)) {
                     continue;
                 }
                 if (!frustum.intersectsAabb(gpCol.boundsMin, gpCol.boundsMax)) {
@@ -5119,6 +5283,53 @@ RenderStats Renderer::renderFrame(
         glDisable(GL_BLEND);
     }
 
+    // Pass 4.05: Multi-Biome Birds (drawn AFTER translucent water so floating ducks & soaring sky birds stay crisp!)
+    if (birdBuckets != nullptr && birdProgram_.id() != 0U && birdArrayTex_.id() != 0U) {
+        bool anyBirds = false;
+        for (const auto& bucket : *birdBuckets) {
+            if (!bucket.empty()) {
+                anyBirds = true;
+                break;
+            }
+        }
+        if (anyBirds) {
+            glEnable(GL_CULL_FACE);
+            glBindTextureUnit(3, birdArrayTex_.id());
+            glBindTextureUnit(4, shadowDepthTex_.id());
+            glUseProgram(birdProgram_.id());
+            glProgramUniformMatrix4fv(birdProgram_.id(), locBirdViewProj_, 1, GL_FALSE, glm::value_ptr(viewProj));
+            glProgramUniformMatrix4fv(birdProgram_.id(), locBirdLightViewProj_, 1, GL_FALSE, glm::value_ptr(lightViewProj));
+            glProgramUniform3fv(birdProgram_.id(), locBirdCameraPos_, 1, glm::value_ptr(camTransform.position));
+            glProgramUniform3fv(birdProgram_.id(), locBirdSunDir_, 1, glm::value_ptr(sunDir));
+            glProgramUniform1f(birdProgram_.id(), locBirdNightVis_, sky.nightVisibility);
+            glProgramUniform1f(birdProgram_.id(), locBirdFogStart_, fogEnd * 0.50f);
+            glProgramUniform1f(birdProgram_.id(), locBirdFogEnd_, fogEnd * 1.15f);
+            uploadSkyUniforms(birdProgram_.id(), birdSkyLocs_, sky, pointLights);
+
+            for (std::size_t ai = 0U; ai < kBirdArchetypeCount; ++ai) {
+                const auto& bucket = (*birdBuckets)[ai];
+                const InstancedTreeMesh& bm = birdArchetypeMeshes_[ai];
+                if (bucket.empty() || bm.indexCount == 0U || bm.vao.id() == 0U) {
+                    continue;
+                }
+                const u32 drawCount = static_cast<u32>(std::min<std::size_t>(bucket.size(), bm.instanceCapacity));
+                glNamedBufferSubData(
+                    bm.instanceVbo.id(),
+                    0,
+                    static_cast<GLsizeiptr>(drawCount * sizeof(BirdRenderInstance)),
+                    bucket.data());
+                glBindVertexArray(bm.vao.id());
+                glDrawElementsInstanced(
+                    GL_TRIANGLES,
+                    static_cast<GLsizei>(bm.indexCount),
+                    GL_UNSIGNED_INT,
+                    nullptr,
+                    static_cast<GLsizei>(drawCount));
+                stats.trianglesDrawn += (bm.indexCount / 3U) * drawCount;
+            }
+        }
+    }
+
     // Pass 4.5: Floating Lily Pads & Lotus Blossoms on calm water (1 Draw Call, VBO already cached!)
     const u32 lilyCount = cachedLilyCount_;
     if (lilyCount > 0U) {
@@ -5129,8 +5340,8 @@ RenderStats Renderer::renderFrame(
         glProgramUniformMatrix4fv(lilyProgram_.id(), locLilyLightViewProj_, 1, GL_FALSE, glm::value_ptr(lightViewProj));
         glProgramUniform1f(lilyProgram_.id(), locLilyTimeSec_, timeSec);
         glProgramUniform3fv(lilyProgram_.id(), locLilyCameraPos_, 1, glm::value_ptr(camTransform.position));
-        glProgramUniform1f(lilyProgram_.id(), locLilyFadeStart_, 180.0f);
-        glProgramUniform1f(lilyProgram_.id(), locLilyFadeEnd_, 250.0f);
+        glProgramUniform1f(lilyProgram_.id(), locLilyFadeStart_, 340.0f);
+        glProgramUniform1f(lilyProgram_.id(), locLilyFadeEnd_, 440.0f);
         glProgramUniform3fv(lilyProgram_.id(), locLilySunDir_, 1, glm::value_ptr(sunDir));
         glProgramUniform1f(lilyProgram_.id(), locLilyFogStart_, fogEnd * 0.42f);
         glProgramUniform1f(lilyProgram_.id(), locLilyFogEnd_, fogEnd);
@@ -5987,7 +6198,10 @@ void Renderer::renderMenuScreen(int framebufferWidth, int framebufferHeight, con
         drawButton(layout.charactersBtn, "CHARACTERS");
         drawButton(layout.multiPlayerBtn, "MULTI PLAYER");
         drawButton(layout.schematicBtn, "SCHEMATIC");
+        drawButton(layout.optionsBtn, "OPTIONS");
         drawButton(layout.exitBtn, "EXIT");
+    } else if (menu.mode == MenuScreenMode::Options) {
+        drawOptionsMenuPanel(safeW, safeH, menu, false);
     } else if (menu.mode == MenuScreenMode::SinglePlayerWorlds) {
         const SinglePlayerLayout layout = computeSinglePlayerLayout(safeW, safeH);
         const UiRect& p = layout.panel;
@@ -6430,8 +6644,17 @@ void Renderer::renderHud(
     const i32 hh = totalMins / 60;
     const i32 mm = totalMins % 60;
     const char* phaseStr = (sky.nightVisibility > 0.35f) ? "NIGHT" : ((sky.sunDir.y < 0.14f) ? "DUSK" : "DAY");
-    char timeLine[64]{};
-    std::snprintf(timeLine, sizeof(timeLine), "TIME %02d:%02d %s", hh, mm, phaseStr);
+    char timeLine[96]{};
+    std::snprintf(
+        timeLine,
+        sizeof(timeLine),
+        "TIME %02d:%02d %s  |  %s D%d/%d",
+        hh,
+        mm,
+        phaseStr,
+        seasonName(sky.season.season),
+        sky.season.dayInSeason,
+        sky.season.daysPerSeason);
 
     char windLine[96]{};
     const int shelterPct = static_cast<int>(std::lround(std::clamp(hudWind.shelterFactor, 0.0f, 1.0f) * 100.0f));
@@ -7140,6 +7363,37 @@ void Renderer::renderHud(
                 pushUiRect(uiVerts_, lblX, lblY, lblW, lblH, kUiBg);
                 pushUiBorderRect(uiVerts_, lblX, lblY, lblW, lblH, 1.0f, kUiBorder);
                 pushUiText(uiVerts_, lblX + 8.0f, lblY + 5.0f, kScaleSub, selLabel, kUiText);
+            }
+
+            // Compact Monochrome Acoustic Noise Panel (left of Hotbar, symmetric to Combat Stamina)
+            {
+                const f32 nPanelW = 152.0f;
+                const f32 nPanelH = 26.0f;
+                const f32 nx = hbLayout.bar.x - nPanelW - 10.0f;
+                const f32 ny = hbLayout.bar.y + hbLayout.bar.h - nPanelH;
+                if (nx > 8.0f) {
+                    const f32 nFrac = std::clamp(playerState.noiseLevel01, 0.0f, 1.0f);
+                    const bool isLoud = (playerState.noiseRadiusM >= 12.5f);
+                    const glm::vec4 nBorder = isLoud
+                        ? glm::vec4{1.0f, 1.0f, 1.0f, 0.52f}
+                        : kUiBorder;
+                    pushUiRect(uiVerts_, nx, ny, nPanelW, nPanelH, kUiBg);
+                    pushUiBorderRect(uiVerts_, nx, ny, nPanelW, nPanelH, 1.0f, nBorder);
+                    // Subtle empty track + crisp white fill bar
+                    pushUiRect(uiVerts_, nx + 6.0f, ny + 15.0f, nPanelW - 12.0f, 5.0f, glm::vec4{1.0f, 1.0f, 1.0f, 0.10f});
+                    if (nFrac > 0.01f) {
+                        const glm::vec4 fillCol = isLoud
+                            ? glm::vec4{1.0f, 1.0f, 1.0f, 0.96f}
+                            : glm::vec4{0.84f, 0.84f, 0.88f, 0.84f};
+                        pushUiRect(uiVerts_, nx + 6.0f, ny + 15.0f, (nPanelW - 12.0f) * nFrac, 5.0f, fillCol);
+                    }
+                    char nTxt[32]{};
+                    std::snprintf(nTxt, sizeof(nTxt), "NOISE %.1fM", static_cast<double>(playerState.noiseRadiusM));
+                    pushUiText(uiVerts_, nx + 6.0f, ny + 4.0f, 1.0f, nTxt, kUiTextSub);
+                    const char* nLbl = playerState.noiseLabel ? playerState.noiseLabel : "SILENT";
+                    const f32 lblW2 = measureUiTextWidth(nLbl, 1.0f);
+                    pushUiText(uiVerts_, nx + nPanelW - 6.0f - lblW2, ny + 4.0f, 1.0f, nLbl, isLoud ? kUiText : kUiTextSub);
+                }
             }
 
             // Minimal Monochrome Combat HUD (Stamina, Shield Durability, Crosshair Charge Bar & Combat State Pill)
@@ -8056,8 +8310,14 @@ void Renderer::renderHud(
         };
 
         drawPauseBtn(layout.resumeBtn, "RESUME");
+        drawPauseBtn(layout.optionsBtn, "OPTIONS");
         drawPauseBtn(layout.mainMenuBtn, pauseOverlay.hasSavedWorld ? "SAVE & MAIN MENU" : "MAIN MENU");
         drawPauseBtn(layout.exitBtn, "EXIT");
+    }
+
+    // Live Graphics Options Overlay (when ESC -> OPTIONS is open over the live 3D world!)
+    if (pauseOverlay.mode == MenuScreenMode::Options) {
+        drawOptionsMenuPanel(framebufferWidth, framebufferHeight, pauseOverlay, true);
     }
 
     // Survival Death & Respawn Overlay
@@ -8281,15 +8541,21 @@ void Renderer::renderHud(
             ? pauseOverlay.worldMapViewBlocksPerCell
             : 8.0f;
         const i32 viewSpanM = static_cast<i32>(std::lround(192.0f * activeBpc));
+        char spanBuf[24]{};
+        if (viewSpanM >= 10000) {
+            std::snprintf(spanBuf, sizeof(spanBuf), "%.1f KM", static_cast<f32>(viewSpanM) / 1000.0f);
+        } else {
+            std::snprintf(spanBuf, sizeof(spanBuf), "%dM", viewSpanM);
+        }
         char mapInfo[128]{};
         std::snprintf(
             mapInfo,
             sizeof(mapInfo),
-            "X: %.0f  Z: %.0f  |  %s  |  %dM%s",
+            "X: %.0f  Z: %.0f  |  %s  |  %s%s",
             pauseOverlay.worldMapPlayerXZ.x,
             pauseOverlay.worldMapPlayerXZ.y,
             biomeName(hudBiome),
-            viewSpanM,
+            spanBuf,
             pauseOverlay.worldMapBuilding ? "  (SCANNING...)" : "");
         const f32 infoW = measureUiTextWidth(mapInfo, 1.15f);
         pushUiText(uiVerts_, mapX + mapSize - infoW, panelY + pad + 11.0f, 1.15f, mapInfo, kUiTextSub);
@@ -8302,7 +8568,11 @@ void Renderer::renderHud(
         const f32 barPx = mapSize * 0.25f;
         const i32 barMeters = static_cast<i32>(std::lround(static_cast<f32>(viewSpanM) * 0.25f));
         char scaleBuf[32]{};
-        std::snprintf(scaleBuf, sizeof(scaleBuf), "%d M", barMeters);
+        if (barMeters >= 3000) {
+            std::snprintf(scaleBuf, sizeof(scaleBuf), "%.1f KM", static_cast<f32>(barMeters) / 1000.0f);
+        } else {
+            std::snprintf(scaleBuf, sizeof(scaleBuf), "%d M", barMeters);
+        }
         const f32 scaleTextW = measureUiTextWidth(scaleBuf, 1.10f);
         const f32 barX = mapX + mapSize - barPx;
         const f32 barY = footerY + 5.0f;
@@ -8354,6 +8624,195 @@ void Renderer::renderHud(
             flushUiVerts(framebufferWidth, framebufferHeight);
         }
     }
+}
+
+void Renderer::drawOptionsMenuPanel(
+    int framebufferWidth,
+    int framebufferHeight,
+    const MenuUiState& menu,
+    bool dimBackdrop) {
+    // Unified monochrome UI palette (AGENTS.md Section 6)
+    constexpr glm::vec4 kDimBg{0.01f, 0.01f, 0.02f, 0.52f};
+    constexpr glm::vec4 kUiBg{0.02f, 0.02f, 0.03f, 0.82f};
+    constexpr glm::vec4 kUiBorder{1.0f, 1.0f, 1.0f, 0.24f};
+    constexpr glm::vec4 kBtnDef{0.09f, 0.09f, 0.11f, 0.80f};
+    constexpr glm::vec4 kBtnHov{0.22f, 0.22f, 0.25f, 0.92f};
+    constexpr glm::vec4 kBtnAct{0.26f, 0.26f, 0.30f, 0.95f};
+    constexpr glm::vec4 kBtnBorderHov{1.0f, 1.0f, 1.0f, 0.65f};
+    constexpr glm::vec4 kBtnBorderAct{1.0f, 1.0f, 1.0f, 0.92f};
+    constexpr glm::vec4 kUiText{1.0f, 1.0f, 1.0f, 0.96f};
+    constexpr glm::vec4 kUiTextSub{0.76f, 0.76f, 0.78f, 0.88f};
+    constexpr glm::vec4 kUiTextDim{0.52f, 0.52f, 0.55f, 0.68f};
+
+    if (dimBackdrop) {
+        pushUiRect(
+            uiVerts_,
+            0.0f,
+            0.0f,
+            static_cast<f32>(framebufferWidth),
+            static_cast<f32>(framebufferHeight),
+            kDimBg);
+    }
+
+    const OptionsMenuLayout L = computeOptionsMenuLayout(framebufferWidth, framebufferHeight);
+    const GraphicsSettings& gs = menu.graphicsSettings;
+    const UiRect& p = L.panel;
+
+    pushUiRect(uiVerts_, p.x, p.y, p.w, p.h, kUiBg);
+    pushUiBorderRect(uiVerts_, p.x, p.y, p.w, p.h, 1.0f, kUiBorder);
+
+    // Header Title + Live Status Badge
+    pushUiText(uiVerts_, p.x + 24.0f, p.y + 20.0f, 2.35f, "OPTIONS", kUiText);
+    const std::string presetBadge = std::string("PRESET: ") + std::string(graphicsPresetLabel(gs.preset));
+    const f32 badgeW = measureUiTextWidth(presetBadge, 1.25f);
+    pushUiText(uiVerts_, p.x + p.w - 24.0f - badgeW, p.y + 28.0f, 1.25f, presetBadge, kUiTextSub);
+
+    // Helper: sleek monochrome button
+    auto drawOptBtn = [&](const UiRect& r, std::string_view label, bool active = false, bool enabled = true, f32 scale = 1.45f) {
+        const bool hov = enabled && r.contains(menu.mouseX, menu.mouseY);
+        const glm::vec4 fill = !enabled
+            ? glm::vec4{0.05f, 0.05f, 0.06f, 0.55f}
+            : (active ? kBtnAct : (hov ? kBtnHov : kBtnDef));
+        const glm::vec4 bdr = !enabled
+            ? glm::vec4{1.0f, 1.0f, 1.0f, 0.12f}
+            : (active ? kBtnBorderAct : (hov ? kBtnBorderHov : kUiBorder));
+        pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, fill);
+        pushUiBorderRect(uiVerts_, r.x, r.y, r.w, r.h, active ? 1.6f : 1.0f, bdr);
+        const f32 tw = measureUiTextWidth(label, scale);
+        const f32 th = 7.0f * scale;
+        pushUiText(uiVerts_, r.x + (r.w - tw) * 0.5f, r.y + (r.h - th) * 0.5f, scale, label, enabled ? kUiText : kUiTextDim);
+    };
+
+    // Category tabs (Graphics active; Controls & Audio planned)
+    drawOptBtn(L.graphicsTab, "GRAPHICS", true, true, 1.35f);
+    drawOptBtn(L.controlsTab, "CONTROLS", false, false, 1.35f);
+    drawOptBtn(L.audioTab, "AUDIO", false, false, 1.35f);
+
+    // Thin divider below tabs
+    pushUiRect(uiVerts_, p.x + 24.0f, p.y + 94.0f, p.w - 48.0f, 1.0f, glm::vec4{1.0f, 1.0f, 1.0f, 0.16f});
+
+    // Preset row
+    pushUiText(uiVerts_, p.x + 24.0f, p.y + 113.0f, 1.35f, "QUALITY PRESET", kUiTextSub);
+    constexpr std::array<GraphicsPreset, 4U> kPresetVals{{
+        GraphicsPreset::Low, GraphicsPreset::Medium, GraphicsPreset::High, GraphicsPreset::Ultra
+    }};
+    for (std::size_t i = 0U; i < OptionsMenuLayout::kPresetCount; ++i) {
+        drawOptBtn(
+            L.presetBtns[i],
+            graphicsPresetLabel(kPresetVals[i]),
+            gs.preset == kPresetVals[i],
+            true,
+            1.35f);
+    }
+
+    // Section captions above the 2 columns
+    pushUiText(uiVerts_, L.renderDistTrack.x, p.y + 148.0f, 1.20f, "WORLD & DISTANT LOD", kUiTextSub);
+    pushUiText(uiVerts_, L.shadowQualityBtn.x, p.y + 148.0f, 1.20f, "QUALITY & DISPLAY", kUiTextSub);
+    pushUiRect(uiVerts_, L.renderDistTrack.x, p.y + 161.0f, L.renderDistTrack.w, 1.0f, glm::vec4{1.0f, 1.0f, 1.0f, 0.14f});
+    pushUiRect(uiVerts_, L.shadowQualityBtn.x, p.y + 161.0f, L.shadowQualityBtn.w, 1.0f, glm::vec4{1.0f, 1.0f, 1.0f, 0.14f});
+
+    // Helper: Monochrome horizontal slider (label top-left, value top-right, track + fill + crisp thumb)
+    auto drawSlider = [&](const UiRect& track, std::string_view label, std::string_view valueStr, f32 frac01, bool enabled = true) {
+        const f32 labelY = track.y - 16.0f;
+        pushUiText(uiVerts_, track.x, labelY, 1.20f, label, enabled ? kUiTextSub : kUiTextDim);
+        const f32 vw = measureUiTextWidth(valueStr, 1.20f);
+        pushUiText(uiVerts_, track.x + track.w - vw, labelY, 1.20f, valueStr, enabled ? kUiText : kUiTextDim);
+
+        const bool hov = enabled && track.contains(menu.mouseX, menu.mouseY);
+        const f32 barY = track.y + (track.h - 10.0f) * 0.5f;
+        pushUiRect(uiVerts_, track.x, barY, track.w, 10.0f, kBtnDef);
+        pushUiBorderRect(uiVerts_, track.x, barY, track.w, 10.0f, 1.0f, hov ? kBtnBorderHov : kUiBorder);
+
+        const f32 t = std::clamp(frac01, 0.0f, 1.0f);
+        const f32 fillW = std::max(0.0f, (track.w - 2.0f) * t);
+        if (fillW > 0.5f) {
+            const glm::vec4 fillCol = enabled
+                ? (hov ? glm::vec4{0.92f, 0.92f, 0.96f, 0.92f} : glm::vec4{0.76f, 0.78f, 0.82f, 0.86f})
+                : glm::vec4{0.35f, 0.35f, 0.38f, 0.55f};
+            pushUiRect(uiVerts_, track.x + 1.0f, barY + 1.0f, fillW, 8.0f, fillCol);
+        }
+        // Crisp vertical thumb handle
+        constexpr f32 kThumbW = 10.0f;
+        constexpr f32 kThumbH = 18.0f;
+        const f32 thumbX = track.x + t * (track.w - kThumbW);
+        const f32 thumbY = track.y + (track.h - kThumbH) * 0.5f;
+        pushUiRect(uiVerts_, thumbX, thumbY, kThumbW, kThumbH, enabled ? kUiText : kUiTextDim);
+        pushUiBorderRect(uiVerts_, thumbX, thumbY, kThumbW, kThumbH, 1.0f, glm::vec4{0.05f, 0.05f, 0.07f, 0.90f});
+    };
+
+    // Helper: Monochrome labeled cycle/toggle button
+    auto drawCycleRow = [&](const UiRect& r, std::string_view label, std::string_view valueStr, bool active = false, bool enabled = true) {
+        const f32 labelY = r.y - 14.0f;
+        pushUiText(uiVerts_, r.x, labelY, 1.20f, label, enabled ? kUiTextSub : kUiTextDim);
+        drawOptBtn(r, valueStr, active, enabled, 1.35f);
+    };
+
+    char valBuf[48]{};
+
+    // --- Left Column: World & Distant LOD ---
+    std::snprintf(valBuf, sizeof(valBuf), "%d CHUNKS (%d M)", gs.renderDistanceChunks, gs.renderDistanceChunks * kChunkSize);
+    drawSlider(
+        L.renderDistTrack,
+        "RENDER DISTANCE",
+        valBuf,
+        static_cast<f32>(gs.renderDistanceChunks - 8) / 16.0f);
+
+    drawCycleRow(
+        L.lodToggleBtn,
+        "DISTANT LOD SYSTEM",
+        gs.lodEnabled ? "ENABLED" : "DISABLED",
+        gs.lodEnabled);
+
+    std::snprintf(valBuf, sizeof(valBuf), "%.1f KM", static_cast<double>(gs.lodDistanceKm));
+    drawSlider(
+        L.lodHorizonTrack,
+        "LOD HORIZON DISTANCE",
+        valBuf,
+        (gs.lodDistanceKm - 1.5f) / 8.5f,
+        gs.lodEnabled);
+
+    drawCycleRow(
+        L.lodStyleBtn,
+        "LOD TERRAIN STYLE",
+        lodStyleLabel(gs.lodStyle),
+        false,
+        gs.lodEnabled);
+
+    drawCycleRow(
+        L.lodTreesBtn,
+        "DISTANT LOD TREES",
+        lodTreeQualityLabel(gs.lodTreeQuality),
+        false,
+        gs.lodEnabled);
+
+    // --- Right Column: Quality & Display ---
+    drawCycleRow(L.shadowQualityBtn, "SUN SHADOW QUALITY", shadowQualityLabel(gs.shadowQuality));
+
+    std::snprintf(valBuf, sizeof(valBuf), "%.0f M", static_cast<double>(gs.grassDistanceM));
+    drawSlider(
+        L.grassDistTrack,
+        "GRASS & FLORA DISTANCE",
+        valBuf,
+        (gs.grassDistanceM - 80.0f) / 360.0f);
+
+    std::snprintf(valBuf, sizeof(valBuf), "%.0f DEG", static_cast<double>(gs.fovDeg));
+    drawSlider(
+        L.fovTrack,
+        "FIELD OF VIEW (FOV)",
+        valBuf,
+        (gs.fovDeg - 55.0f) / 50.0f);
+
+    drawCycleRow(L.fogDensityBtn, "ATMOSPHERIC FOG & MIST", fogDensityLabel(gs.fogDensity));
+    drawCycleRow(L.vsyncBtn, "VSYNC", vsyncModeLabel(gs.vsync));
+    drawCycleRow(L.displayModeBtn, "DISPLAY MODE", displayModeLabel(gs.displayMode));
+
+    // Footer bar + auto-save note
+    pushUiRect(uiVerts_, p.x + 24.0f, L.resetBtn.y - 12.0f, p.w - 48.0f, 1.0f, glm::vec4{1.0f, 1.0f, 1.0f, 0.16f});
+    drawOptBtn(L.resetBtn, "RESET DEFAULTS", false, true, 1.40f);
+    const std::string_view savedNote = "CHANGES APPLY LIVE & SAVE TO SETTINGS.JSON";
+    const f32 noteW = measureUiTextWidth(savedNote, 1.05f);
+    pushUiText(uiVerts_, p.x + (p.w - noteW) * 0.5f, L.resetBtn.y + 15.0f, 1.05f, savedNote, kUiTextDim);
+    drawOptBtn(L.backBtn, "BACK", false, true, 1.50f);
 }
 
 } // namespace voxel

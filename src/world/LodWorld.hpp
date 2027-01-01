@@ -1,9 +1,12 @@
 #pragma once
 
+#include "core/GraphicsSettings.hpp"
 #include "core/Types.hpp"
 #include "world/TerrainGenerator.hpp"
+#include "world/TreeSystem.hpp"
 
 #include <glm/vec3.hpp>
+#include <glm/vec4.hpp>
 
 #include <condition_variable>
 #include <deque>
@@ -16,7 +19,7 @@
 namespace voxel {
 
 struct LodTileKey {
-    i32 level = 1; // 1 = 2-block step (64m), 2 = 4-block step (128m), 3 = 8-block step (256m)
+    i32 level = 1; // 1 = 2m, 2 = 4m, 3 = 8m, 4 = 16m, 5 = 32m
     i32 tx = 0;
     i32 tz = 0;
 
@@ -35,11 +38,19 @@ struct LodTileKeyHash {
     }
 };
 
+struct LodBuildOptions {
+    LodStyle style = LodStyle::Smooth;
+    LodTreeQuality treeQuality = LodTreeQuality::High;
+
+    [[nodiscard]] constexpr bool operator==(const LodBuildOptions&) const noexcept = default;
+};
+
 struct LodVertex {
     glm::vec3 pos{0.0f};
-    glm::vec3 normal{0.0f};
+    glm::vec3 normal{0.0f, 1.0f, 0.0f};
     glm::vec3 color{1.0f};
-    glm::vec3 waterMeta{0.0f}; // x = isWater (0/1), y = waterDepth, z = waterFoam
+    glm::vec3 waterMeta{0.0f};  // x = isWater (0/1), y = waterDepth, z = waterFoam
+    glm::vec4 detailMeta{0.0f}; // x = forestDensity, y = temperature, z = slope01, w = isAcidWater (0/1)
 };
 
 struct LodTreeImpostor {
@@ -47,8 +58,9 @@ struct LodTreeImpostor {
     f32 height = 6.0f;
     f32 crownRadius = 2.4f;
     glm::vec3 foliageColor{0.26f, 0.40f, 0.22f};
-    f32 foliageLayer = 0.0f; // 0 = broadleaf oak, 1 = conifer pine
+    f32 foliageLayer = 0.0f; // 0 = broadleaf, 1 = conifer
     f32 yawRad = 0.0f;
+    TreeSpecies species = TreeSpecies::Oak;
 };
 
 struct LodMeshData {
@@ -63,6 +75,7 @@ struct LodMeshData {
 
 struct CompletedLodTile {
     LodTileKey key{};
+    u32 generation = 0U;
     LodMeshData mesh{};
 };
 
@@ -82,19 +95,22 @@ inline constexpr i32 kLodTileCells = 32;
     return kLodTileCells * lodStepBlocks(level);
 }
 
-/// Pure-CPU stepped-voxel distant LOD tile mesher (top faces + vertical cliff skirts).
+/// Pure-CPU Distant LOD tile mesher supporting Smooth Sculpted Heightfield and Classic Voxel-Stepped modes,
+/// with edge stitching skirts and volumetric multi-lobe distant tree impostors.
 [[nodiscard]] LodMeshData buildLodTileMesh(
     const TerrainGenerator& generator,
-    LodTileKey key);
+    LodTileKey key,
+    LodBuildOptions options = {});
 
-/// Multi-tier distant LOD ring streamer (LOD 1..3 covering up to ~1,300m horizon).
+/// Multi-tier distant LOD ring streamer (LOD 1..5 covering 1.5 km .. 10.0 km horizon).
 /// Pure CPU with background std::jthread workers; hands CompletedLodTile to main thread.
 class LodWorld {
 public:
     explicit LodWorld(
         const TerrainConfig& terrainConfig = {},
         u32 workerThreads = 2,
-        std::shared_ptr<RiverHydrologyCache> sharedHydrology = nullptr);
+        std::shared_ptr<RiverHydrologyCache> sharedHydrology = nullptr,
+        std::shared_ptr<ContinentWorld> sharedContinents = nullptr);
     ~LodWorld() noexcept;
 
     LodWorld(const LodWorld&) = delete;
@@ -108,20 +124,39 @@ public:
         f32 nearChunkRadiusMeters,
         std::vector<LodTileKey>& outUnloaded);
 
+    void updateStreaming(
+        const glm::vec3& cameraPos,
+        const glm::vec3& cameraForward,
+        f32 nearChunkRadiusMeters,
+        f32 lodHorizonMeters,
+        LodBuildOptions buildOptions,
+        std::vector<LodTileKey>& outUnloaded);
+
+    /// Cancels queued work and unloads all currently tracked tiles (e.g., when switching LOD style or disabling LOD).
+    void clearAllTiles(std::vector<LodTileKey>& outUnloaded);
+
     [[nodiscard]] std::vector<CompletedLodTile> drainCompletedTiles(std::size_t maxCount = 8U);
     [[nodiscard]] std::size_t loadedTileCount() const noexcept { return loadedTiles_.size(); }
 
 private:
+    struct BuildTask {
+        LodTileKey key{};
+        LodBuildOptions options{};
+        u32 generation = 0U;
+    };
+
     void workerLoop(std::stop_token stoken);
 
     TerrainGenerator generator_;
 
+    LodBuildOptions activeOptions_{};
+    u32 activeGeneration_ = 1U;
     std::unordered_set<LodTileKey, LodTileKeyHash> loadedTiles_;
     std::unordered_set<LodTileKey, LodTileKeyHash> inFlight_;
 
     std::mutex queueMutex_;
     std::condition_variable_any queueCv_;
-    std::deque<LodTileKey> taskQueue_;
+    std::deque<BuildTask> taskQueue_;
 
     std::mutex resultMutex_;
     std::deque<CompletedLodTile> completedQueue_;
