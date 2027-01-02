@@ -49,6 +49,9 @@ inline constexpr u8 kMaxGroundFloorPileCount = 16U;
         case ToolKind::Cobblestone:
         case ToolKind::Flint:
         case ToolKind::CopperNugget:
+        case ToolKind::WildBerry:
+        case ToolKind::WildMushroom:
+        case ToolKind::WildHerb:
             return true;
         default:
             return false;

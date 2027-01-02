@@ -471,6 +471,11 @@ bool saveWorldState(
             << static_cast<unsigned>(gi.count) << ' '
             << gi.paintTipColor.r << ' ' << gi.paintTipColor.g << ' ' << gi.paintTipColor.b << "\n";
     }
+    oss << "FLORA_RECORDS " << delta.floraRecords.size() << "\n";
+    for (const SavedFloraRecord& fr : delta.floraRecords) {
+        oss << fr.propKey << ' ' << fr.lastHarvestTotalDays << ' ' << fr.rainBonusAtHarvest << ' '
+            << (fr.hasHarvested ? 1 : 0) << ' ' << (fr.uprooted ? 1 : 0) << "\n";
+    }
 
     if (!writeFileAtomic(worldDir / "edits.dat", oss.str())) {
         return false;
@@ -618,6 +623,18 @@ WorldEditDelta loadWorldEdits(
                     gi.count = static_cast<u16>(std::clamp(countU, 1U, 16U));
                     out.groundItems.push_back(gi);
                 }
+            }
+        } else if (section == "FLORA_RECORDS") {
+            out.floraRecords.reserve(std::min<std::size_t>(count, 262144U));
+            for (std::size_t i = 0; i < count; ++i) {
+                SavedFloraRecord fr{};
+                int harvInt = 0, uprootInt = 0;
+                if (!(in >> fr.propKey >> fr.lastHarvestTotalDays >> fr.rainBonusAtHarvest >> harvInt >> uprootInt)) {
+                    break;
+                }
+                fr.hasHarvested = (harvInt != 0);
+                fr.uprooted = (uprootInt != 0);
+                out.floraRecords.push_back(fr);
             }
         } else {
             break;

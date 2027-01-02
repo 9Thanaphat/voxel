@@ -497,10 +497,10 @@ void VkRenderer::initDescriptorLayoutsAndPool() {
         const VkDescriptorPoolSize poolSizes[3] = {
             {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 16U},
             {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 16U},
-            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1024U},
+            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1536U},
         };
         auto ci = vkStruct<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
-        ci.maxSets = 128U;
+        ci.maxSets = 192U;
         ci.poolSizeCount = 3U;
         ci.pPoolSizes = poolSizes;
         VkDescriptorPool raw = VK_NULL_HANDLE;

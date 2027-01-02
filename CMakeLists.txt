@@ -157,6 +157,8 @@ add_library(voxel_world STATIC
     src/core/GraphicsSettings.cpp
     src/world/Chunk.cpp
     src/world/ChunkMesher.cpp
+    src/world/PlantRegistry.cpp
+    src/world/FloraGrowthSystem.cpp
     src/world/GrassSystem.cpp
     src/world/RavineSystem.cpp
     src/world/RiverHydrology.cpp

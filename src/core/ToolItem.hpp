@@ -30,9 +30,12 @@ enum class ToolKind : u8 {
     FishingRod = 16,
     RawFish = 17,
     Paintbrush = 18,
+    WildBerry = 19,
+    WildMushroom = 20,
+    WildHerb = 21,
 };
 
-inline constexpr u8 kMaxToolKind = static_cast<u8>(ToolKind::Paintbrush);
+inline constexpr u8 kMaxToolKind = static_cast<u8>(ToolKind::WildHerb);
 
 /// Metal / Alloy material enum designed for future smelting & alloy mixing.
 /// All 5 metal tools (Axe, Pickaxe, Shovel, Hoe, Sword) share the exact same
@@ -117,15 +120,31 @@ struct MetalMaterialInfo {
         case ToolKind::FishingRod:    return "SIMPLE FISHING ROD";
         case ToolKind::RawFish:       return "RAW FISH";
         case ToolKind::Paintbrush:    return "PAINTBRUSH";
+        case ToolKind::WildBerry:     return "WILD BERRIES";
+        case ToolKind::WildMushroom:  return "WILD MUSHROOM";
+        case ToolKind::WildHerb:      return "WILD HERBS";
         case ToolKind::None:          break;
     }
     return "";
 }
 
+[[nodiscard]] constexpr bool isEdibleFoodItem(ToolKind kind) noexcept {
+    return kind == ToolKind::WildBerry || kind == ToolKind::WildMushroom || kind == ToolKind::WildHerb;
+}
+
+[[nodiscard]] constexpr f32 edibleFoodRestore(ToolKind kind) noexcept {
+    switch (kind) {
+        case ToolKind::WildBerry:    return 14.0f;
+        case ToolKind::WildMushroom: return 16.0f;
+        case ToolKind::WildHerb:     return 12.0f;
+        default:                     return 0.0f;
+    }
+}
+
 [[nodiscard]] constexpr bool isResourceItem(ToolKind kind) noexcept {
     return kind == ToolKind::Cobblestone || kind == ToolKind::Stick ||
            kind == ToolKind::Flint || kind == ToolKind::CopperNugget ||
-           kind == ToolKind::RawFish;
+           kind == ToolKind::RawFish || isEdibleFoodItem(kind);
 }
 
 [[nodiscard]] constexpr bool isFlintOnlyTool(ToolKind kind) noexcept {
@@ -332,6 +351,9 @@ struct HotbarItem {
         if (tool == ToolKind::TorchUnlit || tool == ToolKind::RawFish) {
             return 16U;
         }
+        if (isEdibleFoodItem(tool)) {
+            return 32U;
+        }
         return isTool() ? 1U : 64U;
     }
 
@@ -492,6 +514,9 @@ inline constexpr std::size_t kCreativeCategoryCount = 6U;
     out.push_back(HotbarItem::fromTool(ToolKind::FishingRod, MetalType::Flint));
     out.push_back(HotbarItem::fromTool(ToolKind::Paintbrush, MetalType::Flint));
     out.push_back(HotbarItem::fromResource(ToolKind::RawFish, 1U));
+    out.push_back(HotbarItem::fromResource(ToolKind::WildBerry, 1U));
+    out.push_back(HotbarItem::fromResource(ToolKind::WildMushroom, 1U));
+    out.push_back(HotbarItem::fromResource(ToolKind::WildHerb, 1U));
     out.push_back(HotbarItem::fromResource(ToolKind::Cobblestone, 1U));
     out.push_back(HotbarItem::fromResource(ToolKind::Flint, 1U));
     out.push_back(HotbarItem::fromResource(ToolKind::Stick, 1U));

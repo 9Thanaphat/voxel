@@ -1630,7 +1630,7 @@ Renderer::Renderer(SDL_Window* window, const std::filesystem::path& assetsDir)
             return m;
         };
 
-        const std::array<std::pair<ToolKind, const char*>, 13> kToolFiles{{
+        const std::array<std::pair<ToolKind, const char*>, 16> kToolFiles{{
             {ToolKind::FlintKnife,    "flint_knife.bbmodel"},
             {ToolKind::FlintAxe,      "flint_axe.bbmodel"},
             {ToolKind::MetalAxe,      "metal_axe.bbmodel"},
@@ -1644,6 +1644,9 @@ Renderer::Renderer(SDL_Window* window, const std::filesystem::path& assetsDir)
             {ToolKind::TorchLit,      "torch.bbmodel"},
             {ToolKind::RawFish,       "raw_fish.bbmodel"},
             {ToolKind::Paintbrush,    "paintbrush.bbmodel"},
+            {ToolKind::WildBerry,     "wild_berry.bbmodel"},
+            {ToolKind::WildMushroom,  "wild_mushroom.bbmodel"},
+            {ToolKind::WildHerb,      "wild_herb.bbmodel"},
         }};
 
         const std::filesystem::path toolsDir = assetsDir / "models" / "tools";
@@ -1941,6 +1944,28 @@ Renderer::Renderer(SDL_Window* window, const std::filesystem::path& assetsDir)
             if (bi >= 0) {
                 const BbBone& bone = mdl.bones[static_cast<std::size_t>(bi)];
                 reefPropMeshes_[ri] = uploadInstancedPropMesh(bone.vertices, bone.indices);
+            }
+        }
+
+        // Load 8 Volumetric 3D Terrestrial Flora Archetypes (42 species via PlantRegistry!)
+        constexpr std::array<const char*, kFloraPropKindCount> kFloraPropFiles{{
+            "flora_berry_bush", "flora_cactus_tall", "flora_cactus_barrel", "flora_mushroom_cap",
+            "flora_mushroom_cluster", "flora_woody_shrub", "flora_agave_rosette", "flora_wild_crop",
+        }};
+        for (std::size_t fi = 0U; fi < kFloraPropKindCount; ++fi) {
+            const std::filesystem::path bbPath = propsDir / (std::string(kFloraPropFiles[fi]) + ".bbmodel");
+            const std::filesystem::path pngPath = propsDir / (std::string(kFloraPropFiles[fi]) + ".png");
+            if (!std::filesystem::exists(bbPath)) {
+                continue;
+            }
+            if (std::filesystem::exists(pngPath)) {
+                floraPropTex_[fi] = loadRgbaTexture2D(pngPath, true);
+            }
+            const BbModelData mdl = loadBbModel(bbPath);
+            const i32 bi = mdl.findBone("prop_0");
+            if (bi >= 0) {
+                const BbBone& bone = mdl.bones[static_cast<std::size_t>(bi)];
+                floraPropMeshes_[fi] = uploadInstancedPropMesh(bone.vertices, bone.indices);
             }
         }
     }
@@ -4847,6 +4872,9 @@ RenderStats Renderer::renderFrame(
             for (std::size_t ri = 0U; ri < kReefPropKindCount; ++ri) {
                 reefPropInstances_[ri].clear();
             }
+            for (std::size_t fi = 0U; fi < kFloraPropKindCount; ++fi) {
+                floraPropInstances_[fi].clear();
+            }
             constexpr f32 kMaxPropDistSq = 360.0f * 360.0f;
             const auto gpView = registry.view<const ColumnGroundProps>();
             for (const auto [e, gpCol] : gpView.each()) {
@@ -4863,17 +4891,25 @@ RenderStats Renderer::renderFrame(
                     continue;
                 }
                 for (const GroundPropData& prop : gpCol.props) {
+                    if (isFloraPropKind(prop.kind) && prop.scale.y < 0.02f) {
+                        continue;
+                    }
                     const glm::vec3 d = prop.worldPos - camTransform.position;
                     if (glm::dot(d, d) > kMaxPropDistSq) {
                         continue;
                     }
                     const std::size_t vIdx = static_cast<std::size_t>(prop.variant % 4U);
+                    const f32 packedW = isFloraPropKind(prop.kind)
+                        ? (static_cast<f32>(prop.fruitMode) + std::clamp(prop.swayWeight, 0.0f, 0.90f))
+                        : std::clamp(prop.swayWeight, 0.0f, 0.90f);
                     const GroundPropGpuInstance inst{
                         glm::vec4{prop.worldPos, prop.yawRad},
-                        glm::vec4{prop.scale, 0.0f},
-                        glm::vec4{prop.tint, 1.0f},
+                        glm::vec4{prop.scale, packedW},
+                        glm::vec4{prop.tint, 1.0f + prop.glowStrength},
                     };
-                    if (isReefPropKind(prop.kind)) {
+                    if (isFloraPropKind(prop.kind)) {
+                        floraPropInstances_[floraPropKindIndex(prop.kind)].push_back(inst);
+                    } else if (isReefPropKind(prop.kind)) {
                         reefPropInstances_[reefPropKindIndex(prop.kind)].push_back(inst);
                     } else if (prop.kind == GroundPropKind::Cobblestone) {
                         cobbleInstances_[vIdx].push_back(inst);
@@ -4898,6 +4934,14 @@ RenderStats Renderer::renderFrame(
             if (!anyGroundProps) {
                 for (std::size_t ri = 0U; ri < kReefPropKindCount; ++ri) {
                     if (!reefPropInstances_[ri].empty()) {
+                        anyGroundProps = true;
+                        break;
+                    }
+                }
+            }
+            if (!anyGroundProps) {
+                for (std::size_t fi = 0U; fi < kFloraPropKindCount; ++fi) {
+                    if (!floraPropInstances_[fi].empty()) {
                         anyGroundProps = true;
                         break;
                     }
@@ -4984,6 +5028,44 @@ RenderStats Renderer::renderFrame(
                             static_cast<GLsizei>(sizeof(GroundPropGpuInstance)));
                     }
                     glBindTextureUnit(0, reefPropTex_[ri] ? reefPropTex_[ri].id() : whiteTex_.id());
+                    glNamedBufferSubData(
+                        m.instanceVbo.id(),
+                        0,
+                        static_cast<GLsizeiptr>(insts.size() * sizeof(GroundPropGpuInstance)),
+                        insts.data());
+                    glBindVertexArray(m.vao.id());
+                    glDrawElementsInstanced(
+                        GL_TRIANGLES,
+                        static_cast<GLsizei>(m.indexCount),
+                        GL_UNSIGNED_INT,
+                        nullptr,
+                        static_cast<GLsizei>(insts.size()));
+                    stats.trianglesDrawn += (m.indexCount / 3U) * static_cast<u32>(insts.size());
+                }
+
+                // Draw all 8 3D Volumetric Terrestrial Flora Archetypes (42 species via PlantRegistry!)
+                for (std::size_t fi = 0U; fi < kFloraPropKindCount; ++fi) {
+                    const auto& insts = floraPropInstances_[fi];
+                    InstancedTreeMesh& m = floraPropMeshes_[fi];
+                    if (insts.empty() || m.indexCount == 0U) {
+                        continue;
+                    }
+                    if (insts.size() > m.instanceCapacity) {
+                        m.instanceCapacity = std::max(insts.size(), m.instanceCapacity * 2U);
+                        m.instanceVbo = gl::createBuffer();
+                        glNamedBufferStorage(
+                            m.instanceVbo.id(),
+                            static_cast<GLsizeiptr>(m.instanceCapacity * sizeof(GroundPropGpuInstance)),
+                            nullptr,
+                            GL_DYNAMIC_STORAGE_BIT);
+                        glVertexArrayVertexBuffer(
+                            m.vao.id(),
+                            1,
+                            m.instanceVbo.id(),
+                            0,
+                            static_cast<GLsizei>(sizeof(GroundPropGpuInstance)));
+                    }
+                    glBindTextureUnit(0, floraPropTex_[fi] ? floraPropTex_[fi].id() : whiteTex_.id());
                     glNamedBufferSubData(
                         m.instanceVbo.id(),
                         0,

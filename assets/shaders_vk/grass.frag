@@ -153,7 +153,7 @@ void main() {
         seasonTint = mix(seasonTint, frostTip, u_SeasonParams.w * 0.78);
     }
     vec3 tintedStem = seasonTint * lum;
-    vec3 rawAccent = texel.rgb * (0.94 + dither * 0.12);
+    vec3 rawAccent = texel.rgb * ((v_Layer >= 31.5) ? v_Tint : vec3(1.0)) * (0.94 + dither * 0.12);
     float rootAo = mix(0.52, 1.10, smoothstep(0.0, 0.85, v_TipFactor));
     vec3 baseCol = mix(tintedStem, rawAccent, colorMask) * rootAo * v_Shade;
 

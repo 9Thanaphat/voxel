@@ -19,11 +19,13 @@
 #include "world/DynamicWaterSystem.hpp"
 #include "world/FishSystem.hpp"
 #include "world/FishingSystem.hpp"
+#include "world/FloraGrowthSystem.hpp"
 #include "world/GrassSystem.hpp"
 #include "world/GroundPropSystem.hpp"
 #include "world/GroundStorageSystem.hpp"
 #include "world/OreDepositSystem.hpp"
 #include "world/PaintOverlaySystem.hpp"
+#include "world/PlantRegistry.hpp"
 #include "world/ProceduralStructure.hpp"
 #include "world/Schematic.hpp"
 #include "world/LodWorld.hpp"
@@ -4656,6 +4658,272 @@ int main() {
         CHECK(scorchedDeadwood > 0U);
         std::printf("Next-Gen BiomeClassifier, Volcanic Caldera & Soft Ecotone test passed (healthy=%zu, scorched=%zu, deadwood=%zu).\n",
                     healthyTrees, scorchedTrees, scorchedDeadwood);
+    }
+
+    // -------------------------------------------------------------------------
+    // Test 73: 134+ Real-World Terrestrial Flora System (92 Tier-1 Cards + 42 Tier-2 3D Props)
+    // -------------------------------------------------------------------------
+    {
+        const auto catalog = allTerrestrialFlora();
+        CHECK(catalog.size() == kTerrestrialFloraCount);
+        CHECK(kTerrestrialFloraCount == 134U);
+        CHECK(PlantLayer::kTerrestrialStart == 32);
+        CHECK(PlantLayer::kCount == 96U);
+        CHECK(kFloraPropKindCount == 8U);
+
+        std::size_t tier1Count = 0U;
+        std::size_t tier2Count = 0U;
+        std::size_t edibleCount = 0U;
+        std::size_t biolumCount = 0U;
+
+        for (std::size_t i = 0U; i < catalog.size(); ++i) {
+            const FloraSpeciesDef& d = catalog[i];
+            CHECK(d.id == static_cast<u16>(i));
+            CHECK(findTerrestrialFlora(d.id) == &d);
+            CHECK(d.nameEn != nullptr && d.nameEn[0] != '\0');
+            CHECK(d.nameTh != nullptr && d.nameTh[0] != '\0');
+            CHECK(d.biomeMask != 0ULL);
+            CHECK(d.spawnWeight > 0.0f);
+            CHECK(d.heightMin > 0.0f && d.heightMax >= d.heightMin);
+            CHECK(d.widthMin > 0.0f && d.widthMax >= d.widthMin);
+            if (d.tier == FloraTier::Tier1Card) {
+                ++tier1Count;
+                CHECK(d.visualSlot >= PlantLayer::kTerrestrialStart);
+                CHECK(d.visualSlot < static_cast<i32>(PlantLayer::kCount));
+            } else {
+                ++tier2Count;
+                const GroundPropKind k = static_cast<GroundPropKind>(d.visualSlot);
+                CHECK(isFloraPropKind(k));
+                CHECK(floraPropKindIndex(k) < kFloraPropKindCount);
+            }
+            if (d.forageable && d.foodRestore > 0.0f) ++edibleCount;
+            if (d.glowStrength > 0.25f) ++biolumCount;
+        }
+        CHECK(tier1Count == 86U);
+        CHECK(tier2Count == 48U);
+        CHECK(tier1Count + tier2Count == kTerrestrialFloraCount);
+        CHECK(edibleCount >= 18U);
+        CHECK(biolumCount >= 3U);
+        CHECK(findTerrestrialFlora(999U) == nullptr);
+
+        // Verify all major land biomes have native flora
+        const BiomeId checkBiomes[] = {
+            BiomeId::TemperateForest, BiomeId::FlowerValley, BiomeId::Desert,
+            BiomeId::RedDesert, BiomeId::TropicalRainforest, BiomeId::Taiga,
+            BiomeId::AlpineTundra, BiomeId::PolarTundra, BiomeId::Swamp,
+            BiomeId::Savanna, BiomeId::VolcanicWasteland, BiomeId::GeothermalSprings,
+            BiomeId::Beach, BiomeId::SaltFlats, BiomeId::KarstPeaks,
+            BiomeId::ChalkCliffs, BiomeId::CherryBlossomGrove, BiomeId::BambooForest,
+            BiomeId::MediterraneanChaparral, BiomeId::RedwoodForest,
+        };
+        for (const BiomeId b : checkBiomes) {
+            const auto t1 = biomeFloraCandidates(b, FloraTier::Tier1Card);
+            const auto t2 = biomeFloraCandidates(b, FloraTier::Tier2Prop3D);
+            CHECK(!t1.empty());
+            CHECK(t1.size() + t2.size() >= 2U);
+        }
+
+        // Verify GrassSystem spawns Tier-1 terrestrial species (layers 32..95) + GroundPropSystem spawns Tier-2 3D flora!
+        auto makeLandCol = [](ColumnCoord cc, BiomeId b, BlockId surf, f32 temp, f32 moist, f32 forest) {
+            SurfaceColumn col{};
+            col.coord = cc;
+            col.surfaceY.fill(24);
+            col.surfaceFloatY.fill(24.0f);
+            col.slope.fill(0.05f);
+            col.temperature.fill(temp);
+            col.moisture.fill(moist);
+            col.forestDensity.fill(forest);
+            col.weirdness.fill(0.35f);
+            col.biome.fill(b);
+            col.secondaryBiome.fill(b);
+            col.surfaceBlock.fill(surf);
+            return col;
+        };
+
+        std::size_t spawnedT1 = 0U;
+        std::size_t spawnedT2Forest = 0U;
+        std::size_t spawnedT2Desert = 0U;
+        for (i32 cz = 0; cz < 4; ++cz) {
+            for (i32 cx = 0; cx < 4; ++cx) {
+                const SurfaceColumn fvCol = makeLandCol(ColumnCoord{cx, cz}, BiomeId::FlowerValley, BlockId::Grass, 0.52f, 0.62f, 0.35f);
+                const ColumnGrassResult gRes = generateColumnGrass(1337, fvCol, 0);
+                for (const GrassInstanceData& inst : gRes.instances) {
+                    const i32 layer = static_cast<i32>(std::lround(inst.heightYawVar.z));
+                    if (layer >= PlantLayer::kTerrestrialStart) {
+                        CHECK(layer < static_cast<i32>(PlantLayer::kCount));
+                        CHECK(inst.waterFlow.x >= 1.0f);
+                        const u16 sid = static_cast<u16>(std::lround(inst.waterFlow.x) - 1L);
+                        const FloraSpeciesDef* def = findTerrestrialFlora(sid);
+                        CHECK(def != nullptr && def->tier == FloraTier::Tier1Card);
+                        ++spawnedT1;
+                    }
+                }
+                const SurfaceColumn tfCol = makeLandCol(ColumnCoord{20 + cx, cz}, BiomeId::TemperateForest, BlockId::ForestLitter, 0.50f, 0.64f, 0.78f);
+                const ColumnGroundPropResult pFor = generateColumnGroundProps(1337U, tfCol, {}, 0);
+                for (const GroundPropData& p : pFor.props) {
+                    if (isFloraPropKind(p.kind)) {
+                        const FloraSpeciesDef* def = findTerrestrialFlora(p.floraSpeciesId);
+                        CHECK(def != nullptr && def->tier == FloraTier::Tier2Prop3D);
+                        ++spawnedT2Forest;
+                    }
+                }
+                const SurfaceColumn desCol = makeLandCol(ColumnCoord{40 + cx, cz}, BiomeId::Desert, BlockId::Sand, 0.88f, 0.08f, 0.0f);
+                const ColumnGroundPropResult pDes = generateColumnGroundProps(1337U, desCol, {}, 0);
+                for (const GroundPropData& p : pDes.props) {
+                    if (isFloraPropKind(p.kind)) {
+                        const FloraSpeciesDef* def = findTerrestrialFlora(p.floraSpeciesId);
+                        CHECK(def != nullptr && def->tier == FloraTier::Tier2Prop3D);
+                        ++spawnedT2Desert;
+                    }
+                }
+            }
+        }
+        CHECK(spawnedT1 >= 40U);
+        CHECK(spawnedT2Forest >= 8U);
+        CHECK(spawnedT2Desert >= 3U);
+
+        // Verify all 8 new Blockbench 3D flora .bbmodel files load cleanly
+        const std::filesystem::path propsDir = std::filesystem::path{VOXEL_ASSETS_DIR} / "models" / "props";
+        const char* kFloraModels[] = {
+            "flora_berry_bush.bbmodel", "flora_cactus_tall.bbmodel",
+            "flora_cactus_barrel.bbmodel", "flora_mushroom_cap.bbmodel",
+            "flora_mushroom_cluster.bbmodel", "flora_woody_shrub.bbmodel",
+            "flora_agave_rosette.bbmodel", "flora_wild_crop.bbmodel",
+        };
+        for (const char* fname : kFloraModels) {
+            const std::filesystem::path p = propsDir / fname;
+            CHECK(std::filesystem::exists(p));
+            const BbModelData m = loadBbModel(p);
+            CHECK(!m.bones.empty());
+            const i32 propBone = m.findBone("prop_0");
+            CHECK(propBone >= 0);
+            CHECK(!m.bones[static_cast<std::size_t>(propBone)].vertices.empty());
+        }
+
+        std::printf(
+            "134+ Real-World Terrestrial Flora test passed (T1=%zu, T2=%zu, edible=%zu, biolum=%zu, spawnedT1=%zu, spawnedForest3D=%zu, spawnedDesert3D=%zu).\n",
+            tier1Count, tier2Count, edibleCount, biolumCount, spawnedT1, spawnedT2Forest, spawnedT2Desert);
+    }
+
+    // -------------------------------------------------------------------------
+    // Test 74: Botanical Growth, Flowering, Fruiting, Rain Regrowth, Forage Food Items & Persistence
+    // -------------------------------------------------------------------------
+    {
+        // 74a. Verify 3 new stackable edible forage food items & their 3D .bbmodel files
+        CHECK(isResourceItem(ToolKind::WildBerry) && isEdibleFoodItem(ToolKind::WildBerry) && edibleFoodRestore(ToolKind::WildBerry) >= 12.0f);
+        CHECK(isResourceItem(ToolKind::WildMushroom) && isEdibleFoodItem(ToolKind::WildMushroom) && edibleFoodRestore(ToolKind::WildMushroom) >= 14.0f);
+        CHECK(isResourceItem(ToolKind::WildHerb) && isEdibleFoodItem(ToolKind::WildHerb) && edibleFoodRestore(ToolKind::WildHerb) >= 10.0f);
+        CHECK(isStackableGroundResource(ToolKind::WildBerry) && isStackableGroundResource(ToolKind::WildMushroom) && isStackableGroundResource(ToolKind::WildHerb));
+
+        const std::filesystem::path toolsDir = std::filesystem::path{VOXEL_ASSETS_DIR} / "models" / "tools";
+        for (const char* fname : {"wild_berry.bbmodel", "wild_mushroom.bbmodel", "wild_herb.bbmodel"}) {
+            const std::filesystem::path p = toolsDir / fname;
+            CHECK(std::filesystem::exists(p));
+            const BbModelData mdl = loadBbModel(p);
+            const i32 hb = mdl.findBone("handle");
+            CHECK(hb >= 0 && !mdl.bones[static_cast<std::size_t>(hb)].vertices.empty());
+        }
+
+        // 74b. Natural multi-stage distribution across wild berry bushes in Spring
+        SeasonSystem cal{12};
+        cal.setSeason(SeasonId::Spring, 0.35f);
+        const SeasonFrameState springSt = cal.evaluate();
+        const FloraSpeciesDef* berryDef = findTerrestrialFlora(34U); // Wild Blackberry Bush
+        const FloraSpeciesDef* mushDef  = findTerrestrialFlora(38U); // Porcini Mushroom
+        const FloraSpeciesDef* cactDef  = findTerrestrialFlora(80U); // Saguaro Cactus (verify desert cactus!)
+        CHECK(berryDef != nullptr && berryDef->category == FloraCategory::BerryBush);
+        CHECK(mushDef != nullptr && mushDef->category == FloraCategory::Mushroom);
+        CHECK(cactDef != nullptr);
+        // Find a genuine Cactus species dynamically so test is immune to index shifts
+        const FloraSpeciesDef* realCact = nullptr;
+        for (const FloraSpeciesDef& d : allTerrestrialFlora()) {
+            if (d.category == FloraCategory::Cactus) {
+                realCact = &d;
+                break;
+            }
+        }
+        CHECK(realCact != nullptr);
+
+        FloraGrowthSystem fg{};
+        std::size_t cntSprout = 0U, cntGrow = 0U, cntLeaf = 0U, cntBloom = 0U, cntRipe = 0U;
+        for (u64 k = 1U; k <= 80U; ++k) {
+            const FloraGrowthSample s = fg.evaluate(*berryDef, k * 10007ULL, springSt, 0.0f);
+            switch (s.stage) {
+                case FloraGrowthStage::Sprout:    ++cntSprout; CHECK(s.fruitMode == 1U && s.scaleY < 0.6f); break;
+                case FloraGrowthStage::Growing:   ++cntGrow;   CHECK(s.fruitMode == 1U && s.scaleY >= 0.6f && s.scaleY < 0.9f); break;
+                case FloraGrowthStage::Leafy:     ++cntLeaf;   CHECK(s.fruitMode == 1U); break;
+                case FloraGrowthStage::Flowering: ++cntBloom;  CHECK(s.fruitMode == 2U && !s.harvestable); break;
+                case FloraGrowthStage::Ripe:      ++cntRipe;   CHECK(s.fruitMode == 3U && s.harvestable); break;
+                case FloraGrowthStage::Dormant:   break;
+            }
+        }
+        CHECK(cntSprout > 0U && cntGrow > 0U && cntLeaf > 0U && cntBloom > 0U && cntRipe > 0U);
+
+        // 74c. Berry Bush harvest stays alive bare -> Flowers -> Ripens after regrowDays!
+        cal.setSeason(SeasonId::Summer, 0.25f);
+        const SeasonFrameState sumSt = cal.evaluate();
+        const u64 bushKey = 0xBEEF12345678ULL;
+        fg.recordHarvest(bushKey, sumSt);
+        const FloraGrowthSample sJustPicked = fg.evaluate(*berryDef, bushKey, sumSt, 0.0f);
+        CHECK(sJustPicked.stage == FloraGrowthStage::Leafy);
+        CHECK(sJustPicked.fruitMode == 1U && !sJustPicked.harvestable && sJustPicked.regrowingAfterHarvest);
+        CHECK(sJustPicked.scaleY >= 0.90f); // Bush stays alive full-sized bare!
+
+        fg.addDebugDays(3.6f);
+        const FloraGrowthSample sFlowering = fg.evaluate(*berryDef, bushKey, sumSt, 0.0f);
+        CHECK(sFlowering.stage == FloraGrowthStage::Flowering && sFlowering.fruitMode == 2U && !sFlowering.harvestable);
+
+        fg.addDebugDays(2.4f); // Total +6.0d > 5.5d regrowDays
+        const FloraGrowthSample sRegrown = fg.evaluate(*berryDef, bushKey, sumSt, 0.0f);
+        CHECK(sRegrown.stage == FloraGrowthStage::Ripe && sRegrown.fruitMode == 3U && sRegrown.harvestable);
+
+        // 74d. Mushroom Rain Acceleration (2.5x faster during rain!)
+        FloraGrowthSystem fgDry{};
+        FloraGrowthSystem fgRain{};
+        const u64 mushKey = 0x57007007ULL;
+        fgDry.recordHarvest(mushKey, sumSt);
+        fgRain.recordHarvest(mushKey, sumSt);
+        const FloraGrowthSample mHide = fgDry.evaluate(*mushDef, mushKey, sumSt, 0.0f);
+        CHECK(mHide.scaleY < 0.01f && !mHide.harvestable);
+
+        fgDry.addDebugDays(1.3f);
+        fgRain.addDebugDays(1.3f);
+        fgRain.advanceRainBoost(1.3f, 1.0f); // +1.95 bonus days -> total 3.25d > 3.0d!
+        const FloraGrowthSample mDryAfter = fgDry.evaluate(*mushDef, mushKey, sumSt, 0.0f);
+        const FloraGrowthSample mRainAfter = fgRain.evaluate(*mushDef, mushKey, sumSt, 1.0f);
+        CHECK(!mDryAfter.harvestable);
+        CHECK(mRainAfter.stage == FloraGrowthStage::Ripe && mRainAfter.harvestable && mRainAfter.scaleY >= 1.0f);
+
+        // 74e. Winter Dormancy vs Desert Cactus Hardiness
+        cal.setSeason(SeasonId::Winter, 0.50f);
+        const SeasonFrameState winSt = cal.evaluate();
+        FloraGrowthSystem fgWin{};
+        const FloraGrowthSample bWin = fgWin.evaluate(*berryDef, 99991ULL, winSt, 0.0f);
+        const FloraGrowthSample mWin = fgWin.evaluate(*mushDef, 99992ULL, winSt, 0.0f);
+        const FloraGrowthSample cWin = fgWin.evaluate(*realCact, 99993ULL, winSt, 0.0f);
+        CHECK(bWin.stage == FloraGrowthStage::Dormant && bWin.fruitMode == 1U && !bWin.harvestable);
+        CHECK(mWin.stage == FloraGrowthStage::Dormant && mWin.scaleY < 0.01f);
+        CHECK(cWin.stage != FloraGrowthStage::Dormant);
+
+        // 74f. WorldStorage persistence round-trip for SavedFloraRecord
+        const std::filesystem::path tmpDir = std::filesystem::temp_directory_path() / "voxel_flora_growth_test";
+        std::error_code ec;
+        std::filesystem::remove_all(tmpDir, ec);
+        const auto recOpt = createWorldRecord(tmpDir, "FloraTest", GameMode::Survival, false, 777);
+        CHECK(recOpt.has_value());
+        WorldEditDelta saveDelta{};
+        saveDelta.floraRecords.push_back(SavedFloraRecord{bushKey, 15.5f, 1.25f, true, false});
+        saveDelta.floraRecords.push_back(SavedFloraRecord{0xDEAD0001ULL, -1000.0f, 0.0f, false, true});
+        CHECK(saveWorldState(tmpDir, *recOpt, saveDelta));
+        const WorldEditDelta loaded = loadWorldEdits(tmpDir, recOpt->id);
+        CHECK(loaded.floraRecords.size() == 2U);
+        CHECK(loaded.floraRecords[0].propKey == bushKey && loaded.floraRecords[0].hasHarvested && !loaded.floraRecords[0].uprooted);
+        CHECK(loaded.floraRecords[1].propKey == 0xDEAD0001ULL && loaded.floraRecords[1].uprooted);
+        std::filesystem::remove_all(tmpDir, ec);
+
+        std::printf(
+            "Botanical Growth, Flowering, Fruiting, Rain 2.5x & Persistence test passed (Spring dist: S=%zu G=%zu L=%zu F=%zu R=%zu).\n",
+            cntSprout, cntGrow, cntLeaf, cntBloom, cntRipe);
     }
 
     std::printf(

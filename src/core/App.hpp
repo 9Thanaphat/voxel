@@ -13,6 +13,7 @@
 #include "world/DynamicWaterSystem.hpp"
 #include "world/FishSystem.hpp"
 #include "world/FishingSystem.hpp"
+#include "world/FloraGrowthSystem.hpp"
 #include "world/GroundStorageSystem.hpp"
 #include "world/LodWorld.hpp"
 #include "world/PaintOverlaySystem.hpp"
@@ -109,6 +110,8 @@ private:
         f32 distance = 0.0f;
         const char* name = "GRASS";
         i32 layer = 0;
+        u16 floraSpeciesId = 0xFFFFU;
+        f32 phase01 = 0.5f;
     };
 
     struct CampfireEntity {
@@ -176,6 +179,11 @@ private:
         glm::vec3 boxMax{0.0f};
         f32 distance = 0.0f;
         GroundPropKind kind = GroundPropKind::Cobblestone;
+        u16 floraSpeciesId = 0xFFFFU;
+        u8 growthStage = 4U;
+        f32 growthProgress01 = 1.0f;
+        bool regrowingAfterHarvest = false;
+        f32 daysUntilRipe = 0.0f;
     };
 
     struct GhostBlueprintEntity {
@@ -437,6 +445,7 @@ private:
     bool applyKnifeCutInFront();
     void clearActiveBlockDamage();
     bool tryPickupGroundItem();
+    void refreshLoadedFloraGrowth();
     void updateFallingTrees(f32 dt);
     void updateCampfireParticles(f32 dt, const WindSample& localWind);
     void updateSeasonalParticles(f32 dt, const SeasonFrameState& season, const WindSample& localWind, BiomeId hudBiome, f32 weatherSnowRate = 0.0f);
@@ -622,6 +631,8 @@ private:
     std::vector<PlacedTorchEntity> placedTorches_;
     std::vector<PlacedTorchRenderInstance> placedTorchRenderList_;
     GroundStorageSystem groundStorage_{};
+    FloraGrowthSystem floraGrowth_{};
+    f32 floraGrowthTickAccum_ = 0.0f;
     std::vector<GroundPlacedItemRenderInstance> placedGroundItemRenderList_;
     std::string groundPlacementPrompt_;
     FishSystem fishSystem_{};

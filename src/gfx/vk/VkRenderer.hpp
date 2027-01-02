@@ -424,6 +424,9 @@ private:
     std::array<Image, kReefPropKindCount> reefPropTexs_{};
     std::array<VkDescriptorSet, kReefPropKindCount> matReefProps_{};
     std::array<StaticMesh, kReefPropKindCount> reefPropMeshes_{};
+    std::array<Image, kFloraPropKindCount> floraPropTexs_{};
+    std::array<VkDescriptorSet, kFloraPropKindCount> matFloraProps_{};
+    std::array<StaticMesh, kFloraPropKindCount> floraPropMeshes_{};
     std::vector<GroundPropGpuInstance> groundPropStaging_;
 
     // Chunk Mega-Buffer + Dedicated Transfer Queue Staging + Sub-Allocators (Phase 5 Indirect Draw)

@@ -1,5 +1,6 @@
 #include "world/GroundPropSystem.hpp"
 #include "world/OreDepositSystem.hpp"
+#include "world/PlantRegistry.hpp"
 
 #include <glm/common.hpp>
 
@@ -522,12 +523,160 @@ ColumnGroundPropResult generateColumnGroundProps(
         }
     }
 
+    // -------------------------------------------------------------------------
+    // 4) 3D Volumetric Terrestrial Flora (42 Species across 8 sculpted .bbmodel archetypes:
+    //    Berry Bushes, Tall/Barrel Cacti, Mushrooms & Glowing Fungi, Woody Shrubs, Agave/Aloe, Wild Crops!)
+    // -------------------------------------------------------------------------
+    for (i32 lz = 0; lz < kChunkSize; ++lz) {
+        for (i32 lx = 0; lx < kChunkSize; ++lx) {
+            const std::size_t idx = SurfaceColumn::indexOf(lx, lz);
+            if (column.hasWater[idx] != 0U || column.isSulfideRim[idx] != 0U ||
+                column.surfaceY[idx] < seaLevelY || column.slope[idx] > 0.84f) {
+                continue;
+            }
+            const BiomeId primaryB = column.biome[idx];
+            if (primaryB == BiomeId::Ocean || primaryB == BiomeId::DeepOcean ||
+                primaryB == BiomeId::CoralReef || primaryB == BiomeId::FrozenOcean ||
+                primaryB == BiomeId::Lake) {
+                continue;
+            }
+
+            const i32 wxInt = originX + lx;
+            const i32 wzInt = originZ + lz;
+            const u64 cellKey = splitMix64(
+                (static_cast<u64>(static_cast<u32>(wxInt)) << 32U) ^
+                static_cast<u64>(static_cast<u32>(wzInt)) ^
+                (static_cast<u64>(worldSeed) * 0xF102A3D19B77ULL));
+
+            const BiomeId queryB = (column.ecotoneBlend[idx] > 0.05f && hashTo01(cellKey >> 44U) < column.ecotoneBlend[idx])
+                ? column.secondaryBiome[idx]
+                : primaryB;
+            const auto cands = biomeFloraCandidates(queryB, FloraTier::Tier2Prop3D);
+            if (cands.empty()) {
+                continue;
+            }
+
+            // Check whether this spot sits within ~4.5m of a tree trunk (boosts forest mushroom fruiting!)
+            bool nearTree = false;
+            const f32 cellCx = static_cast<f32>(wxInt) + 0.5f;
+            const f32 cellCz = static_cast<f32>(wzInt) + 0.5f;
+            for (const TreeStickAnchor& t : trees) {
+                const f32 dx = cellCx - t.basePos.x;
+                const f32 dz = cellCz - t.basePos.z;
+                if (dx * dx + dz * dz <= 20.25f) {
+                    nearTree = true;
+                    break;
+                }
+            }
+
+            const f32 moist = column.moisture[idx];
+            f32 baseChance = 0.014f;
+            if (queryB == BiomeId::Desert || queryB == BiomeId::RedDesert || queryB == BiomeId::Badlands) {
+                baseChance = 0.011f;
+            } else if (queryB == BiomeId::MediterraneanChaparral || queryB == BiomeId::Taiga ||
+                       queryB == BiomeId::BirchForest || queryB == BiomeId::TemperateForest ||
+                       queryB == BiomeId::TropicalRainforest || queryB == BiomeId::HighlandMoor) {
+                baseChance = 0.020f;
+            } else if (queryB == BiomeId::VolcanicWasteland || queryB == BiomeId::GeothermalSprings) {
+                baseChance = 0.012f;
+            } else if (queryB == BiomeId::SnowPeaks || queryB == BiomeId::GlacierIceSheet) {
+                baseChance = 0.004f;
+            }
+            if (nearTree) {
+                baseChance += 0.012f * (0.5f + 0.5f * moist);
+            }
+            if (hashTo01(cellKey) >= baseChance) {
+                continue;
+            }
+
+            const u64 h2 = splitMix64(cellKey + 31ULL);
+            const f32 wx = static_cast<f32>(wxInt) + 0.20f + hashTo01(h2) * 0.60f;
+            const f32 wz = static_cast<f32>(wzInt) + 0.20f + hashTo01(h2 >> 24U) * 0.60f;
+            if (isTooCloseToTreeTrunk(wx, wz) || isTooCloseToExisting(wx, wz, 1.25f)) {
+                continue;
+            }
+
+            const BlockId surfBlk = column.surfaceBlock[idx];
+            f32 totalW = 0.0f;
+            for (const u16 fid : cands) {
+                const FloraSpeciesDef* d = findTerrestrialFlora(fid);
+                if (d == nullptr || !blockSupportsFloraSubstrate(surfBlk, d->substrate)) {
+                    continue;
+                }
+                f32 w = d->spawnWeight;
+                if (d->nearTreeBoost) {
+                    w *= nearTree ? (2.1f + moist * 0.9f) : (0.35f + moist * 0.65f);
+                }
+                totalW += w;
+            }
+            if (totalW <= 0.0f) {
+                continue;
+            }
+
+            const u64 h3 = splitMix64(h2 + 67ULL);
+            f32 pick = hashTo01(h3) * totalW;
+            const FloraSpeciesDef* chosen = nullptr;
+            for (const u16 fid : cands) {
+                const FloraSpeciesDef* d = findTerrestrialFlora(fid);
+                if (d == nullptr || !blockSupportsFloraSubstrate(surfBlk, d->substrate)) {
+                    continue;
+                }
+                f32 w = d->spawnWeight;
+                if (d->nearTreeBoost) {
+                    w *= nearTree ? (2.1f + moist * 0.9f) : (0.35f + moist * 0.65f);
+                }
+                chosen = d;
+                pick -= w;
+                if (pick <= 0.0f) {
+                    break;
+                }
+            }
+            if (chosen == nullptr) {
+                continue;
+            }
+
+            const u64 h4 = splitMix64(h3 + 113ULL);
+            const f32 topY = static_cast<f32>(column.surfaceY[idx]) + (column.surfaceIsSlab[idx] != 0U ? 0.5f : 1.0f);
+            const f32 yaw = hashTo01(h3 >> 20U) * kTwoPi;
+            const f32 hScale = chosen->heightMin + hashTo01(h4) * (chosen->heightMax - chosen->heightMin);
+            const f32 wScale = chosen->widthMin + hashTo01(h4 >> 20U) * (chosen->widthMax - chosen->widthMin);
+            const f32 shadeJit = 0.92f + hashTo01(h4 >> 40U) * 0.16f;
+            const glm::vec3 tint = chosen->tintRgb * shadeJit;
+            const GroundPropKind kind = static_cast<GroundPropKind>(chosen->visualSlot);
+            const f32 swayW = (chosen->category == FloraCategory::WildCrop) ? 0.90f
+                            : ((chosen->category == FloraCategory::BerryBush || chosen->category == FloraCategory::WoodyShrub) ? 0.55f : 0.0f);
+
+            const glm::vec3 adultScale{wScale, hScale, wScale};
+            const FloraGrowthTraits gTraits = floraGrowthTraits(*chosen);
+            out.props.push_back(GroundPropData{
+                cellKey ^ 0xF102A3D0ULL,
+                glm::vec3{wx, topY, wz},
+                yaw,
+                adultScale,
+                tint,
+                kind,
+                0U,
+                chosen->id,
+                chosen->glowStrength,
+                swayW,
+                adultScale,
+                4U,
+                static_cast<u8>(gTraits.usesUvFruitSplit ? 3U : 0U),
+                1.0f,
+                false,
+                0.0f,
+            });
+        }
+    }
+
     if (!out.props.empty()) {
         glm::vec3 bMin{1e9f};
         glm::vec3 bMax{-1e9f};
         for (const GroundPropData& p : out.props) {
-            const f32 padXZ = isReefPropKind(p.kind) ? 1.05f : 0.55f;
-            const f32 padY  = isReefPropKind(p.kind) ? 1.25f : 0.45f;
+            const f32 padXZ = isReefPropKind(p.kind) ? 1.05f : (isFloraPropKind(p.kind) ? 1.15f : 0.55f);
+            const f32 padY  = (p.kind == GroundPropKind::FloraCactusTall) ? 3.80f
+                            : (isFloraPropKind(p.kind) ? 1.55f
+                            : (isReefPropKind(p.kind) ? 1.25f : 0.45f));
             bMin = glm::min(bMin, p.worldPos - glm::vec3{padXZ, 0.15f, padXZ});
             bMax = glm::max(bMax, p.worldPos + glm::vec3{padXZ, padY, padXZ});
         }

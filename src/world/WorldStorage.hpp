@@ -74,6 +74,14 @@ struct SavedGroundItem {
     glm::vec3 paintTipColor{0.82f, 0.14f, 0.14f};
 };
 
+struct SavedFloraRecord {
+    u64 propKey = 0ULL;
+    f32 lastHarvestTotalDays = -1000.0f;
+    f32 rainBonusAtHarvest = 0.0f;
+    bool hasHarvested = false;
+    bool uprooted = false;
+};
+
 struct WorldMetadata {
     std::string id;   // Directory name inside worlds/
     std::string name; // User-facing display name
@@ -107,6 +115,7 @@ struct WorldEditDelta {
     std::vector<SavedPaintFace> paintFaces;
     std::vector<SavedSnowPad> snowPads;
     std::vector<SavedGroundItem> groundItems;
+    std::vector<SavedFloraRecord> floraRecords;
 };
 
 /// Parses a numeric seed or hashes an arbitrary non-empty string deterministically into an i32 seed.

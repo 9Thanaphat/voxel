@@ -23,6 +23,8 @@ in vec3 v_Normal;
 in vec2 v_Uv;
 in vec4 v_LightSpacePos;
 in vec3 v_Tint;
+in float v_Glow;
+in float v_FruitMode;
 
 out vec4 o_Color;
 
@@ -71,13 +73,26 @@ vec3 evalPointLights(vec3 worldPos, vec3 n, float wrapFactor) {
 }
 
 void main() {
+    if (v_FruitMode > 0.5 && v_FruitMode < 1.5 && v_Uv.x >= 0.501) {
+        discard;
+    }
     vec4 tex = texture(u_PropTex, v_Uv);
     if (tex.a < 0.1) {
         discard;
     }
-    vec3 baseRgb = tex.rgb * v_Tint;
-
     vec3 nrm = normalize(v_Normal);
+    vec3 baseRgb = tex.rgb * v_Tint;
+    if (v_FruitMode >= 0.5) {
+        if (v_Uv.x < 0.501) {
+            baseRgb = tex.rgb;
+        } else if (v_FruitMode < 2.5) {
+            vec3 blossom = mix(vec3(0.98, 0.96, 0.90), clamp(v_Tint * 1.20, 0.0, 1.0), 0.36);
+            baseRgb = tex.rgb * blossom;
+        } else {
+            baseRgb = tex.rgb * v_Tint * 1.18;
+        }
+    }
+
     vec3 sDir = normalize(u_SunDir);
     float ndotl = max(dot(nrm, sDir), 0.0);
     float shadow = (ndotl > 0.001) ? sampleShadow(v_LightSpacePos, nrm, sDir) : 0.0;
@@ -86,6 +101,10 @@ void main() {
     vec3 ambient = mix(u_AmbientGround, u_AmbientSky, hemi);
     vec3 pointLight = evalPointLights(v_WorldPos, nrm, 0.30) * 0.72;
     vec3 litCol = baseRgb * (ambient + u_SunColor * (ndotl * shadow * 0.85) + pointLight);
+    if (v_Glow > 0.01) {
+        float nightBoost = mix(0.28, 1.0, clamp(-sDir.y * 2.6 + 0.55, 0.0, 1.0));
+        litCol += baseRgb * (v_Glow * nightBoost * 1.05);
+    }
 
     vec3 toFrag = v_WorldPos - u_CameraPos;
     float dist = length(toFrag);

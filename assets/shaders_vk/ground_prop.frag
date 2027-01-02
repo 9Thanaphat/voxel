@@ -11,6 +11,8 @@ layout(location = 1) in vec3 v_Normal;
 layout(location = 2) in vec2 v_Uv;
 layout(location = 3) in vec4 v_LightSpacePos;
 layout(location = 4) in vec3 v_Tint;
+layout(location = 5) in float v_Glow;
+layout(location = 6) in float v_FruitMode;
 
 layout(location = 0) out vec4 o_Color;
 
@@ -58,13 +60,37 @@ vec3 evalPointLights(vec3 worldPos, vec3 n, float wrapFactor) {
 }
 
 void main() {
+    if (v_FruitMode > 0.5 && v_FruitMode < 1.5 && v_Uv.x >= 0.501) {
+        discard;
+    }
     vec4 tex = texture(u_PropTex, v_Uv);
     if (tex.a < 0.1) {
         discard;
     }
-    vec3 baseRgb = tex.rgb * v_Tint;
-
     vec3 nrm = normalize(v_Normal);
+    vec3 baseRgb = tex.rgb * v_Tint;
+    if (v_FruitMode >= 0.5) {
+        if (v_Uv.x < 0.501) {
+            // Left UV half = natural green foliage / cactus / stem (untinted by berry color!)
+            baseRgb = tex.rgb;
+            if (u_SeasonParams.y > 0.02) {
+                vec3 autumnLeaf = vec3(baseRgb.r * 1.38 + 0.08, baseRgb.g * 0.94, baseRgb.b * 0.56);
+                baseRgb = mix(baseRgb, autumnLeaf, u_SeasonParams.y * 0.45);
+            }
+            if (u_SeasonParams.w > 0.02) {
+                float frostMask = clamp(max(nrm.y, 0.0) * 0.85 + 0.15, 0.0, 1.0) * u_SeasonParams.w * 0.55;
+                baseRgb = mix(baseRgb, vec3(0.86, 0.90, 0.95), frostMask);
+            }
+        } else if (v_FruitMode < 2.5) {
+            // Flowering stage (mode 2): delicate creamy-white / pastel species blossoms!
+            vec3 blossom = mix(vec3(0.98, 0.96, 0.90), clamp(v_Tint * 1.20, 0.0, 1.0), 0.36);
+            baseRgb = tex.rgb * blossom;
+        } else {
+            // Ripe stage (mode 3): plump vivid species berries / ripe grain / cactus fruit!
+            baseRgb = tex.rgb * v_Tint * 1.18;
+        }
+    }
+
     vec3 sDir = normalize(u_SunDir);
     float ndotl = max(dot(nrm, sDir), 0.0);
     float shadow = (ndotl > 0.001) ? sampleShadow(v_LightSpacePos, nrm, sDir) : 0.0;
@@ -73,6 +99,11 @@ void main() {
     vec3 ambient = mix(u_AmbientGround, u_AmbientSky, hemi);
     vec3 pointLight = evalPointLights(v_WorldPos, nrm, 0.30) * 0.72;
     vec3 litCol = baseRgb * (ambient + u_SunColor * (ndotl * shadow * 0.85) + pointLight);
+    if (v_Glow > 0.01) {
+        float pulse = 0.78 + 0.22 * sin(u_TimeSec * 2.1 + v_WorldPos.x * 0.8 + v_WorldPos.z * 0.7);
+        float nightBoost = mix(0.28, 1.0, clamp(-sDir.y * 2.6 + 0.55, 0.0, 1.0));
+        litCol += baseRgb * (v_Glow * nightBoost * pulse * 1.15);
+    }
 
     vec3 toFrag = v_WorldPos - u_CameraPos;
     float dist = length(toFrag);

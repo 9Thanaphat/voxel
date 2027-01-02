@@ -33,14 +33,24 @@ void main() {
     float camDist = length(basePos - u_CameraPos);
     float distScale = 1.0 - smoothstep(u_GrassFadeStart, u_GrassFadeEnd, camDist);
 
-    // Terrestrial grass & wildflowers respond to Winter frost (aquatic flora & reef corals stay untouched!)
+    // Terrestrial grass & wildflowers respond to Spring emergence & Winter frost (aquatic flora untouched!)
     bool isLandFlora = (a_WaterFlow.z < 0.05);
-    if (isLandFlora && u_SeasonParams.w > 0.01) {
-        if (abs(layer - 7.0) < 0.5) {
-            // Wildflowers wither softly in deep winter
-            distScale *= mix(1.0, 0.16, u_SeasonParams.w);
-        } else {
-            distScale *= mix(1.0, 0.78, u_SeasonParams.w);
+    if (isLandFlora) {
+        bool isFlower = (abs(layer - 7.0) < 0.5) || (a_WaterFlow.z < -0.5 && a_WaterFlow.z > -1.5);
+        bool isHardy = (a_WaterFlow.z <= -1.5);
+        if (u_SeasonWeights.x > 0.05 && !isHardy) {
+            // Natural Spring sprouting variation: early shoots alongside taller blooms
+            float emerge = mix(1.0, 0.70 + 0.30 * a_HeightYawVar.w, u_SeasonWeights.x * 0.42);
+            distScale *= emerge;
+        }
+        if (u_SeasonParams.w > 0.01) {
+            if (isFlower) {
+                distScale *= mix(1.0, 0.16, u_SeasonParams.w);
+            } else if (isHardy) {
+                distScale *= mix(1.0, 0.90, u_SeasonParams.w);
+            } else {
+                distScale *= mix(1.0, 0.78, u_SeasonParams.w);
+            }
         }
     }
 

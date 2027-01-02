@@ -437,6 +437,10 @@ private:
     std::array<gl::Texture, 6> reefPropTex_{};
     std::array<InstancedTreeMesh, 6> reefPropMeshes_{};
     std::array<std::vector<GroundPropGpuInstance>, 6> reefPropInstances_{};
+    // 8 Volumetric 3D Terrestrial Flora Archetypes (42 species via PlantRegistry!)
+    std::array<gl::Texture, kFloraPropKindCount> floraPropTex_{};
+    std::array<InstancedTreeMesh, kFloraPropKindCount> floraPropMeshes_{};
+    std::array<std::vector<GroundPropGpuInstance>, kFloraPropKindCount> floraPropInstances_{};
     GLint locGroundPropViewProj_ = -1;
     GLint locGroundPropLightViewProj_ = -1;
     GLint locGroundPropSunDir_ = -1;

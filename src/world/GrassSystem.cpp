@@ -1,4 +1,5 @@
 #include "world/GrassSystem.hpp"
+#include "world/PlantRegistry.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -67,9 +68,69 @@ ColumnGrassResult generateColumnGrass(
     const u64 aquaSeed  = splitMix64(static_cast<u64>(static_cast<u32>(worldSeed)) ^ 0x7C9E3779B9ULL);
     const u64 reefSeed  = splitMix64(static_cast<u64>(static_cast<u32>(worldSeed)) ^ 0x3E3F71A955ULL);
     const u64 kelpSeed  = splitMix64(static_cast<u64>(static_cast<u32>(worldSeed)) ^ 0x6E19F04E57ULL);
+    const u64 floraSeed = splitMix64(static_cast<u64>(static_cast<u32>(worldSeed)) ^ 0xF102A7B5C3ULL);
+
+    // Helper: picks a spatially-patched native Tier-1 botanical species from PlantRegistry for `(biome, substrate)`!
+    auto pickNativeTier1Flora = [&](BiomeId b, BlockId surfBlk, i32 wx, i32 wz, u64& localRng) -> const FloraSpeciesDef* {
+        const auto cands = biomeFloraCandidates(b, FloraTier::Tier1Card);
+        if (cands.empty()) {
+            return nullptr;
+        }
+        // Coherent ~16m spatial drift noise so wildflowers/ferns/herbs form natural botanical patches (not confetti!)
+        const f32 driftA = valueNoise2D(floraSeed, static_cast<f32>(wx) * 0.062f + 13.7f, static_cast<f32>(wz) * 0.062f - 8.4f);
+        const f32 driftB = valueNoise2D(floraSeed ^ 0x993311ULL, static_cast<f32>(wx) * 0.14f - 5.1f, static_cast<f32>(wz) * 0.14f + 19.2f);
+        const f32 selector01 = std::clamp(driftA * 0.76f + driftB * 0.18f + next01(localRng) * 0.06f, 0.0f, 0.9999f);
+
+        f32 totalW = 0.0f;
+        for (const u16 fid : cands) {
+            const FloraSpeciesDef* d = findTerrestrialFlora(fid);
+            if (d != nullptr && blockSupportsFloraSubstrate(surfBlk, d->substrate)) {
+                totalW += d->spawnWeight;
+            }
+        }
+        if (totalW <= 0.0f) {
+            return nullptr;
+        }
+        f32 target = selector01 * totalW;
+        const FloraSpeciesDef* fallback = nullptr;
+        for (const u16 fid : cands) {
+            const FloraSpeciesDef* d = findTerrestrialFlora(fid);
+            if (d == nullptr || !blockSupportsFloraSubstrate(surfBlk, d->substrate)) {
+                continue;
+            }
+            fallback = d;
+            target -= d->spawnWeight;
+            if (target <= 0.0f) {
+                return d;
+            }
+        }
+        return fallback;
+    };
 
     f32 minY = std::numeric_limits<f32>::max();
     f32 maxY = std::numeric_limits<f32>::lowest();
+
+    auto pushTier1FloraInstance = [&](const FloraSpeciesDef& def, i32 wx, i32 wz, f32 baseYVal, u64& localRng) {
+        const f32 ox = 0.16f + next01(localRng) * 0.68f;
+        const f32 oz = 0.16f + next01(localRng) * 0.68f;
+        const f32 yaw = next01(localRng) * kTwoPi;
+        const f32 windPhase = next01(localRng);
+        const f32 h = def.heightMin + next01(localRng) * (def.heightMax - def.heightMin);
+        const f32 w = def.widthMin + next01(localRng) * (def.widthMax - def.widthMin);
+        const f32 shade = 0.86f + next01(localRng) * 0.18f;
+        const f32 modeZ = (def.shaderMode == FloraShaderMode::Flower) ? -1.0f
+                        : ((def.shaderMode == FloraShaderMode::HardyEvergreen) ? -2.0f
+                        : ((def.shaderMode == FloraShaderMode::Bioluminescent) ? -3.0f : 0.0f));
+        const f32 glowW = (def.glowStrength > 0.05f) ? -1.0f : 0.0f;
+        GrassInstanceData inst{};
+        inst.posAndScale = glm::vec4{static_cast<f32>(wx) + ox, baseYVal, static_cast<f32>(wz) + oz, w};
+        inst.heightYawVar = glm::vec4{h, yaw, static_cast<f32>(def.visualSlot), windPhase};
+        inst.tintAndShade = glm::vec4{def.tintRgb, shade};
+        inst.waterFlow = glm::vec4{static_cast<f32>(def.id) + 1.0f, 0.0f, modeZ, glowW};
+        out.instances.push_back(inst);
+        minY = std::min(minY, baseYVal);
+        maxY = std::max(maxY, baseYVal + h);
+    };
 
     auto isNearFreshwater = [&](i32 lx, i32 lz) noexcept -> bool {
         bool foundWater = false;
@@ -563,22 +624,49 @@ ColumnGrassResult generateColumnGrass(
             }
 
             // -----------------------------------------------------------------
-            // 2. DRY LAND & RIPARIAN SHORELINE FLORA
-            //    Strictly require fertile soil/turf/silt/mud — NEVER grow plants on rock, pebbles, gravel, scree, or sand!
+            // 2. DRY LAND, EXTREME SUBSTRATES & RIPARIAN SHORELINE FLORA
             // -----------------------------------------------------------------
-            if (!isPlantableLandBlock(column.surfaceBlock[idx])) {
+            if (column.isSulfideRim[idx] != 0U || slope > 0.98f) {
                 continue;
             }
-            if (column.isSulfideRim[idx] != 0U ||
-                biome == BiomeId::Ocean || biome == BiomeId::DeepOcean || biome == BiomeId::CoralReef ||
-                biome == BiomeId::FrozenOcean || biome == BiomeId::Beach ||
-                biome == BiomeId::Lake || biome == BiomeId::Desert || biome == BiomeId::RedDesert ||
-                biome == BiomeId::Badlands || biome == BiomeId::SaltFlats ||
-                biome == BiomeId::SnowPeaks || biome == BiomeId::GlacierIceSheet ||
-                biome == BiomeId::VolcanicWasteland || biome == BiomeId::GeothermalSprings) {
+            const bool isExtremeOrAridBiome =
+                (biome == BiomeId::Beach || biome == BiomeId::Desert || biome == BiomeId::RedDesert ||
+                 biome == BiomeId::Badlands || biome == BiomeId::SaltFlats ||
+                 biome == BiomeId::SnowPeaks || biome == BiomeId::GlacierIceSheet ||
+                 biome == BiomeId::PolarTundra || biome == BiomeId::VolcanicWasteland ||
+                 biome == BiomeId::GeothermalSprings);
+
+            // 2a. Specialized Extreme-Biome Pioneer Flora (Desert Marigold, Sturt's Pea, Marram Grass,
+            //     Arctic Poppy, Reindeer Lichen, Salt Glasswort, Lava Pioneer Fern, Sulfur Lichen!)
+            if (isExtremeOrAridBiome || !isPlantableLandBlock(column.surfaceBlock[idx])) {
+                if (biome == BiomeId::Ocean || biome == BiomeId::DeepOcean ||
+                    biome == BiomeId::CoralReef || biome == BiomeId::FrozenOcean ||
+                    biome == BiomeId::Lake || surfY < seaLevelY || slope > 0.86f) {
+                    continue;
+                }
+                const f32 pPatch = valueNoise2D(patchSeed, static_cast<f32>(wx) * 0.08f, static_cast<f32>(wz) * 0.08f);
+                f32 pioneerChance = 0.0f;
+                if (biome == BiomeId::Beach) pioneerChance = (surfY >= seaLevelY + 1) ? (0.045f + pPatch * 0.075f) : 0.0f;
+                else if (biome == BiomeId::Desert || biome == BiomeId::RedDesert || biome == BiomeId::Badlands) pioneerChance = 0.018f + pPatch * 0.036f;
+                else if (biome == BiomeId::SaltFlats) pioneerChance = (column.ecotoneBlend[idx] > 0.12f) ? (0.03f + pPatch * 0.05f) : 0.004f;
+                else if (biome == BiomeId::PolarTundra) pioneerChance = 0.08f + pPatch * 0.14f;
+                else if (biome == BiomeId::GlacierIceSheet || biome == BiomeId::SnowPeaks) pioneerChance = (slope < 0.55f) ? (0.008f + pPatch * 0.016f) : 0.0f;
+                else if (biome == BiomeId::VolcanicWasteland) pioneerChance = 0.022f + pPatch * 0.045f;
+                else if (biome == BiomeId::GeothermalSprings) pioneerChance = 0.065f + pPatch * 0.11f;
+                else if (biome == BiomeId::ChalkCliffs || biome == BiomeId::RockyCoast || biome == BiomeId::KarstPeaks) pioneerChance = 0.04f + pPatch * 0.08f;
+
+                if (pioneerChance > 0.001f && next01(rng) < pioneerChance) {
+                    const BiomeId queryB = (column.ecotoneBlend[idx] > 0.05f && next01(rng) < column.ecotoneBlend[idx])
+                        ? column.secondaryBiome[idx]
+                        : biome;
+                    if (const FloraSpeciesDef* def = pickNativeTier1Flora(queryB, column.surfaceBlock[idx], wx, wz, rng)) {
+                        pushTier1FloraInstance(*def, wx, wz, baseY, rng);
+                    }
+                }
                 continue;
             }
-            if (slope > 0.98f) {
+            if (biome == BiomeId::Ocean || biome == BiomeId::DeepOcean || biome == BiomeId::CoralReef ||
+                biome == BiomeId::FrozenOcean || biome == BiomeId::Lake) {
                 continue;
             }
 
@@ -708,6 +796,31 @@ ColumnGrassResult generateColumnGrass(
             const i32 tuftCount = (patch > 0.42f && next01(rng) < doubleChance) ? 2 : 1;
 
             for (i32 t = 0; t < tuftCount; ++t) {
+                // Blend native Real-World Botanical Flora from PlantRegistry (92 Tier-1 species across all biomes!)
+                // while keeping a lush meadow/forest grass carpet underneath!
+                const f32 floraChance =
+                    (biome == BiomeId::FlowerValley || biome == BiomeId::CherryBlossomGrove) ? 0.56f
+                    : ((biome == BiomeId::TropicalRainforest || biome == BiomeId::BambooForest ||
+                        biome == BiomeId::MediterraneanChaparral || biome == BiomeId::HighlandMoor ||
+                        biome == BiomeId::KarstPeaks || biome == BiomeId::ChalkCliffs) ? 0.50f
+                    : ((biome == BiomeId::Swamp || biome == BiomeId::MangroveSwamp ||
+                        biome == BiomeId::RedwoodForest || biome == BiomeId::AutumnForest ||
+                        biome == BiomeId::BirchForest || biome == BiomeId::AlpineTundra) ? 0.42f : 0.30f));
+
+                if (next01(rng) < floraChance) {
+                    BiomeId floraB = (column.ecotoneBlend[idx] > 0.04f && next01(rng) < column.ecotoneBlend[idx])
+                        ? column.secondaryBiome[idx]
+                        : biome;
+                    // Inside volcanic scorch buffers, pioneer Fireweed & Lava Ferns naturally appear!
+                    if (column.scorchFactor[idx] > 0.28f && next01(rng) < column.scorchFactor[idx] * 0.65f) {
+                        floraB = BiomeId::VolcanicWasteland;
+                    }
+                    if (const FloraSpeciesDef* def = pickNativeTier1Flora(floraB, column.surfaceBlock[idx], wx, wz, rng)) {
+                        pushTier1FloraInstance(*def, wx, wz, baseY, rng);
+                        continue;
+                    }
+                }
+
                 const f32 ox = 0.16f + next01(rng) * 0.68f;
                 const f32 oz = 0.16f + next01(rng) * 0.68f;
                 const f32 yaw = next01(rng) * kTwoPi;

@@ -1,0 +1,467 @@
+{
+  "meta": {
+    "format_version": "5.0",
+    "model_format": "free",
+    "box_uv": false
+  },
+  "name": "flora_mushroom_cap",
+  "model_identifier": "flora_mushroom_cap",
+  "resolution": {
+    "width": 32,
+    "height": 32
+  },
+  "elements": [
+    {
+      "name": "stem_main",
+      "uuid": "a2e227a3-6192-5994-8c1a-624da9785f7d",
+      "box_uv": false,
+      "from": [
+        -1.4,
+        0.0,
+        -1.4
+      ],
+      "to": [
+        1.4,
+        6.2,
+        1.4
+      ],
+      "origin": [
+        0.0,
+        3.1,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "inflate": 0.0,
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            18,
+            32,
+            32
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            18,
+            32,
+            32
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            18,
+            32,
+            32
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            18,
+            32,
+            32
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            18,
+            32,
+            32
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0,
+            18,
+            32,
+            32
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "name": "cap_low",
+      "uuid": "c90310e5-b173-5802-a09c-64b742be5c22",
+      "box_uv": false,
+      "from": [
+        -4.4,
+        5.6,
+        -4.4
+      ],
+      "to": [
+        4.4,
+        7.6,
+        4.4
+      ],
+      "origin": [
+        0.0,
+        6.6,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "inflate": 0.0,
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            32,
+            18
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            0,
+            32,
+            18
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            0,
+            32,
+            18
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            0,
+            32,
+            18
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            0,
+            32,
+            18
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0,
+            0,
+            32,
+            18
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "name": "cap_top",
+      "uuid": "71a953a4-57df-5724-83fd-a37294ee026d",
+      "box_uv": false,
+      "from": [
+        -3.2,
+        7.4,
+        -3.2
+      ],
+      "to": [
+        3.2,
+        9.2,
+        3.2
+      ],
+      "origin": [
+        0.0,
+        8.3,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "inflate": 0.0,
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            32,
+            18
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            0,
+            32,
+            18
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            0,
+            32,
+            18
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            0,
+            32,
+            18
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            0,
+            32,
+            18
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0,
+            0,
+            32,
+            18
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "name": "stem_sub",
+      "uuid": "b6f1cee7-b61c-5ea1-a830-ace42aad903d",
+      "box_uv": false,
+      "from": [
+        3.0,
+        0.0,
+        1.4
+      ],
+      "to": [
+        4.6,
+        3.8,
+        3.0
+      ],
+      "origin": [
+        3.8,
+        1.9,
+        2.2
+      ],
+      "rotation": [
+        0.0,
+        15.0,
+        -8.0
+      ],
+      "inflate": 0.0,
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            18,
+            32,
+            32
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            18,
+            32,
+            32
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            18,
+            32,
+            32
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            18,
+            32,
+            32
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            18,
+            32,
+            32
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0,
+            18,
+            32,
+            32
+          ],
+          "texture": 0
+        }
+      }
+    },
+    {
+      "name": "cap_sub",
+      "uuid": "ea5ef51b-2e2b-53ae-80e5-89fab94a0db4",
+      "box_uv": false,
+      "from": [
+        1.8,
+        3.4,
+        0.2
+      ],
+      "to": [
+        5.8,
+        5.2,
+        4.2
+      ],
+      "origin": [
+        3.8,
+        4.3,
+        2.2
+      ],
+      "rotation": [
+        0.0,
+        15.0,
+        -8.0
+      ],
+      "inflate": 0.0,
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            32,
+            18
+          ],
+          "texture": 0
+        },
+        "east": {
+          "uv": [
+            0,
+            0,
+            32,
+            18
+          ],
+          "texture": 0
+        },
+        "south": {
+          "uv": [
+            0,
+            0,
+            32,
+            18
+          ],
+          "texture": 0
+        },
+        "west": {
+          "uv": [
+            0,
+            0,
+            32,
+            18
+          ],
+          "texture": 0
+        },
+        "up": {
+          "uv": [
+            0,
+            0,
+            32,
+            18
+          ],
+          "texture": 0
+        },
+        "down": {
+          "uv": [
+            0,
+            0,
+            32,
+            18
+          ],
+          "texture": 0
+        }
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "prop_0",
+      "uuid": "598e2285-4e1e-5562-a48f-58b12a166be2",
+      "origin": [
+        0,
+        0,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "visibility": true
+    }
+  ],
+  "outliner": [
+    {
+      "name": "prop_0",
+      "uuid": "598e2285-4e1e-5562-a48f-58b12a166be2",
+      "isOpen": true,
+      "children": [
+        "a2e227a3-6192-5994-8c1a-624da9785f7d",
+        "c90310e5-b173-5802-a09c-64b742be5c22",
+        "71a953a4-57df-5724-83fd-a37294ee026d",
+        "b6f1cee7-b61c-5ea1-a830-ace42aad903d",
+        "ea5ef51b-2e2b-53ae-80e5-89fab94a0db4"
+      ]
+    }
+  ],
+  "textures": [
+    {
+      "name": "flora_mushroom_cap",
+      "id": "0",
+      "width": 32,
+      "height": 32,
+      "uv_width": 32,
+      "uv_height": 32,
+      "visible": true
+    }
+  ]
+}

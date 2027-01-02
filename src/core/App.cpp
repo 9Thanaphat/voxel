@@ -2,6 +2,7 @@
 
 #include "ecs/Components.hpp"
 #include "gfx/ImageLoader.hpp"
+#include "world/PlantRegistry.hpp"
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <SDL3/SDL.h>
@@ -551,6 +552,8 @@ void App::unloadWorld() {
     placedTorches_.clear();
     placedTorchRenderList_.clear();
     groundStorage_.clear();
+    floraGrowth_.clear();
+    floraGrowthTickAccum_ = 0.0f;
     placedGroundItemRenderList_.clear();
     groundPlacementPrompt_.clear();
     fishSystem_.clear();
@@ -836,6 +839,17 @@ void App::saveActiveWorld() {
             gi.item.metal,
             gi.item.count,
             gi.paintTipColor,
+        });
+    }
+    const auto exportedFlora = floraGrowth_.exportRecords();
+    delta.floraRecords.reserve(exportedFlora.size());
+    for (const FloraPlantRecord& rec : exportedFlora) {
+        delta.floraRecords.push_back(SavedFloraRecord{
+            rec.propKey,
+            rec.lastHarvestTotalDays,
+            rec.rainBonusAtHarvest,
+            rec.hasHarvested,
+            rec.uprooted,
         });
     }
 
@@ -2042,6 +2056,20 @@ void App::finalizeLoadedWorld(PendingWorldInit&& init) {
         restored.paintTipColor = sg.paintTipColor;
         groundStorage_.restoreItem(restored);
     }
+    if (!init.loadedEdits.floraRecords.empty()) {
+        std::vector<FloraPlantRecord> imported;
+        imported.reserve(init.loadedEdits.floraRecords.size());
+        for (const SavedFloraRecord& fr : init.loadedEdits.floraRecords) {
+            imported.push_back(FloraPlantRecord{
+                fr.propKey,
+                fr.lastHarvestTotalDays,
+                fr.rainBonusAtHarvest,
+                fr.hasHarvested,
+                fr.uprooted,
+            });
+        }
+        floraGrowth_.importRecords(imported);
+    }
     for (const u64 tk : init.loadedEdits.felledTreeKeys) {
         felledTreeKeys_.insert(tk);
     }
@@ -2447,7 +2475,7 @@ std::optional<App::PlantHit> App::raycastPlant(
         return (tMin >= 0.0f && tMin <= bestT) ? tMin : -1.0f;
     };
 
-    auto plantNameForLayer = [](i32 layer, bool isLily) noexcept -> const char* {
+    auto plantNameForLayer = [](i32 layer, bool isLily, u16 speciesId = 0xFFFFU) noexcept -> const char* {
         if (isLily) {
             switch (layer) {
                 case LilyLayer::kLilyPad:           return "LILY PAD";
@@ -2460,6 +2488,19 @@ std::optional<App::PlantHit> App::raycastPlant(
                 case LilyLayer::kFloatingSargassum: return "FLOATING SARGASSUM";
                 default:                            return "LILY PAD";
             }
+        }
+        if (speciesId != 0xFFFFU) {
+            if (const FloraSpeciesDef* def = findTerrestrialFlora(speciesId); def != nullptr) {
+                return def->nameEn;
+            }
+        }
+        if (layer >= PlantLayer::kTerrestrialStart && layer < static_cast<i32>(PlantLayer::kCount)) {
+            for (const FloraSpeciesDef& def : allTerrestrialFlora()) {
+                if (def.tier == FloraTier::Tier1Card && def.visualSlot == layer) {
+                    return def.nameEn;
+                }
+            }
+            return "WILD FLORA";
         }
         switch (layer) {
             case PlantLayer::kShortGrass0:
@@ -2524,6 +2565,9 @@ std::optional<App::PlantHit> App::raycastPlant(
                 if (t >= 0.0f && t < bestT) {
                     bestT = t;
                     const i32 layer = static_cast<i32>(std::lround(inst.heightYawVar.z));
+                    const u16 speciesId = (layer >= PlantLayer::kTerrestrialStart && inst.waterFlow.x >= 0.5f)
+                        ? static_cast<u16>(std::lround(inst.waterFlow.x) - 1L)
+                        : 0xFFFFU;
                     best = PlantHit{
                         col,
                         false,
@@ -2536,8 +2580,10 @@ std::optional<App::PlantHit> App::raycastPlant(
                         bMin,
                         bMax,
                         t,
-                        plantNameForLayer(layer, false),
+                        plantNameForLayer(layer, false, speciesId),
                         layer,
+                        speciesId,
+                        inst.heightYawVar.w,
                     };
                 }
             }
@@ -5024,7 +5070,7 @@ void App::handleEvents() {
                                 }
                             }
                         } else {
-                            static constexpr std::array<std::string_view, 32> kCompletions{{
+                            static constexpr std::array<std::string_view, 36> kCompletions{{
                                 "tpbiome ",
                                 "locate ",
                                 "biomes",
@@ -5043,6 +5089,10 @@ void App::handleEvents() {
                                 "summon clear",
                                 "bird_stats",
                                 "fish_stats",
+                                "flora_stats",
+                                "flora_grow 3",
+                                "flora_grow ripe",
+                                "flora_grow reset",
                                 "sound_ring on",
                                 "sound_ring sneak",
                                 "sound_ring off",
@@ -5883,7 +5933,11 @@ void App::handleEvents() {
                                 if (rit != columnGroundProps_.end() && registry_.valid(rit->second)) {
                                     auto& gp = registry_.get<ColumnGroundProps>(rit->second);
                                     if (reefHit->index < gp.props.size()) {
-                                        pickedGroundPropKeys_.insert(gp.props[reefHit->index].key);
+                                        const u64 rmKey = gp.props[reefHit->index].key;
+                                        pickedGroundPropKeys_.insert(rmKey);
+                                        if (isFloraPropKind(reefHit->kind)) {
+                                            floraGrowth_.recordUproot(rmKey);
+                                        }
                                         gp.props[reefHit->index] = gp.props.back();
                                         gp.props.pop_back();
                                         particleRng_ ^= (particleRng_ << 13U);
@@ -6010,7 +6064,7 @@ void App::handleEvents() {
                                 MetalType::Flint,
                                 1U));
                         } else if (const auto reefHit = raycastGroundProp(eyePos, lookDir, plantMaxDist);
-                                   reefHit.has_value() && isReefPropKind(reefHit->kind)) {
+                                   reefHit.has_value() && (isReefPropKind(reefHit->kind) || isFloraPropKind(reefHit->kind))) {
                             startPlayerAction(PlayerActionAnim::GenericSwing, 0.32f);
                             if (isHardReefPropKind(reefHit->kind) && activeGameMode_ == GameMode::Survival) {
                                 showToast("USE A PICKAXE TO HARVEST HARD CORAL", 2.0f);
@@ -6019,13 +6073,18 @@ void App::handleEvents() {
                                 if (rit != columnGroundProps_.end() && registry_.valid(rit->second)) {
                                     auto& gp = registry_.get<ColumnGroundProps>(rit->second);
                                     if (reefHit->index < gp.props.size()) {
-                                        pickedGroundPropKeys_.insert(gp.props[reefHit->index].key);
+                                        const u64 rmKey = gp.props[reefHit->index].key;
+                                        pickedGroundPropKeys_.insert(rmKey);
+                                        if (isFloraPropKind(reefHit->kind)) {
+                                            floraGrowth_.recordUproot(rmKey);
+                                        }
                                         gp.props[reefHit->index] = gp.props.back();
                                         gp.props.pop_back();
                                         particleRng_ ^= (particleRng_ << 13U);
                                         particleRng_ ^= (particleRng_ >> 17U);
                                         particleRng_ ^= (particleRng_ << 5U);
-                                        spawnVoronoiChipBurst(reefHit->blockPos, glm::ivec3{0, 1, 0}, BlockId::Limestone, particleRng_, 4U, fractureShards_);
+                                        const BlockId chipMat = isFloraPropKind(reefHit->kind) ? BlockId::Grass : BlockId::Limestone;
+                                        spawnVoronoiChipBurst(reefHit->blockPos, glm::ivec3{0, 1, 0}, chipMat, particleRng_, 4U, fractureShards_);
                                     }
                                 }
                             }
@@ -6106,6 +6165,30 @@ void App::handleEvents() {
                         }
                         if (heldItem.isTool() && heldItem.tool == ToolKind::Paintbrush) {
                             pickPaintColorAtCrosshair();
+                            break;
+                        }
+                        // Holding Wild Berries / Wild Mushroom / Wild Herbs + RMB (without Shift) eats to restore Hunger!
+                        if (!shiftHeld && heldItem.isResource() && isEdibleFoodItem(heldItem.tool) &&
+                            !gbHit.has_value() && !cfHit.has_value() && !ptHit.has_value() && !lpHit.has_value()) {
+                            if (playerHunger_ >= 99.5f) {
+                                showToast("ALREADY FULL", 1.3f);
+                            } else {
+                                const f32 restore = edibleFoodRestore(heldItem.tool);
+                                playerHunger_ = std::min(100.0f, playerHunger_ + restore);
+                                if (activeGameMode_ == GameMode::Survival) {
+                                    consumeActiveHotbarItem();
+                                }
+                                startPlayerAction(PlayerActionAnim::GenericSwing, 0.30f);
+                                soundSystem_.emitPulse(playerPos_, 1.8f, SoundCategory::Footstep, false);
+                                char eatMsg[96]{};
+                                std::snprintf(
+                                    eatMsg,
+                                    sizeof(eatMsg),
+                                    "ATE %s  (+%d HUNGER)",
+                                    toolKindName(heldItem.tool),
+                                    static_cast<int>(std::lround(restore)));
+                                showToast(eatMsg, 1.8f);
+                            }
                             break;
                         }
                         const BlockId heldSlot = heldItem.isBlock() ? heldItem.block : BlockId::Air;
@@ -7531,19 +7614,30 @@ std::optional<App::GroundPropHit> App::raycastGroundProp(
             const auto& gp = registry_.get<const ColumnGroundProps>(it->second);
             for (std::size_t i = 0U; i < gp.props.size(); ++i) {
                 const GroundPropData& p = gp.props[i];
+                if (isFloraPropKind(p.kind) && p.scale.y < 0.02f) {
+                    continue;
+                }
                 const f32 c = std::abs(std::cos(p.yawRad));
                 const f32 s = std::abs(std::sin(p.yawRad));
                 f32 baseHalfX = 0.17f;
                 f32 baseHalfZ = 0.14f;
                 f32 baseTopH = 0.16f;
                 switch (p.kind) {
-                    case GroundPropKind::Stick:      baseHalfX = 0.31f; baseHalfZ = 0.08f; baseTopH = 0.08f; break;
-                    case GroundPropKind::BrainCoral: baseHalfX = 0.44f; baseHalfZ = 0.42f; baseTopH = 0.54f; break;
-                    case GroundPropKind::TableCoral: baseHalfX = 0.58f; baseHalfZ = 0.58f; baseTopH = 0.72f; break;
-                    case GroundPropKind::TubeSponge: baseHalfX = 0.36f; baseHalfZ = 0.36f; baseTopH = 0.84f; break;
-                    case GroundPropKind::GiantClam:  baseHalfX = 0.42f; baseHalfZ = 0.32f; baseTopH = 0.46f; break;
-                    case GroundPropKind::SeaUrchin:  baseHalfX = 0.24f; baseHalfZ = 0.24f; baseTopH = 0.36f; break;
-                    case GroundPropKind::Starfish:   baseHalfX = 0.32f; baseHalfZ = 0.32f; baseTopH = 0.10f; break;
+                    case GroundPropKind::Stick:               baseHalfX = 0.31f; baseHalfZ = 0.08f; baseTopH = 0.08f; break;
+                    case GroundPropKind::BrainCoral:          baseHalfX = 0.44f; baseHalfZ = 0.42f; baseTopH = 0.54f; break;
+                    case GroundPropKind::TableCoral:          baseHalfX = 0.58f; baseHalfZ = 0.58f; baseTopH = 0.72f; break;
+                    case GroundPropKind::TubeSponge:          baseHalfX = 0.36f; baseHalfZ = 0.36f; baseTopH = 0.84f; break;
+                    case GroundPropKind::GiantClam:           baseHalfX = 0.42f; baseHalfZ = 0.32f; baseTopH = 0.46f; break;
+                    case GroundPropKind::SeaUrchin:           baseHalfX = 0.24f; baseHalfZ = 0.24f; baseTopH = 0.36f; break;
+                    case GroundPropKind::Starfish:            baseHalfX = 0.32f; baseHalfZ = 0.32f; baseTopH = 0.10f; break;
+                    case GroundPropKind::FloraBerryBush:      baseHalfX = 0.42f; baseHalfZ = 0.42f; baseTopH = 0.82f; break;
+                    case GroundPropKind::FloraCactusTall:     baseHalfX = 0.36f; baseHalfZ = 0.36f; baseTopH = 1.95f; break;
+                    case GroundPropKind::FloraCactusBarrel:   baseHalfX = 0.34f; baseHalfZ = 0.34f; baseTopH = 0.62f; break;
+                    case GroundPropKind::FloraMushroomCap:    baseHalfX = 0.26f; baseHalfZ = 0.26f; baseTopH = 0.46f; break;
+                    case GroundPropKind::FloraMushroomCluster:baseHalfX = 0.30f; baseHalfZ = 0.30f; baseTopH = 0.42f; break;
+                    case GroundPropKind::FloraWoodyShrub:     baseHalfX = 0.44f; baseHalfZ = 0.44f; baseTopH = 0.90f; break;
+                    case GroundPropKind::FloraAgaveRosette:   baseHalfX = 0.46f; baseHalfZ = 0.46f; baseTopH = 0.72f; break;
+                    case GroundPropKind::FloraWildCrop:       baseHalfX = 0.36f; baseHalfZ = 0.36f; baseTopH = 0.88f; break;
                     default: break;
                 }
                 const f32 localHalfX = baseHalfX * std::max(0.5f, p.scale.x);
@@ -7582,6 +7676,11 @@ std::optional<App::GroundPropHit> App::raycastGroundProp(
                     bMax,
                     tNear,
                     p.kind,
+                    p.floraSpeciesId,
+                    p.growthStage,
+                    p.growthProgress01,
+                    p.regrowingAfterHarvest,
+                    p.daysUntilRipe,
                 };
             }
         }
@@ -7745,6 +7844,74 @@ bool App::tryPickupGroundItem() {
             auto& gp = registry_.get<ColumnGroundProps>(it->second);
             if (gpHit->index < gp.props.size()) {
                 const GroundPropData picked = gp.props[gpHit->index];
+                if (isFloraPropKind(picked.kind)) {
+                    const FloraSpeciesDef* fdef = findTerrestrialFlora(picked.floraSpeciesId);
+                    const char* fname = (fdef != nullptr) ? fdef->nameEn : "WILD FLORA";
+                    const FloraGrowthStage st = static_cast<FloraGrowthStage>(picked.growthStage);
+                    char floraMsg[144]{};
+                    // Choice 1A: Strict ripeness gate — harvestable only when RIPE!
+                    if (st != FloraGrowthStage::Ripe) {
+                        if (st == FloraGrowthStage::Dormant) {
+                            std::snprintf(floraMsg, sizeof(floraMsg), "%s IS DORMANT IN WINTER", fname);
+                        } else if (picked.regrowingAfterHarvest && picked.daysUntilRipe > 0.05f) {
+                            std::snprintf(
+                                floraMsg,
+                                sizeof(floraMsg),
+                                "%s REGROWING  (%.1fD UNTIL RIPE)",
+                                fname,
+                                static_cast<double>(picked.daysUntilRipe));
+                        } else {
+                            std::snprintf(
+                                floraMsg,
+                                sizeof(floraMsg),
+                                "%s IS STILL %s - WAIT UNTIL RIPE",
+                                fname,
+                                floraGrowthStageName(st));
+                        }
+                        showToast(floraMsg, 2.0f);
+                        return false;
+                    }
+
+                    // Choice 3A: Yield stackable Wild Berries / Wild Mushroom / Wild Herbs (or Stick for non-edible shrubs)
+                    ToolKind yieldTool = ToolKind::Stick;
+                    u16 yieldQty = 1U;
+                    if (fdef != nullptr && fdef->forageable && fdef->foodRestore > 0.0f) {
+                        if (fdef->category == FloraCategory::BerryBush) {
+                            yieldTool = ToolKind::WildBerry;
+                            yieldQty = 2U;
+                        } else if (fdef->category == FloraCategory::Cactus) {
+                            yieldTool = ToolKind::WildBerry;
+                            yieldQty = 1U;
+                        } else if (fdef->category == FloraCategory::Mushroom) {
+                            yieldTool = ToolKind::WildMushroom;
+                            yieldQty = 1U;
+                        } else {
+                            yieldTool = ToolKind::WildHerb;
+                            yieldQty = (fdef->category == FloraCategory::WildCrop) ? 2U : 1U;
+                        }
+                    }
+
+                    if (!addItemToHotbar(HotbarItem::fromResource(yieldTool, yieldQty)) &&
+                        activeGameMode_ == GameMode::Survival) {
+                        showToast("HOTBAR FULL", 1.2f);
+                        return false;
+                    }
+
+                    // Perennial bushes stay alive in place (berries disappear & regrow!); mushrooms/crops shrink & regrow!
+                    const SeasonFrameState sf = seasonSystem_.evaluate();
+                    floraGrowth_.recordHarvest(picked.key, sf);
+                    floraGrowth_.applyToProps(gp.props, sf, weatherSystem_.state().wetness01);
+                    startPlayerAction(PlayerActionAnim::GenericSwing, 0.28f);
+                    std::snprintf(
+                        floraMsg,
+                        sizeof(floraMsg),
+                        "PICKED %uX %s  (%s)",
+                        static_cast<unsigned>(yieldQty),
+                        toolKindName(yieldTool),
+                        fname);
+                    showToast(floraMsg, 2.2f);
+                    return true;
+                }
                 ToolKind rk = ToolKind::Stick;
                 const char* msg = "PICKED UP STICK";
                 if (picked.kind == GroundPropKind::Cobblestone) {
@@ -7799,7 +7966,7 @@ bool App::tryPickupGroundItem() {
                 }
                 const auto& gp = registry_.get<const ColumnGroundProps>(it->second);
                 for (std::size_t i = 0U; i < gp.props.size(); ++i) {
-                    if (isReefPropKind(gp.props[i].kind)) {
+                    if (isReefPropKind(gp.props[i].kind) || isFloraPropKind(gp.props[i].kind)) {
                         continue;
                     }
                     const glm::vec3 diff = gp.props[i].worldPos - footCenter;
@@ -9991,6 +10158,7 @@ void App::executeConsoleCommand(std::string_view raw) {
             const f32 sec = (tokens.size() >= 3U) ? std::clamp(static_cast<f32>(std::atof(tokens[2].c_str())), -600.0f, 600.0f) : 12.0f;
             const f32 dDays = skyCycle_.skipSeconds(sec);
             seasonSystem_.advanceDays(dDays);
+            refreshLoadedFloraGrowth();
             char buf[64]{};
             std::snprintf(buf, sizeof(buf), "SKIPPED TIME BY %.1f SEC", static_cast<double>(sec));
             pushConsoleLog(buf);
@@ -10022,22 +10190,27 @@ void App::executeConsoleCommand(std::string_view raw) {
         if (tokens[1] == "spring") {
             seasonSystem_.setSeason(SeasonId::Spring, 0.35f);
             seasonalParticles_.clear();
+            refreshLoadedFloraGrowth();
             pushConsoleLog("SEASON SET TO SPRING (SAKURA BLOSSOM PEAK)");
         } else if (tokens[1] == "summer") {
             seasonSystem_.setSeason(SeasonId::Summer, 0.45f);
             seasonalParticles_.clear();
+            refreshLoadedFloraGrowth();
             pushConsoleLog("SEASON SET TO SUMMER (LUSH GREEN FOREST)");
         } else if (tokens[1] == "autumn" || tokens[1] == "fall") {
             seasonSystem_.setSeason(SeasonId::Autumn, 0.55f);
             seasonalParticles_.clear();
+            refreshLoadedFloraGrowth();
             pushConsoleLog("SEASON SET TO AUTUMN (GOLDEN & CRIMSON FOLIAGE)");
         } else if (tokens[1] == "winter") {
             seasonSystem_.setSeason(SeasonId::Winter, 0.50f);
             seasonalParticles_.clear();
+            refreshLoadedFloraGrowth();
             pushConsoleLog("SEASON SET TO WINTER (BARE BRANCHES, FROST & SNOW)");
         } else if (tokens[1] == "next") {
             seasonSystem_.nextSeason();
             seasonalParticles_.clear();
+            refreshLoadedFloraGrowth();
             const SeasonFrameState sf = seasonSystem_.evaluate();
             char buf[64]{};
             std::snprintf(buf, sizeof(buf), "SEASON ADVANCED TO %s (YR %d)", seasonName(sf.season), sf.yearNumber);
@@ -10046,6 +10219,7 @@ void App::executeConsoleCommand(std::string_view raw) {
             const f32 d = static_cast<f32>(std::atof(tokens[2].c_str()));
             seasonSystem_.restore(d, seasonSystem_.yearNumber());
             seasonalParticles_.clear();
+            refreshLoadedFloraGrowth();
             const SeasonFrameState sf = seasonSystem_.evaluate();
             char buf[80]{};
             std::snprintf(buf, sizeof(buf), "CALENDAR SET TO %s DAY %d/%d", seasonName(sf.season), sf.dayInSeason, sf.daysPerSeason);
@@ -10323,8 +10497,89 @@ void App::executeConsoleCommand(std::string_view raw) {
         showToast(buf, 3.0f);
         return;
     }
+    if (cmd == "flora_grow") {
+        if (tokens.size() >= 2U && tokens[1] == "ripe") {
+            floraGrowth_.setForceAllRipe(true);
+            refreshLoadedFloraGrowth();
+            pushConsoleLog("FLORA GROWTH: ALL 3D FLORA FORCED TO RIPE FRUITING STAGE");
+            showToast("ALL 3D FLORA RIPENED", 2.4f);
+        } else if (tokens.size() >= 2U && tokens[1] == "reset") {
+            floraGrowth_.resetDebugGrowth();
+            refreshLoadedFloraGrowth();
+            pushConsoleLog("FLORA GROWTH: RESET TO NATURAL SEASONAL CYCLE");
+            showToast("FLORA GROWTH RESET", 2.0f);
+        } else {
+            const f32 addDays = (tokens.size() >= 2U)
+                ? std::clamp(static_cast<f32>(std::atof(tokens[1].c_str())), 0.25f, 48.0f)
+                : 3.0f;
+            floraGrowth_.addDebugDays(addDays);
+            refreshLoadedFloraGrowth();
+            char buf[96]{};
+            std::snprintf(buf, sizeof(buf), "FLORA GROWTH ADVANCED BY +%.1f GAME DAYS", static_cast<double>(addDays));
+            pushConsoleLog(buf);
+            showToast(buf, 2.4f);
+        }
+        return;
+    }
+    if (cmd == "flora_stats") {
+        std::size_t loadedTier1 = 0U;
+        FloraStageSummary stSum{};
+        for (const auto& [col, e] : columnGrass_) {
+            (void)col;
+            if (!registry_.valid(e)) continue;
+            const auto& gd = registry_.get<const ColumnGrassData>(e);
+            for (const GrassInstanceData& inst : gd.instances) {
+                if (inst.heightYawVar.z >= static_cast<f32>(PlantLayer::kTerrestrialStart) - 0.5f) {
+                    ++loadedTier1;
+                }
+            }
+        }
+        for (const auto& [col, e] : columnGroundProps_) {
+            (void)col;
+            if (!registry_.valid(e)) continue;
+            const auto& gp = registry_.get<const ColumnGroundProps>(e);
+            for (const GroundPropData& prop : gp.props) {
+                if (!isFloraPropKind(prop.kind)) continue;
+                ++stSum.total;
+                switch (static_cast<FloraGrowthStage>(prop.growthStage)) {
+                    case FloraGrowthStage::Sprout:    ++stSum.sprout; break;
+                    case FloraGrowthStage::Growing:   ++stSum.growing; break;
+                    case FloraGrowthStage::Leafy:     ++stSum.leafy; break;
+                    case FloraGrowthStage::Flowering: ++stSum.flowering; break;
+                    case FloraGrowthStage::Ripe:      ++stSum.ripe; break;
+                    case FloraGrowthStage::Dormant:   ++stSum.dormant; break;
+                }
+            }
+        }
+        const BiomeId curB = world_
+            ? world_->sampleBiomeAt(playerPos_.x, playerPos_.z)
+            : BiomeId::TemperateForest;
+        const std::size_t nativeT1 = biomeFloraCandidates(curB, FloraTier::Tier1Card).size();
+        const std::size_t nativeT2 = biomeFloraCandidates(curB, FloraTier::Tier2Prop3D).size();
+        char buf[224]{};
+        std::snprintf(
+            buf,
+            sizeof(buf),
+            "FLORA: %zu+40=%zu SP | %s (%zu T1/%zu 3D) | LOADED: %zu T1, %zu 3D [SPR %zu GROW %zu LEAF %zu BLM %zu RIPE %zu DRM %zu]",
+            kTerrestrialFloraCount,
+            kTerrestrialFloraCount + 40U,
+            biomeName(curB),
+            nativeT1,
+            nativeT2,
+            loadedTier1,
+            stSum.total,
+            stSum.sprout,
+            stSum.growing,
+            stSum.leafy,
+            stSum.flowering,
+            stSum.ripe,
+            stSum.dormant);
+        pushConsoleLog(buf);
+        showToast(buf, 4.0f);
+        return;
+    }
     if (cmd == "help") {
-        pushConsoleLog("COMMANDS: summon skeleton_warrior|bird [type] | fish_stats | bird_stats");
+        pushConsoleLog("COMMANDS: summon skeleton_warrior|bird [type] | fish_stats | bird_stats | flora_stats | flora_grow [days|ripe|reset]");
         pushConsoleLog("          shield none|wooden|iron | time day|night|pause|skip [s]");
         pushConsoleLog("          sound_ring on|sneak|off | debug wind|thermal|sound|heat|off | vsync");
         return;
@@ -11611,11 +11866,12 @@ void App::syncChunkMeshes(bool loadingBurst) {
             std::vector<GroundPropData> filtered;
             filtered.reserve(deco.groundProps.props.size());
             for (const GroundPropData& p : deco.groundProps.props) {
-                if (!pickedGroundPropKeys_.contains(p.key)) {
+                if (!pickedGroundPropKeys_.contains(p.key) && !floraGrowth_.isUprooted(p.key)) {
                     filtered.push_back(p);
                 }
             }
             if (!filtered.empty()) {
+                floraGrowth_.applyToProps(filtered, seasonSystem_.evaluate(), weatherSystem_.state().wetness01);
                 const entt::entity pe = registry_.create();
                 registry_.emplace<ColumnGroundProps>(
                     pe,
@@ -11628,6 +11884,19 @@ void App::syncChunkMeshes(bool loadingBurst) {
                 columnGroundProps_.emplace(colCoord, pe);
             }
         }
+    }
+}
+
+void App::refreshLoadedFloraGrowth() {
+    const SeasonFrameState sf = seasonSystem_.evaluate();
+    const f32 wet = weatherSystem_.state().wetness01;
+    for (const auto& [col, pe] : columnGroundProps_) {
+        (void)col;
+        if (!registry_.valid(pe) || !registry_.all_of<ColumnGroundProps>(pe)) {
+            continue;
+        }
+        auto& gp = registry_.get<ColumnGroundProps>(pe);
+        floraGrowth_.applyToProps(gp.props, sf, wet);
     }
 }
 
@@ -13634,6 +13903,12 @@ int App::run() {
             }
             const f32 deltaDays = skyCycle_.advance(dt);
             seasonSystem_.advanceDays(deltaDays);
+            floraGrowth_.advanceRainBoost(deltaDays, weatherSystem_.state().wetness01);
+            floraGrowthTickAccum_ += dt;
+            if (floraGrowthTickAccum_ >= 0.50f) {
+                floraGrowthTickAccum_ = 0.0f;
+                refreshLoadedFloraGrowth();
+            }
             if (consoleLogTimerSec_ > 0.0f) {
                 consoleLogTimerSec_ = std::max(0.0f, consoleLogTimerSec_ - dt);
             }
@@ -13837,31 +14112,66 @@ int App::run() {
         if (const auto gpHit = raycastGroundProp(aimOrigin, aimDir, gpAimMaxDist); gpHit.has_value()) {
             const char* gpLabel = "STICK";
             bool isReef = false;
-            switch (gpHit->kind) {
-                case GroundPropKind::Cobblestone: gpLabel = "COBBLESTONE"; break;
-                case GroundPropKind::Flint:       gpLabel = "FLINT"; break;
-                case GroundPropKind::CopperBit:   gpLabel = "SURFACE COPPER"; break;
-                case GroundPropKind::BrainCoral:  gpLabel = "BRAIN CORAL"; isReef = true; break;
-                case GroundPropKind::TableCoral:  gpLabel = "TABLE CORAL"; isReef = true; break;
-                case GroundPropKind::TubeSponge:  gpLabel = "TUBE SPONGE"; isReef = true; break;
-                case GroundPropKind::GiantClam:   gpLabel = "GIANT REEF CLAM"; isReef = true; break;
-                case GroundPropKind::SeaUrchin:   gpLabel = "SEA URCHIN"; isReef = true; break;
-                case GroundPropKind::Starfish:    gpLabel = "REEF STARFISH"; isReef = true; break;
-                default: break;
-            }
-            if (isReef) {
-                std::snprintf(
-                    campfireHudLabel_,
-                    sizeof(campfireHudLabel_),
-                    "%s%s",
-                    gpLabel,
-                    isHardReefPropKind(gpHit->kind) ? "  (PICKAXE TO HARVEST)" : "");
+            if (isFloraPropKind(gpHit->kind)) {
+                const FloraSpeciesDef* fdef = findTerrestrialFlora(gpHit->floraSpeciesId);
+                gpLabel = (fdef != nullptr) ? fdef->nameEn : "WILD FLORA";
+                const FloraGrowthStage st = static_cast<FloraGrowthStage>(gpHit->growthStage);
+                const int pct = std::clamp(static_cast<int>(std::lround(gpHit->growthProgress01 * 100.0f)), 0, 100);
+                const bool rainBoost = (fdef != nullptr && fdef->category == FloraCategory::Mushroom &&
+                                        weatherSystem_.state().wetness01 > 0.25f);
+                if (st == FloraGrowthStage::Ripe) {
+                    const char* verb = (fdef != nullptr && fdef->category == FloraCategory::BerryBush) ? "PICK BERRIES"
+                                     : ((fdef != nullptr && fdef->category == FloraCategory::Mushroom) ? "PICK MUSHROOM"
+                                     : ((fdef != nullptr && fdef->forageable && fdef->foodRestore > 0.0f) ? "HARVEST" : "CUT"));
+                    std::snprintf(campfireHudLabel_, sizeof(campfireHudLabel_), "%s  [RIPE | [F] %s]", gpLabel, verb);
+                } else if (st == FloraGrowthStage::Dormant) {
+                    std::snprintf(campfireHudLabel_, sizeof(campfireHudLabel_), "%s  [DORMANT | WINTER]", gpLabel);
+                } else if (gpHit->regrowingAfterHarvest && gpHit->daysUntilRipe > 0.05f) {
+                    std::snprintf(
+                        campfireHudLabel_,
+                        sizeof(campfireHudLabel_),
+                        "%s  [%s | REGROWS %.1fD%s]",
+                        gpLabel,
+                        (st == FloraGrowthStage::Leafy) ? "HARVESTED" : floraGrowthStageName(st),
+                        static_cast<double>(gpHit->daysUntilRipe),
+                        rainBoost ? " | RAIN 2.5X" : "");
+                } else {
+                    std::snprintf(
+                        campfireHudLabel_,
+                        sizeof(campfireHudLabel_),
+                        "%s  [%s %d%%%s]",
+                        gpLabel,
+                        floraGrowthStageName(st),
+                        pct,
+                        rainBoost ? " | RAIN 2.5X" : "");
+                }
             } else {
-                std::snprintf(
-                    campfireHudLabel_,
-                    sizeof(campfireHudLabel_),
-                    "%s  ([F] PICK UP)",
-                    gpLabel);
+                switch (gpHit->kind) {
+                    case GroundPropKind::Cobblestone: gpLabel = "COBBLESTONE"; break;
+                    case GroundPropKind::Flint:       gpLabel = "FLINT"; break;
+                    case GroundPropKind::CopperBit:   gpLabel = "SURFACE COPPER"; break;
+                    case GroundPropKind::BrainCoral:  gpLabel = "BRAIN CORAL"; isReef = true; break;
+                    case GroundPropKind::TableCoral:  gpLabel = "TABLE CORAL"; isReef = true; break;
+                    case GroundPropKind::TubeSponge:  gpLabel = "TUBE SPONGE"; isReef = true; break;
+                    case GroundPropKind::GiantClam:   gpLabel = "GIANT REEF CLAM"; isReef = true; break;
+                    case GroundPropKind::SeaUrchin:   gpLabel = "SEA URCHIN"; isReef = true; break;
+                    case GroundPropKind::Starfish:    gpLabel = "REEF STARFISH"; isReef = true; break;
+                    default: break;
+                }
+                if (isReef) {
+                    std::snprintf(
+                        campfireHudLabel_,
+                        sizeof(campfireHudLabel_),
+                        "%s%s",
+                        gpLabel,
+                        isHardReefPropKind(gpHit->kind) ? "  (PICKAXE TO HARVEST)" : "");
+                } else {
+                    std::snprintf(
+                        campfireHudLabel_,
+                        sizeof(campfireHudLabel_),
+                        "%s  ([F] PICK UP)",
+                        gpLabel);
+                }
             }
             targetedBlock = BlockHit{
                 gpHit->blockPos,
@@ -13875,6 +14185,15 @@ int App::run() {
         }
         const f32 plantMaxDist = targetedBlock.has_value() ? targetedBlock->distance : 16.0f;
         if (const auto plantHit = raycastPlant(aimOrigin, aimDir, plantMaxDist); plantHit.has_value()) {
+            const char* plantLabel = plantHit->name;
+            if (!plantHit->isLilyPad && plantHit->floraSpeciesId != 0xFFFFU) {
+                if (const FloraSpeciesDef* fdef = findTerrestrialFlora(plantHit->floraSpeciesId)) {
+                    const char* stLbl = FloraGrowthSystem::evaluateTier1StageLabel(
+                        *fdef, plantHit->phase01, seasonSystem_.evaluate());
+                    std::snprintf(campfireHudLabel_, sizeof(campfireHudLabel_), "%s  [%s]", fdef->nameEn, stLbl);
+                    plantLabel = campfireHudLabel_;
+                }
+            }
             targetedBlock = BlockHit{
                 plantHit->blockPos,
                 glm::ivec3{0, 1, 0},
@@ -13882,7 +14201,7 @@ int App::run() {
                 plantHit->boxMin,
                 plantHit->boxMax,
                 plantHit->distance,
-                plantHit->name,
+                plantLabel,
             };
         }
 

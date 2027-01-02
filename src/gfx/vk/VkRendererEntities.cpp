@@ -319,7 +319,7 @@ void VkRenderer::initEntityAndPropAssets(const std::filesystem::path& assetsDir)
 
     // 6. All Tools + 4-Segment Flexible Fishing Rod + Bobber
     {
-        const std::array<std::pair<ToolKind, const char*>, 13> kToolFiles{{
+        const std::array<std::pair<ToolKind, const char*>, 16> kToolFiles{{
             {ToolKind::FlintKnife,    "flint_knife.bbmodel"},
             {ToolKind::FlintAxe,      "flint_axe.bbmodel"},
             {ToolKind::MetalAxe,      "metal_axe.bbmodel"},
@@ -333,6 +333,9 @@ void VkRenderer::initEntityAndPropAssets(const std::filesystem::path& assetsDir)
             {ToolKind::TorchLit,      "torch.bbmodel"},
             {ToolKind::RawFish,       "raw_fish.bbmodel"},
             {ToolKind::Paintbrush,    "paintbrush.bbmodel"},
+            {ToolKind::WildBerry,     "wild_berry.bbmodel"},
+            {ToolKind::WildMushroom,  "wild_mushroom.bbmodel"},
+            {ToolKind::WildHerb,      "wild_herb.bbmodel"},
         }};
         const std::filesystem::path toolsDir = assetsDir / "models" / "tools";
         for (const auto& [kind, fname] : kToolFiles) {
@@ -536,6 +539,30 @@ void VkRenderer::initEntityAndPropAssets(const std::filesystem::path& assetsDir)
                     mdl.bones[static_cast<std::size_t>(bi)].indices);
             }
         }
+
+        // Load 8 Volumetric 3D Real-World Terrestrial Flora Archetypes (42 species via PlantRegistry!)
+        constexpr std::array<const char*, kFloraPropKindCount> kFloraFiles{{
+            "flora_berry_bush", "flora_cactus_tall", "flora_cactus_barrel", "flora_mushroom_cap",
+            "flora_mushroom_cluster", "flora_woody_shrub", "flora_agave_rosette", "flora_wild_crop",
+        }};
+        for (std::size_t fi = 0U; fi < kFloraPropKindCount; ++fi) {
+            const auto bbP = propsDir / (std::string(kFloraFiles[fi]) + ".bbmodel");
+            const auto pngP = propsDir / (std::string(kFloraFiles[fi]) + ".png");
+            if (!std::filesystem::exists(bbP)) continue;
+            if (std::filesystem::exists(pngP)) {
+                floraPropTexs_[fi] = uploadTexture2DFromFile(ctx_, pngP, true);
+                matFloraProps_[fi] = allocatePropMaterialSet(floraPropTexs_[fi].view());
+            } else {
+                matFloraProps_[fi] = matWhiteSet_;
+            }
+            const BbModelData mdl = loadBbModel(bbP);
+            const i32 bi = mdl.findBone("prop_0");
+            if (bi >= 0) {
+                floraPropMeshes_[fi] = uploadBbMesh(
+                    mdl.bones[static_cast<std::size_t>(bi)].vertices,
+                    mdl.bones[static_cast<std::size_t>(bi)].indices);
+            }
+        }
     }
 }
 
@@ -674,20 +701,31 @@ void VkRenderer::renderGroundAndReefProps(
     const glm::vec3& camPos,
     const glm::mat4& /*viewProj*/,
     RenderStats& stats) {
-    // Buckets: 0..15 = 4 ground prop kinds x 4 variants, 16..21 = 6 reef coral kinds
-    constexpr std::size_t kBucketCount = 16U + kReefPropKindCount;
+    // Buckets: 0..15 = 4 ground prop kinds x 4 variants, 16..21 = 6 reef corals, 22..29 = 8 3D flora archetypes
+    constexpr std::size_t kFloraBase = 16U + kReefPropKindCount;
+    constexpr std::size_t kBucketCount = kFloraBase + kFloraPropKindCount;
     std::array<std::vector<GroundPropGpuInstance>, kBucketCount> buckets{};
 
-    constexpr f32 kMaxPropDistSq = 96.0f * 96.0f;
+    constexpr f32 kMaxSmallPropDistSq = 96.0f * 96.0f;
+    constexpr f32 kMaxFloraPropDistSq = 152.0f * 152.0f;
     auto viewGp = registry.view<ColumnGroundProps>();
     for (const auto entity : viewGp) {
         const auto& cgp = viewGp.get<ColumnGroundProps>(entity);
         const glm::vec3 center = (cgp.boundsMin + cgp.boundsMax) * 0.5f;
         const glm::vec3 d = center - camPos;
-        if ((d.x * d.x + d.z * d.z) > kMaxPropDistSq) continue;
+        const f32 colDistSq = d.x * d.x + d.z * d.z;
+        if (colDistSq > kMaxFloraPropDistSq) continue;
+        const bool allowSmallProps = (colDistSq <= kMaxSmallPropDistSq);
         for (const GroundPropData& p : cgp.props) {
             std::size_t bIdx = kBucketCount;
-            if (isReefPropKind(p.kind)) {
+            if (isFloraPropKind(p.kind)) {
+                if (p.scale.y < 0.02f) {
+                    continue;
+                }
+                bIdx = kFloraBase + floraPropKindIndex(p.kind);
+            } else if (!allowSmallProps) {
+                continue;
+            } else if (isReefPropKind(p.kind)) {
                 bIdx = 16U + reefPropKindIndex(p.kind);
             } else {
                 const std::size_t kindSlot = static_cast<std::size_t>(p.kind);
@@ -695,10 +733,13 @@ void VkRenderer::renderGroundAndReefProps(
                 if (kindSlot < 4U) bIdx = kindSlot * 4U + var;
             }
             if (bIdx < kBucketCount) {
+                const f32 packedW = isFloraPropKind(p.kind)
+                    ? (static_cast<f32>(p.fruitMode) + std::clamp(p.swayWeight, 0.0f, 0.90f))
+                    : std::clamp(p.swayWeight, 0.0f, 0.90f);
                 buckets[bIdx].push_back(GroundPropGpuInstance{
                     glm::vec4{p.worldPos, p.yawRad},
-                    glm::vec4{p.scale, 0.0f},
-                    glm::vec4{p.tint, 1.0f},
+                    glm::vec4{p.scale, packedW},
+                    glm::vec4{p.tint, 1.0f + p.glowStrength},
                 });
             }
         }
@@ -733,10 +774,14 @@ void VkRenderer::renderGroundAndReefProps(
             const auto& set = groundPropSets_[b / 4U];
             mesh = &set.variants[b % 4U];
             matSet = set.matSet;
-        } else {
+        } else if (b < kFloraBase) {
             const std::size_t ri = b - 16U;
             mesh = &reefPropMeshes_[ri];
             matSet = matReefProps_[ri];
+        } else {
+            const std::size_t fi = b - kFloraBase;
+            mesh = &floraPropMeshes_[fi];
+            matSet = matFloraProps_[fi];
         }
         if (!mesh || mesh->indexCount == 0U) continue;
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_.get(), 1U, 1U, &matSet, 0U, nullptr);

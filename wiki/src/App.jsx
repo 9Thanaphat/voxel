@@ -20,6 +20,7 @@ import {
   Fish,
   Feather,
   Box,
+  Sprout,
 } from 'lucide-react';
 import {
   BIOMES,
@@ -32,6 +33,11 @@ import {
   TREES,
   SURVIVAL_SYSTEMS,
 } from './data/wikiData';
+import {
+  FLORA_SUMMARY,
+  FLORA_CATEGORIES,
+  TERRESTRIAL_FLORA,
+} from './data/floraData';
 import BiomeModal from './components/BiomeModal';
 import FishModal from './components/FishModal';
 
@@ -48,6 +54,8 @@ export default function App() {
   const [biomeCategory, setBiomeCategory] = useState('all');
   const [fishFilter, setFishFilter] = useState('all');
   const [birdFilter, setBirdFilter] = useState('all');
+  const [floraFilter, setFloraFilter] = useState('all');
+  const [floraSearch, setFloraSearch] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedBiomeId, setSelectedBiomeId] = useState(null);
   const [selectedFishId, setSelectedFishId] = useState(null);
@@ -126,6 +134,35 @@ export default function App() {
       );
     });
   }, [birdFilter, normalizedQuery]);
+
+  const filteredFlora = useMemo(() => {
+    const q = (floraSearch.trim() || normalizedQuery).toLowerCase();
+    return TERRESTRIAL_FLORA.filter((p) => {
+      if (floraFilter === 'tier2' && p.tier !== 2) return false;
+      else if (floraFilter === 'edible' && !(p.forageable && p.foodRestore > 0)) return false;
+      else if (floraFilter === 'glow' && !p.glow) return false;
+      else if (floraFilter === 'herb' && p.category !== 'herb' && p.category !== 'broadleaf' && p.category !== 'rosette') return false;
+      else if (floraFilter === 'shrub' && p.category !== 'shrub' && p.category !== 'agave') return false;
+      else if (
+        floraFilter !== 'all' &&
+        floraFilter !== 'tier2' &&
+        floraFilter !== 'edible' &&
+        floraFilter !== 'glow' &&
+        floraFilter !== 'herb' &&
+        floraFilter !== 'shrub' &&
+        p.category !== floraFilter
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.nameTh.toLowerCase().includes(q) ||
+        p.categoryTh.toLowerCase().includes(q) ||
+        p.biomes.some((b) => b.toLowerCase().includes(q))
+      );
+    });
+  }, [floraFilter, floraSearch, normalizedQuery]);
 
   const allCreatureModels = useMemo(() => [...FISH_SPECIES, ...BIRD_SPECIES], []);
 
@@ -272,9 +309,9 @@ export default function App() {
               <div className="grid grid-cols-2 divide-x divide-y divide-white/10 border-t border-white/14 bg-black/80 sm:grid-cols-4 sm:divide-y-0">
                 {[
                   { label: 'BIOMES PHOTOGRAPHED', value: '36', sub: 'ทะเล · ป่าดงดิบ · ขั้วโลก · ภูเขาไฟ' },
+                  { label: 'BOTANICAL FLORA', value: `${FLORA_SUMMARY.grandTotal}`, sub: `${FLORA_SUMMARY.terrestrialTotal} พืชบก (48 โมเดล 3D) + ${FLORA_SUMMARY.aquaticTotal} พืชน้ำ` },
                   { label: 'PROCEDURAL TREES', value: '14', sub: 'Space Colonization + Pipe Model' },
-                  { label: 'BLOCK MATERIALS', value: '60 × 7', sub: '60 วัสดุ · 7 รูปทรง + Half-Y Slab' },
-                  { label: 'COMBAT & SURVIVAL', value: '8-STATE', sub: 'Parry · Wall Clank · 3D Diving' },
+                  { label: 'WILDLIFE & COMBAT', value: '36+', sub: 'ปลา 24 · นก 12 · Melee 8-State' },
                 ].map((stat) => (
                   <div key={stat.label} className="p-4 sm:p-5">
                     <p className="font-mono-tech text-[10px] tracking-[0.18em] text-zinc-400">
@@ -373,10 +410,10 @@ export default function App() {
                   </span>
                 </div>
                 <h3 className="font-display mt-4 text-xl font-bold text-white">
-                  ปลา 24 ชนิด · นก 12 ชนิด (3D) & พันธุ์ไม้
+                  ปลา 24 · นก 12 · พืชพรรณ {FLORA_SUMMARY.grandTotal} ชนิด
                 </h3>
                 <p className="mt-2 text-sm leading-relaxed text-zinc-400">
-                  ชมภาพและหมุนดูโมเดล 3D จริงของปลา 24 ชนิดและนก 12 ชนิด (เกาะต้นไม้, ร่อนรับลม, เป็ดลอยน้ำ, นกฮูกกลางคืน) คู่กับพันธุ์ไม้ 14 ชนิด
+                  ชมและหมุนดูโมเดล 3D จริงของปลา 24 ชนิด นก 12 ชนิด สารานุกรมพืชโลกจริง {FLORA_SUMMARY.terrestrialTotal} ชนิด (รวม {FLORA_SUMMARY.tier2Count} โมเดล 3D เก็บกินได้ [F]) พืชน้ำ 40 ชนิด และพันธุ์ไม้ 14 ชนิด
                 </p>
               </div>
 
@@ -962,7 +999,7 @@ export default function App() {
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
                 {TREES.map((tree) => (
                   <div
                     key={tree.name}
@@ -980,6 +1017,124 @@ export default function App() {
                       <div className="line-clamp-2">พบใน: {tree.biomes}</div>
                     </div>
                   </div>
+                ))}
+              </div>
+            </section>
+
+            {/* 134+ Real-World Terrestrial Botanical Encyclopedia (174 Total w/ Aquatic Flora!) */}
+            <section className="space-y-6">
+              <div className="flex flex-col justify-between gap-4 border-b border-white/12 pb-6 lg:flex-row lg:items-end">
+                <div>
+                  <p className="font-mono-tech text-xs tracking-[0.2em] text-emerald-300 uppercase">
+                    LIVE IN-GAME · {FLORA_SUMMARY.terrestrialTotal} TERRESTRIAL + {FLORA_SUMMARY.aquaticTotal} AQUATIC = {FLORA_SUMMARY.grandTotal} SPECIES
+                  </p>
+                  <h2 className="font-display mt-1 flex items-center gap-2.5 text-3xl font-bold text-white">
+                    <Sprout className="h-7 w-7 text-white" />
+                    สารานุกรมพืชพรรณโลกจริง ({FLORA_SUMMARY.terrestrialTotal} ชนิดพืชบก)
+                  </h2>
+                  <p className="mt-2 max-w-3xl text-sm text-zinc-400">
+                    แยกเป็น Tier 1 ({FLORA_SUMMARY.tier1Count} ชนิดผ่าน 96-layer Texture2DArray) และ Tier 2 ({FLORA_SUMMARY.tier2Count} ชนิดจาก 8 โมเดล 3D Blockbench ที่แกว่งตามลมได้) — เล็งดูชื่อสายพันธุ์จริงบน Target Inspector, กด [F] เก็บเบอร์รี่/เห็ดป่า/พืชป่ากินได้ {FLORA_SUMMARY.edibleCount} ชนิด และพบเห็ดเรืองแสงกลางคืน {FLORA_SUMMARY.bioluminescentCount} ชนิด
+                  </p>
+                </div>
+                <div className="relative w-full lg:w-72">
+                  <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-zinc-400" />
+                  <input
+                    type="text"
+                    value={floraSearch}
+                    onChange={(e) => setFloraSearch(e.target.value)}
+                    placeholder="ค้นหาชื่อพืช หรือไบโอม..."
+                    className="w-full border border-white/18 bg-black/70 py-2 pr-3 pl-9 text-xs text-white placeholder-zinc-500 transition focus:border-white focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {FLORA_CATEGORIES.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setFloraFilter(cat.id)}
+                    className={`border px-3 py-1.5 text-xs font-medium transition ${
+                      floraFilter === cat.id
+                        ? 'border-white bg-white text-black'
+                        : 'border-white/15 bg-black/60 text-zinc-300 hover:border-white/40 hover:text-white'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center justify-between text-xs text-zinc-400">
+                <span className="font-mono-tech">
+                  SHOWING {filteredFlora.length} / {TERRESTRIAL_FLORA.length} TERRESTRIAL SPECIES
+                </span>
+                <span className="font-mono-tech text-zinc-500">
+                  CONSOLE: /flora_stats · FORAGE: [F]
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                {filteredFlora.map((plant) => (
+                  <article
+                    key={plant.id}
+                    className="flex flex-col justify-between border border-white/12 bg-white/[0.025] p-3.5 transition hover:border-white/30 hover:bg-white/[0.04]"
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className="inline-block h-2.5 w-2.5 shrink-0 border border-white/35"
+                            style={{ backgroundColor: plant.color }}
+                          />
+                          <h3 className="font-display text-sm font-bold text-white leading-tight">
+                            {plant.name}
+                          </h3>
+                        </div>
+                        <span
+                          className={`font-mono-tech shrink-0 border px-1.5 py-0.5 text-[9px] uppercase ${
+                            plant.tier === 2
+                              ? 'border-emerald-400/45 bg-emerald-950/60 text-emerald-200'
+                              : 'border-white/18 bg-black/60 text-zinc-300'
+                          }`}
+                        >
+                          {plant.tier === 2 ? '3D' : 'CARD'}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-zinc-300">{plant.nameTh}</p>
+
+                      <div className="mt-2.5 flex flex-wrap gap-1.5">
+                        <span className="font-mono-tech border border-white/12 bg-black/50 px-1.5 py-0.5 text-[10px] text-zinc-400">
+                          {plant.categoryTh}
+                        </span>
+                        <span className="font-mono-tech border border-white/12 bg-black/50 px-1.5 py-0.5 text-[10px] text-zinc-400">
+                          {plant.heightRange}
+                        </span>
+                        {plant.forageable && plant.foodRestore > 0 && (
+                          <span className="font-mono-tech border border-amber-400/40 bg-amber-950/60 px-1.5 py-0.5 text-[10px] text-amber-200">
+                            [F] +{plant.foodRestore} HUNGER
+                          </span>
+                        )}
+                        {plant.glow && (
+                          <span className="font-mono-tech inline-flex items-center gap-1 border border-cyan-400/45 bg-cyan-950/60 px-1.5 py-0.5 text-[10px] text-cyan-200">
+                            <Sparkles className="h-2.5 w-2.5" />
+                            GLOW
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="mt-3 flex flex-wrap gap-1 border-t border-white/10 pt-2">
+                      {plant.biomes.map((b) => (
+                        <span
+                          key={b}
+                          className="font-mono-tech border border-white/10 bg-white/[0.03] px-1.5 py-0.5 text-[9px] text-zinc-300"
+                        >
+                          {b}
+                        </span>
+                      ))}
+                    </div>
+                  </article>
                 ))}
               </div>
             </section>

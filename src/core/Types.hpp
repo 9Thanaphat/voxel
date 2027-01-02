@@ -405,7 +405,9 @@ inline constexpr i32 kPapyrusSedge       = 28;
 inline constexpr i32 kWaterIris          = 29;
 inline constexpr i32 kArrowhead          = 30;
 inline constexpr i32 kHorsetailRush      = 31;
-inline constexpr std::size_t kCount      = 32U;
+// Real-World Terrestrial Flora (32..95 -> 64 botanical sprites powering 92 Tier-1 species in PlantRegistry!)
+inline constexpr i32 kTerrestrialStart   = 32;
+inline constexpr std::size_t kCount      = 96U;
 
 [[nodiscard]] constexpr bool isHardCoralLayer(i32 layer) noexcept {
     return layer == kStaghornCoral || layer == kElkhornCoral ||
