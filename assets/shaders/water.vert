@@ -188,24 +188,27 @@ void main() {
                 disp.y = max(disp.y, -max(a_Depth - 0.34, 0.0));
             }
         } else {
-            // Inland Rivers, Lakes & Swamps: True 3D wind-driven Gerstner swells & chop!
+            // Inland Rivers, Lakes & Swamps: silky, aperiodic low-amplitude 3D swells (zero checkerboard grid!)
             // Gently damp vertical wave bob on steep sloped water cascades so ramps stay silky & watertight!
             float shoal = smoothstep(0.08, 1.85, a_Depth);
             float slopeDamp = smoothstep(0.55, 0.96, abs(a_Normal.y));
-            float flowBoost = 1.0 + min(length(a_FlowVel), 3.0) * 0.12;
-            float ampScale = shoal * slopeDamp * (0.42 + 0.58 * clamp(windSpeed / 12.0, 0.0, 1.35)) * flowBoost;
+            float flowSpd = length(a_FlowVel);
+            float calmRiverDamp = mix(1.0, 0.48, smoothstep(0.25, 1.6, flowSpd));
+            float ampScale = shoal * slopeDamp * calmRiverDamp * (0.36 + 0.52 * clamp(windSpeed / 12.0, 0.0, 1.30));
 
             const vec2 w0 = vec2( 0.2588,  0.9659);
             const vec2 w1 = vec2( 0.8660,  0.5000);
             const vec2 w2 = vec2(-0.7071,  0.7071);
             const vec2 w3 = vec2( 0.9659, -0.2588);
-            addGerstnerWave(a_Pos.xz, w0, 13.0, 0.095 * ampScale * windDirWeight(w0, windDir), 0.34, 1.25, disp, tangent, binormal);
-            addGerstnerWave(a_Pos.xz, w1,  8.4, 0.068 * ampScale * windDirWeight(w1, windDir), 0.32, 1.55, disp, tangent, binormal);
-            addGerstnerWave(a_Pos.xz, w2,  5.5, 0.044 * ampScale * windDirWeight(w2, windDir), 0.30, 1.90, disp, tangent, binormal);
-            addGerstnerWave(a_Pos.xz, w3,  3.8, 0.028 * ampScale * windDirWeight(w3, windDir), 0.28, 2.25, disp, tangent, binormal);
+            addGerstnerWave(a_Pos.xz, w0, 11.3, 0.036 * ampScale * windDirWeight(w0, windDir), 0.24, 1.15, disp, tangent, binormal);
+            addGerstnerWave(a_Pos.xz, w1,  6.7, 0.024 * ampScale * windDirWeight(w1, windDir), 0.22, 1.48, disp, tangent, binormal);
+            addGerstnerWave(a_Pos.xz, w2,  4.1, 0.015 * ampScale * windDirWeight(w2, windDir), 0.20, 1.84, disp, tangent, binormal);
+            addGerstnerWave(a_Pos.xz, w3,  2.7, 0.009 * ampScale * windDirWeight(w3, windDir), 0.18, 2.22, disp, tangent, binormal);
 
-            float chopCrest = smoothstep(0.11, 0.22, disp.y) * smoothstep(7.5, 14.5, windSpeed) * shoal;
-            crestFoam = max(crestFoam, chopCrest * 0.48);
+            // Only wide wind-whipped lakes in strong gales get faint whitecaps (never checkerboard dots on rivers!)
+            float lakeWindMask = (1.0 - smoothstep(0.20, 0.95, flowSpd)) * smoothstep(11.5, 17.5, windSpeed);
+            float chopCrest = smoothstep(0.055, 0.105, disp.y) * lakeWindMask * shoal;
+            crestFoam = max(crestFoam, chopCrest * 0.32);
         }
 
         // Physical 3D water surface bob from player body collar & expanding ripple wake rings

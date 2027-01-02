@@ -141,6 +141,38 @@ public:
     /// Reads the voxel at integer world coordinates (wx, wy, wz) from currently loaded chunks.
     [[nodiscard]] BlockId getBlock(i32 wx, i32 wy, i32 wz) const noexcept;
 
+    /// Reads the snow pad level [0..10] (= 0%..100%) resting on top of block (wx, wy, wz).
+    [[nodiscard]] u8 getSnowLevel(i32 wx, i32 wy, i32 wz) const noexcept;
+
+    /// Returns true if (wx, wy, wz) has an unobstructed vertical path to the open sky (not under roofs/caves).
+    [[nodiscard]] bool isSkyExposed(i32 wx, i32 wy, i32 wz) const noexcept;
+
+    /// Finds the highest loaded solid block Y in column (wx, wz) within [minY..maxY], or std::nullopt.
+    [[nodiscard]] std::optional<i32> findHighestSolidY(i32 wx, i32 wz, i32 minY, i32 maxY) const noexcept;
+
+    /// Thread-safe Copy-on-Write snow pad update on (wx, wy, wz) with level in [0..10].
+    /// When `promoteFullBlockAt100` is true and a Full Block reaches level 10 with Air above,
+    /// promotes it cleanly to a real `BlockId::Snow` full block at (wx, wy+1, wz) and resets pad to 0!
+    bool setSnowLevel(
+        i32 wx,
+        i32 wy,
+        i32 wz,
+        u8 newLevel,
+        std::vector<CompletedChunkMesh>& outImmediateMeshes,
+        bool promoteFullBlockAt100 = true);
+
+    /// Batched snow pad updates (max 1 COW clone & remesh per touched chunk -> zero hitch during snowfall!).
+    void applySnowPadBatch(
+        const std::vector<SavedSnowPad>& updates,
+        std::vector<CompletedChunkMesh>& outImmediateMeshes,
+        bool promoteFullBlockAt100 = true);
+
+    /// Seeds persistent sparse snow pad levels (loaded from WorldStorage).
+    void loadSnowPads(const std::vector<SavedSnowPad>& pads);
+
+    /// Exports all non-zero sparse snow pads accumulated during this session + loaded saves.
+    [[nodiscard]] std::vector<SavedSnowPad> exportSnowPads() const;
+
     /// Thread-safe Copy-on-Write voxel edit (break or place).
     /// Immediately builds fresh meshes for the edited chunk and any touched boundary neighbors
     /// into `outImmediateMeshes` for zero-latency same-frame GPU upload.
@@ -264,8 +296,9 @@ private:
     std::unordered_set<ChunkCoord, ChunkCoordHash> meshInFlight_;
     std::unordered_set<ChunkCoord, ChunkCoordHash> dirtyMeshes_;
     std::optional<glm::ivec3> carvedVisualBlock_;
-    // Main-thread-only sparse persistent block deltas per chunk (applied seamlessly on generation & saved to edits.dat)
+    // Main-thread-only sparse persistent block & snow-pad deltas per chunk
     std::unordered_map<ChunkCoord, std::unordered_map<u16, BlockId>, ChunkCoordHash> blockEdits_;
+    std::unordered_map<ChunkCoord, std::unordered_map<u16, u8>, ChunkCoordHash> snowPadEdits_;
     std::unordered_map<ColumnCoord, std::pair<i32, i32>, ColumnCoordHash> editedColCyRange_;
 
     // Worker queues & synchronization (strict priority: mesh > col > gen > deco)

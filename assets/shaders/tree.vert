@@ -26,6 +26,16 @@ out vec2 v_Uv;
 out float v_Shade;
 out float v_Layer;
 
+const float kTwoPi = 6.28318530718;
+
+// Precision-safe, zero-whip traveling wind phase using FIXED world compass direction `fixedDir`
+// and CONSTANT frequency `freqRad` (windDir steers displacement; windSpd modulates amplitude smoothly!)
+float windWavePhase(vec2 worldXZ, vec2 fixedDir, float wavelength, float freqRad, float phaseOff) {
+    float proj = dot(worldXZ, fixedDir);
+    float wrapped = proj - wavelength * floor(proj / wavelength);
+    return wrapped * (kTwoPi / wavelength) - mod(u_TimeSec * freqRad, kTwoPi) + phaseOff;
+}
+
 void main() {
     vec3 worldPos;
     vec3 worldNormal;
@@ -52,23 +62,30 @@ void main() {
                      up * (a_Pos.y * len) +
                      forward * (a_Pos.z * radial);
 
-        float phase = a_I2.w * 6.28318530718;
+        float phase = a_I2.w * kTwoPi;
         float thinness = clamp(1.0 - a_I0.w * 2.6, 0.0, 1.0);
         float tipWeight = max(a_Pos.y, 0.0) * thinness;
         vec2 windDir = (length(u_WindDirAndSpeed.xy) > 1e-4) ? normalize(u_WindDirAndSpeed.xy) : vec2(1.0, 0.0);
         vec2 windPerp = vec2(-windDir.y, windDir.x);
         float windSpd = max(u_WindDirAndSpeed.z, 0.0);
-        float windScale = clamp(windSpd / 7.5, 0.06, 2.8);
-        float strongT = smoothstep(4.5, 14.0, windSpd);
-        float gustWave = 0.52 + 0.48 * sin(dot(rawStart.xz, windDir) * 0.048 - u_TimeSec * (1.05 + windSpd * 0.095));
-        float gustPulse = 0.72 + 0.28 * sin(dot(rawStart.xz, windDir) * 0.11 - u_TimeSec * (1.95 + windSpd * 0.13) + 1.3);
-        float gustEnv = mix(0.65, gustWave * gustPulse * 1.45, strongT);
-        float travelPhase = dot(rawStart.xz, windDir) * 0.14 - u_TimeSec * (1.45 + windSpd * 0.13) + phase * 0.55;
-        float mainWave = sin(travelPhase);
-        float crossWave = cos(travelPhase * 0.81 + phase * 0.9);
-        float bLean = (0.025 + 0.20 * strongT * gustEnv) * windScale * tipWeight;
-        float bAmp = (0.042 + 0.11 * strongT * gustEnv) * windScale * tipWeight;
-        vec2 bSway = windDir * (bLean + bAmp * mainWave) + windPerp * (bAmp * 0.32 * crossWave);
+        float windScale = clamp(windSpd / 8.5, 0.08, 2.2);
+        float strongT = smoothstep(4.5, 14.5, windSpd);
+
+        // Smooth macro gust roll + weighty branch sway (zero phase-whipping at any coordinate or uptime!)
+        const vec2 kG0 = vec2( 0.8660,  0.5000);
+        const vec2 kG1 = vec2(-0.5000,  0.8660);
+        float gustA = 0.56 + 0.44 * sin(windWavePhase(rawStart.xz, kG0, 96.0, 0.68, 0.0));
+        float gustB = 0.72 + 0.28 * sin(windWavePhase(rawStart.xz, kG1, 62.0, 1.04, 1.3));
+        float gustEnv = mix(0.68, gustA * gustB * 1.32, strongT);
+
+        float swayP0 = windWavePhase(rawStart.xz, kG0, 36.0, 1.28, phase * 0.50);
+        float swayP1 = windWavePhase(rawStart.xz, kG1, 27.0, 0.86, phase * 0.85 + 0.9);
+        float mainWave = sin(swayP0) * 0.72 + sin(swayP1) * 0.28;
+        float crossWave = cos(swayP1 * 0.92 + 0.6);
+
+        float bLean = (0.022 + 0.145 * strongT * gustEnv) * windScale * tipWeight;
+        float bAmp  = (0.030 + 0.078 * strongT * gustEnv) * windScale * tipWeight;
+        vec2 bSway = windDir * (bLean + bAmp * mainWave) + windPerp * (bAmp * 0.30 * crossWave);
         local.x += bSway.x;
         local.z += bSway.y;
 
@@ -110,34 +127,37 @@ void main() {
         float s = sin(rotation);
         local = vec3(c * local.x + s * local.z, local.y, -s * local.x + c * local.z);
 
-        float phase = a_I3.x * 6.28318530718;
+        float phase = a_I3.x * kTwoPi;
         float heightWeight = clamp((center.y - crown.y) * 0.18 + 1.0, 0.50, 1.55);
         vec2 windDir = (length(u_WindDirAndSpeed.xy) > 1e-4) ? normalize(u_WindDirAndSpeed.xy) : vec2(1.0, 0.0);
         vec2 windPerp = vec2(-windDir.y, windDir.x);
         float windSpd = max(u_WindDirAndSpeed.z, 0.0);
-        float windScale = clamp(windSpd / 7.5, 0.06, 2.8);
-        float strongT = smoothstep(4.5, 14.0, windSpd);
+        float windScale = clamp(windSpd / 8.5, 0.08, 2.2);
+        float strongT = smoothstep(4.5, 14.5, windSpd);
 
-        // Traveling macro wind gust wave sweeping downwind across the entire forest canopy
-        float gustWave = 0.52 + 0.48 * sin(dot(crown.xz, windDir) * 0.048 - u_TimeSec * (1.05 + windSpd * 0.095));
-        float gustPulse = 0.72 + 0.28 * sin(dot(crown.xz, windDir) * 0.11 - u_TimeSec * (1.95 + windSpd * 0.13) + 1.3);
-        float gustEnv = mix(0.65, gustWave * gustPulse * 1.45, strongT);
+        // 1. Smooth macro gust roll sweeping across the entire forest canopy (fixed compass axes -> zero coordinate whip!)
+        const vec2 kG0 = vec2( 0.8660,  0.5000);
+        const vec2 kG1 = vec2(-0.5000,  0.8660);
+        float gustA = 0.56 + 0.44 * sin(windWavePhase(crown.xz, kG0, 96.0, 0.68, 0.0));
+        float gustB = 0.72 + 0.28 * sin(windWavePhase(crown.xz, kG1, 62.0, 1.04, 1.3));
+        float gustEnv = mix(0.68, gustA * gustB * 1.32, strongT);
 
-        // Steady downwind canopy lean + directional traveling sway along windDir
-        float steadyLean = (0.045 + 0.34 * strongT * gustEnv) * windScale * heightWeight;
-        float travelPhase = dot(center.xz, windDir) * 0.16 - u_TimeSec * (1.55 + windSpd * 0.14) + phase * 0.65;
-        float mainWave = sin(travelPhase);
-        float crossWave = cos(travelPhase * 0.79 + phase * 0.9);
-        float swayAmp = (0.065 + 0.18 * strongT * gustEnv) * windScale * heightWeight;
-        vec2 fSway = windDir * (steadyLean + swayAmp * mainWave) + windPerp * (swayAmp * 0.32 * crossWave);
+        // 2. Fluid, weighty canopy sway synchronized with branch motion
+        float swayP0 = windWavePhase(crown.xz, kG0, 36.0, 1.28, phase * 0.45);
+        float swayP1 = windWavePhase(crown.xz, kG1, 27.0, 0.86, phase * 0.80 + 0.9);
+        float mainWave = sin(swayP0) * 0.72 + sin(swayP1) * 0.28;
+        float crossWave = cos(swayP1 * 0.92 + 0.6);
 
-        // High-frequency directional leaf-edge rustle & flutter (whips outer tips along windDir!)
-        float leafTip = clamp(length(a_Pos.xyz), 0.25, 1.25);
-        float flutterFreq = 3.2 + windSpd * 0.42;
-        float fPhase = u_TimeSec * flutterFreq + phase * 2.3 + dot(center.xz, windDir) * 0.45 + dot(a_Pos.xyz, vec3(2.9, 2.1, 2.6));
-        float flutterMag = (0.022 + 0.115 * strongT * gustEnv) * windScale * leafTip;
-        vec2 flutterXZ = windDir * (sin(fPhase) * flutterMag) + windPerp * (cos(fPhase * 1.27) * flutterMag * 0.55);
-        float flutterY = sin(fPhase * 0.91 + 0.7) * flutterMag * 0.48 - steadyLean * 0.15 * strongT;
+        float steadyLean = (0.036 + 0.22 * strongT * gustEnv) * windScale * heightWeight;
+        float swayAmp    = (0.048 + 0.115 * strongT * gustEnv) * windScale * heightWeight;
+        vec2 fSway = windDir * (steadyLean + swayAmp * mainWave) + windPerp * (swayAmp * 0.30 * crossWave);
+
+        // 3. Soft, organic leaf-edge shimmer (constant smooth frequency -> gentle breathing rustle, zero jitter!)
+        float leafTip = clamp(length(a_Pos.xyz), 0.25, 1.15);
+        float fPhase = windWavePhase(center.xz, kG0, 14.0, 2.55, phase * 1.7 + dot(a_Pos.xyz, vec3(1.4, 1.1, 1.3)));
+        float flutterMag = (0.012 + 0.038 * strongT * gustEnv) * windScale * leafTip;
+        vec2 flutterXZ = windDir * (sin(fPhase) * flutterMag) + windPerp * (cos(fPhase * 1.17 + 0.8) * flutterMag * 0.50);
+        float flutterY = sin(fPhase * 0.85 + 0.7) * flutterMag * 0.40 - steadyLean * 0.12 * strongT;
         vec3 sway = vec3(fSway.x + flutterXZ.x, flutterY, fSway.y + flutterXZ.y);
 
         worldPos = center + local + sway;

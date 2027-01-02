@@ -264,6 +264,7 @@ struct MetalMaterialInfo {
         case BlockId::SulfurCrust:
         case BlockId::Travertine:
         case BlockId::BasaltScoria:
+        case BlockId::SaltCrust:
             return true;
         default:
             return false;
@@ -289,6 +290,7 @@ struct MetalMaterialInfo {
         case BlockId::RiverPebbles:
         case BlockId::AlluvialSilt:
         case BlockId::Scree:
+        case BlockId::VolcanicAsh:
             return true;
         default:
             return false;
@@ -397,6 +399,83 @@ struct HotbarItem {
 
     [[nodiscard]] constexpr bool operator==(const HotbarItem&) const noexcept = default;
 };
+
+/// Category tabs for the Creative Catalog overlay.
+enum class CreativeCategory : u8 {
+    All = 0,
+    Tools = 1,
+    Building = 2,
+    Stone = 3,
+    Nature = 4,
+    Items = 5,
+};
+
+inline constexpr std::size_t kCreativeCategoryCount = 6U;
+
+[[nodiscard]] constexpr const char* creativeCategoryName(CreativeCategory cat) noexcept {
+    switch (cat) {
+        case CreativeCategory::All:      return "ALL";
+        case CreativeCategory::Tools:    return "TOOLS";
+        case CreativeCategory::Building: return "BUILDING";
+        case CreativeCategory::Stone:    return "STONE";
+        case CreativeCategory::Nature:   return "NATURE";
+        case CreativeCategory::Items:    return "ITEMS";
+    }
+    return "ALL";
+}
+
+/// Classifies any Creative Catalog item into one of the 5 specific tabs (never returns `All`).
+[[nodiscard]] constexpr CreativeCategory creativeCategoryOf(const HotbarItem& item) noexcept {
+    if (item.isResource()) {
+        return CreativeCategory::Items;
+    }
+    if (item.isTool()) {
+        return CreativeCategory::Tools;
+    }
+    if (item.isBlock()) {
+        const BlockId b = baseBlock(item.block);
+        if (isLogBlock(b)) {
+            return CreativeCategory::Building;
+        }
+        switch (b) {
+            case BlockId::StoneBrick:
+            case BlockId::CrackedStoneBrick:
+            case BlockId::OakPlanks:
+            case BlockId::PinePlanks:
+            case BlockId::Scaffold:
+                return CreativeCategory::Building;
+
+            case BlockId::Stone:
+            case BlockId::DeepStone:
+            case BlockId::Granite:
+            case BlockId::Basalt:
+            case BlockId::Limestone:
+            case BlockId::Sandstone:
+            case BlockId::RedSandstone:
+            case BlockId::Terracotta:
+            case BlockId::OchreTerracotta:
+            case BlockId::MossyStone:
+            case BlockId::Ice:
+            case BlockId::CopperOre:
+            case BlockId::Slate:
+            case BlockId::Shale:
+            case BlockId::Chalk:
+            case BlockId::Scree:
+            case BlockId::PackedGlacierIce:
+            case BlockId::WetMossyCobble:
+            case BlockId::SulfurCrust:
+            case BlockId::Travertine:
+            case BlockId::BasaltScoria:
+            case BlockId::SaltCrust:
+            case BlockId::VolcanicAsh:
+                return CreativeCategory::Stone;
+
+            default:
+                return CreativeCategory::Nature;
+        }
+    }
+    return CreativeCategory::Items;
+}
 
 /// Returns the complete Creative catalog list: all solid blocks + 2 Flint tools + 5 Metal tools across all metals.
 [[nodiscard]] inline std::vector<HotbarItem> buildAllCreativeItems() {

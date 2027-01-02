@@ -1,5 +1,6 @@
 #include "world/ContinentWorld.hpp"
 
+#include "world/BiomeClassifier.hpp"
 #include "world/ErosionGrid.hpp"
 
 #include <algorithm>
@@ -112,6 +113,7 @@ ContinentColumnSample ContinentWorld::sampleColumn(
     // Primary overlapping tile ground & hydrology sample
     DoubleGroundSample dg = cont->groundAtLocal(lx, lz);
     f32 coastSigned = cont->sampleCoastSignedLocal(lx, lz);
+    f32 lakeDist = cont->sampleLakeDistLocal(lx, lz);
 
     // Seamless C1 Cross-Tile Blend within `kSeamBlendM` of any 16.384 km core border:
     // Adjacent tiles simulated this exact point inside their 4.096 km overlap apron, so blending
@@ -136,6 +138,7 @@ ContinentColumnSample ContinentWorld::sampleColumn(
         f32 gBlended = dg.ground;
         f32 bBlended = dg.bed;
         f32 cBlended = coastSigned;
+        f32 lBlended = lakeDist;
         if (blendX > 0.001f) {
             const auto nContX = getContinent(nx, cell.cz);
             const f32 nlx = wx - nContX->originWorldX();
@@ -144,6 +147,7 @@ ContinentColumnSample ContinentWorld::sampleColumn(
             gBlended = gBlended + (dgx.ground - gBlended) * blendX;
             bBlended = bBlended + (dgx.bed - bBlended) * blendX;
             cBlended = cBlended + (nContX->sampleCoastSignedLocal(nlx, nlz) - cBlended) * blendX;
+            lBlended = lBlended + (nContX->sampleLakeDistLocal(nlx, nlz) - lBlended) * blendX;
         }
         if (blendZ > 0.001f) {
             const auto nContZ = getContinent(cell.cx, nz);
@@ -153,28 +157,59 @@ ContinentColumnSample ContinentWorld::sampleColumn(
             gBlended = gBlended + (dgz.ground - gBlended) * blendZ;
             bBlended = bBlended + (dgz.bed - bBlended) * blendZ;
             cBlended = cBlended + (nContZ->sampleCoastSignedLocal(nlx, nlz) - cBlended) * blendZ;
+            lBlended = lBlended + (nContZ->sampleLakeDistLocal(nlx, nlz) - lBlended) * blendZ;
         }
         dg.ground = gBlended;
         dg.bed = bBlended;
         coastSigned = cBlended;
+        lakeDist = lBlended;
     }
 
     // Continuous world-space planetary geology & coherent climate belts
     const PlanetaryClimateSample pc = samplePlanetaryField(wx, wz, wSeed);
     out.hardness = pc.hardness;
-    out.volcanic = 0.0f;
     out.glaciation = pc.glaciation;
     out.coastSignedM = coastSigned;
     out.contProxy = std::clamp(pc.plateCont * 1.15f, -0.85f, 0.85f);
 
-    // Check lake & river proximity BEFORE fine detail (detail fades cleanly near water!)
+    // World-space geological provinces (seam-free across continents, safely suppressed near spawn):
+    // 1) Tectonic Stratovolcanoes & Calderas (Choice 1A — NEVER flat blobs stamped on meadows!)
+    const VolcanicProvinceSample volcProv = evaluateVolcanicProvince(wx, wz, coastSigned, wSeed);
+    out.volcanicWeight = volcProv.coreIntensity01;
+    out.volcanic = volcProv.coreIntensity01;
+    out.geothermal01 = volcProv.geothermal01;
+    out.scorchFactor01 = volcProv.scorchFactor01;
+
+    // 2) Multi-scale domain-warped Karst Limestone Basins & Coastal Chalk Cliffs (ZERO straight edges!)
+    const f32 geoWarpX = erosionFbm2D(wx / 290.0f + 7.1f, wz / 290.0f - 14.3f, 2, wSeed ^ 0x9E011U) * 110.0f +
+                         erosionFbm2D(wx / 68.0f  - 5.4f, wz / 68.0f  + 19.2f, 2, wSeed ^ 0x9E012U) * 28.0f;
+    const f32 geoWarpZ = erosionFbm2D(wx / 290.0f - 21.8f, wz / 290.0f + 8.7f, 2, wSeed ^ 0x9E013U) * 110.0f +
+                         erosionFbm2D(wx / 68.0f  + 15.6f, wz / 68.0f  - 11.9f, 2, wSeed ^ 0x9E014U) * 28.0f;
+    const f32 gwx = wx + geoWarpX;
+    const f32 gwz = wz + geoWarpZ;
+    const f32 awayFromSpawn = erosionSmoothstep(900.0f, 2200.0f, std::hypot(wx, wz));
+    const f32 karstField = erosionFbm2D(gwx / 4200.0f - 31.4f, gwz / 4200.0f + 9.3f, 3, wSeed ^ 0xCA2571U);
+    const f32 chalkField = erosionFbm2D(gwx / 3800.0f + 5.9f,  gwz / 3800.0f + 41.2f, 2, wSeed ^ 0xC4A1C1U);
+    out.karstWeight = awayFromSpawn * erosionSmoothstep(0.20f, 0.38f, karstField) *
+                      erosionSmoothstep(0.46f, 0.58f, pc.rawTemp01) * erosionSmoothstep(0.46f, 0.60f, pc.rawMoist01);
+    out.chalkWeight = erosionSmoothstep(0.14f, 0.34f, chalkField) *
+                      (1.0f - erosionSmoothstep(42.0f, 92.0f, coastSigned)) *
+                      erosionSmoothstep(-8.0f, 12.0f, coastSigned) *
+                      erosionSmoothstep(0.24f, 0.34f, pc.rawTemp01) * (1.0f - erosionSmoothstep(0.62f, 0.74f, pc.rawTemp01));
+
+    // Check lake & river proximity BEFORE fine detail (smooth Euclidean lakeDist + organic wobble -> ZERO 128m grid boxes!)
     const f32 lakeLvl = cont->sampleLakeSurfaceLocal(lx, lz);
-    const bool nearLake = std::isfinite(dg.shore) || std::isfinite(lakeLvl);
+    const f32 lakeZoneW = cont->sampleLakeZoneLocal(lx, lz);
+    const f32 lakeWobble = erosionFbm2D(wx * 0.016f + 9.4f, wz * 0.016f - 17.2f, 2, wSeed ^ 0x1A6E01U) * 24.0f;
+    // Strictly decays to 0.0 before the 128m lakeLvl support boundary (C1-smooth, ZERO square edges!)
+    const f32 lakeProx = (1.0f - erosionSmoothstep(16.0f, 92.0f, lakeDist + lakeWobble)) *
+                         erosionSmoothstep(0.0f, 0.28f, lakeZoneW);
     const std::optional<RiverHit> rHit = cont->nearestRiverLocal(lx, lz);
 
     f32 detailFade = 1.0f;
-    if (nearLake) {
-        detailFade *= erosionSmoothstep(0.0f, 2.5f, dg.ground - (std::isfinite(lakeLvl) ? lakeLvl : sea));
+    if (std::isfinite(lakeLvl) && lakeProx > 0.001f) {
+        const f32 lakeHeightFade = erosionSmoothstep(0.0f, 2.5f, dg.ground - lakeLvl);
+        detailFade *= 1.0f - (1.0f - lakeHeightFade) * lakeProx;
     }
     if (rHit.has_value()) {
         const f32 edge = 0.5f * rHit->width + rHit->bank;
@@ -202,21 +237,70 @@ ContinentColumnSample ContinentWorld::sampleColumn(
         // ZERO wormy Karst walls!)
         const f32 aridMask = erosionSmoothstep(0.58f, 0.70f, pc.rawTemp01) *
                              (1.0f - erosionSmoothstep(0.22f, 0.36f, pc.rawMoist01));
+
+        // High-altitude Alpine Arêtes, Pyramid Horns & Serrated Rock Ridges (consistent across Voxels & LOD!)
+        const f32 alpineW = detailFade * erosionSmoothstep(72.0f, 165.0f, elevAboveSea) * (1.0f - aridMask * 0.75f);
+        if (alpineW > 0.005f) {
+            const f32 warpX = erosionFbm2D(wx * 0.0036f, wz * 0.0036f, 2, wSeed ^ 0xA19E01U) * 56.0f;
+            const f32 warpZ = erosionFbm2D(wx * 0.0036f + 17.3f, wz * 0.0036f - 29.1f, 2, wSeed ^ 0xA19E02U) * 56.0f;
+            const f32 rMajor = erosionRidged2D((wx + warpX) * 0.0046f, (wz + warpZ) * 0.0046f, 4, wSeed ^ 0xA19E03U);
+            const f32 rSpire = erosionRidged2D(
+                (wx - warpZ * 0.45f) * 0.0112f + 7.1f,
+                (wz + warpX * 0.45f) * 0.0112f - 4.3f,
+                3,
+                wSeed ^ 0xA19E04U);
+            const f32 rCrag = erosionRidged2D(wx * 0.027f + 11.4f, wz * 0.027f - 19.7f, 2, wSeed ^ 0xA19E05U);
+
+            const f32 majorPeak = std::pow(rMajor, 1.75f) * 56.0f - 17.0f;
+            const f32 spireCrag = (std::pow(rSpire, 1.85f) * 24.0f - 6.5f) * (0.45f + 0.55f * rMajor);
+            const f32 microCrag = (rCrag - 0.44f) * 8.0f;
+            const f32 hardBoost = 0.72f + 0.48f * pc.hardness;
+            h += (majorPeak + spireCrag + microCrag) * alpineW * hardBoost;
+        }
+
         if (aridMask > 0.02f) {
             const f32 duneW = aridMask * (1.0f - erosionSmoothstep(20.0f, 40.0f, elevAboveSea));
             const f32 canyonW = aridMask * erosionSmoothstep(22.0f, 42.0f, elevAboveSea);
-            out.duneWeight = duneW;
+            // Mirror-flat evaporite Salt Flats (Salar de Uyuni) inside warm dry basins!
+            const f32 saltPanW = aridMask * erosionSmoothstep(0.16f, 0.34f, pc.weirdness) *
+                                 (1.0f - erosionSmoothstep(12.0f, 26.0f, elevAboveSea));
+            out.duneWeight = duneW * (1.0f - saltPanW);
             out.canyonWeight = canyonW;
-            if (duneW > 0.02f) {
+            if (saltPanW > 0.02f) {
+                const f32 panTarget = sea + 3.0f;
+                h = h + (panTarget - h) * (saltPanW * detailFade * 0.90f);
+            }
+            if (out.duneWeight > 0.02f) {
                 const f32 u = wx * 0.044f + wz * 0.024f +
                               erosionFbm2D(wx * 0.011f, wz * 0.011f, 2, wSeed ^ 0xD00EU) * 2.1f;
                 const f32 duneWave = std::pow(0.5f + 0.5f * std::sin(u), 1.45f);
-                h += (duneWave * 6.5f - 2.0f) * duneW * detailFade;
+                h += (duneWave * 6.5f - 2.0f) * out.duneWeight * detailFade;
             }
             if (canyonW > 0.02f) {
                 const f32 terraced = applyCleanMesaStep(h, 9.0f);
                 h = h + (terraced - h) * (canyonW * detailFade * 0.80f);
             }
+        }
+
+        // Guilin / Ha Long Bay Limestone Karst Towers (steep rounded spires rising out of humid valleys!)
+        if (out.karstWeight > 0.05f && elevAboveSea > 8.0f) {
+            const f32 kR = erosionRidged2D(wx * 0.014f + 4.3f, wz * 0.014f - 8.1f, 3, wSeed ^ 0xCA2572U);
+            const f32 tower = std::pow(std::max(0.0f, kR - 0.25f) / 0.75f, 2.0f) * 38.0f;
+            h += tower * out.karstWeight * detailFade;
+        }
+
+        // White Cliffs of Dover: raised flat coastal chalk downs plunging down to the sea!
+        if (out.chalkWeight > 0.15f && coastSigned > 4.0f && coastSigned < 78.0f) {
+            const f32 cliffLift = erosionSmoothstep(4.0f, 18.0f, coastSigned) *
+                                  (1.0f - erosionSmoothstep(48.0f, 78.0f, coastSigned)) * 18.0f;
+            h += cliffLift * out.chalkWeight;
+        }
+
+        // Physically-Coupled Stratovolcano Cone, Caldera Bowl & Basalt Lava Ridges (Choice 1A!)
+        if (volcProv.heightDeltaM > 0.05f || volcProv.coreIntensity01 > 0.05f) {
+            const f32 vCrag = erosionRidged2D(wx * 0.014f - 12.0f, wz * 0.014f + 7.5f, 3, wSeed ^ 0x501CA2U);
+            const f32 basaltCrags = (std::pow(vCrag, 1.65f) * 14.0f - 3.5f) * volcProv.coreIntensity01;
+            h += (volcProv.heightDeltaM + basaltCrags) * detailFade;
         }
     }
 
@@ -229,7 +313,8 @@ ContinentColumnSample ContinentWorld::sampleColumn(
     ws.carvedBedY = finalH;
 
     // 2a. Open Ocean & Coastal Shelf (matches voxel slab threshold sea + 0.10 so dry sand slabs never misclassify as Ocean/Mud!)
-    const bool isSeaWater = (dg.ground < sea + 0.10f && coastSigned < 48.0f && !std::isfinite(lakeLvl));
+    const bool hasInlandLakeLvl = std::isfinite(lakeLvl) && (lakeLvl > sea + 0.25f);
+    const bool isSeaWater = (dg.ground < sea + 0.10f && coastSigned < 48.0f && !hasInlandLakeLvl);
     if (isSeaWater) {
         finalH = std::min(finalH, dg.bed);
         ws.hasWater = true;
@@ -257,7 +342,8 @@ ContinentColumnSample ContinentWorld::sampleColumn(
             ws.poolType = WaterPoolType::FreshWater;
         } else {
             const f32 distAbove = shoreCheck - lakeLvl;
-            ws.riparianFactor = std::max(ws.riparianFactor, 1.0f - erosionSmoothstep(0.0f, 4.5f, distAbove));
+            const f32 heightFade = 1.0f - erosionSmoothstep(0.0f, 4.5f, distAbove);
+            ws.riparianFactor = std::max(ws.riparianFactor, heightFade * lakeProx);
         }
     }
 
@@ -307,7 +393,7 @@ ContinentColumnSample ContinentWorld::sampleColumn(
                         ws.flowVelocity = glm::vec3{rHit->flowDirXZ.x * speedMs, 0.0f, rHit->flowDirXZ.y * speedMs};
                         ws.dischargeQ = std::max(0.5f, rHit->flowKm2 * 6.5f);
                         ws.hydraulicPowerKw = ws.dischargeQ * speedMs * speedMs * 0.45f;
-                        ws.foam = std::clamp((rHit->slope - 0.025f) * 14.0f + (1.0f - profile) * 0.18f + chuteFoam, 0.0f, 0.90f);
+                        ws.foam = std::clamp((rHit->slope - 0.048f) * 8.0f + (1.0f - profile) * 0.08f + chuteFoam, 0.0f, 0.82f);
                         ws.isWaterfall = (rHit->slope > 0.18f);
                         ws.isPlungePool = (rHit->slope > 0.12f && effDepth > 1.4f);
                     }
@@ -346,53 +432,39 @@ ContinentColumnSample ContinentWorld::sampleColumn(
     ws.carvedBedY = finalH;
     out.water = ws;
 
-    // Gentle organic ecotone border wobble (~50-80m coves so biome boundaries never look ruler-straight)
-    const f32 bWobbleA = erosionFbm2D(wx * 0.014f, wz * 0.014f, 2, wSeed ^ 0xB10E1U) * 0.038f;
-    const f32 bWobbleB = erosionFbm2D(wx * 0.014f + 51.2f, wz * 0.014f - 33.8f, 2, wSeed ^ 0xB10E2U) * 0.038f;
-    const f32 tB = clamp01(lapseTemp + bWobbleA);
-    const f32 mB = clamp01(ripMoist + bWobbleB);
-    const f32 fB = clamp01(forestBase + bWobbleB * 1.1f);
-    const f32 wB = pc.weirdness + bWobbleA * 1.4f;
-    const f32 snowElev = elevAboveSea + bWobbleA * 260.0f;
+    // 36 Real-World Earth Biomes Classifier: Multi-Scale Domain Warping + 6D Multi-Axis Fitness + Top-2 Ecotone Blend!
+    BiomeQueryInput bq{};
+    bq.wx = wx;
+    bq.wz = wz;
+    bq.worldSeed = wSeed;
+    bq.elevAboveSea = elevAboveSea;
+    bq.coastSignedM = coastSigned;
+    bq.rawTemp01 = pc.rawTemp01;
+    bq.rawMoist01 = pc.rawMoist01;
+    bq.lapseTemp01 = lapseTemp;
+    bq.ripMoist01 = ripMoist;
+    bq.forest01 = forestBase;
+    bq.weirdness = pc.weirdness;
+    bq.hasWater = ws.hasWater;
+    bq.isInlandLake = ws.isInlandLake;
+    bq.poolType = ws.poolType;
+    bq.waterDepth = ws.depth;
+    bq.riparianFactor = ws.riparianFactor;
+    bq.lakeProx = lakeProx;
+    bq.volcCore01 = volcProv.coreIntensity01;
+    bq.geothermal01 = volcProv.geothermal01;
+    bq.scorchFactor01 = volcProv.scorchFactor01;
+    bq.karstWeight = out.karstWeight;
+    bq.chalkWeight = out.chalkWeight;
 
-    const bool isInlandSwamp = (coastSigned > 42.0f && elevAboveSea <= 10.5f && mB > 0.67f && tB > 0.34f);
-    // Realistic latitude/climate-dependent snowline: cold zones snow at ~128m, hot arid peaks stay rock up to ~250m!
-    const f32 climateSnowLine = 128.0f + std::max(0.0f, pc.rawTemp01 - 0.35f) * 280.0f;
-
-    if (ws.hasWater && ws.poolType == WaterPoolType::SaltWater) {
-        out.primaryBiome = (ws.depth > 28.0f || coastSigned < -220.0f) ? BiomeId::DeepOcean : BiomeId::Ocean;
-    } else if (ws.hasWater && ws.isInlandLake) {
-        out.primaryBiome = isInlandSwamp ? BiomeId::Swamp : BiomeId::Lake;
-    } else if (snowElev >= climateSnowLine || (snowElev >= 112.0f && tB < 0.24f)) {
-        out.primaryBiome = BiomeId::SnowPeaks;
-    } else if (snowElev >= climateSnowLine - 58.0f && tB < 0.42f) {
-        out.primaryBiome = BiomeId::AlpineTundra;
-    } else if (!ws.hasWater && coastSigned < 52.0f && elevAboveSea > 7.0f &&
-               (tB < 0.38f || wB > 0.24f)) {
-        out.primaryBiome = BiomeId::RockyCoast;
-    } else if (!ws.hasWater && coastSigned < 46.0f && elevAboveSea <= 2.8f) {
-        out.primaryBiome = BiomeId::Beach;
-    } else if (tB > 0.60f && mB < 0.33f) {
-        out.primaryBiome = (elevAboveSea > 24.0f) ? BiomeId::Badlands : BiomeId::Desert;
-    } else if (isInlandSwamp) {
-        out.primaryBiome = BiomeId::Swamp;
-        out.peatWeight = erosionSmoothstep(0.64f, 0.78f, mB);
-    } else if (tB > 0.56f && mB < 0.45f) {
-        out.primaryBiome = BiomeId::Savanna;
-    } else if (elevAboveSea >= 46.0f && elevAboveSea < 108.0f && mB < 0.48f && fB < 0.48f) {
-        out.primaryBiome = BiomeId::HighlandMoor;
-    } else if (tB < 0.34f || elevAboveSea >= 74.0f) {
-        out.primaryBiome = BiomeId::Taiga;
-    } else if (mB > 0.60f && fB > 0.38f) {
-        out.primaryBiome = BiomeId::RedwoodForest;
-    } else if (wB < -0.18f && tB < 0.56f && mB > 0.36f && fB > 0.34f) {
-        out.primaryBiome = BiomeId::AutumnForest;
-    } else if (wB > 0.20f && tB >= 0.35f && tB <= 0.64f && mB >= 0.40f && elevAboveSea < 62.0f) {
-        out.primaryBiome = BiomeId::FlowerValley;
-    } else if (fB > 0.46f) {
-        out.primaryBiome = BiomeId::TemperateForest;
-    } else {
-        out.primaryBiome = BiomeId::Meadow;
+    const BiomeClassification bc = classifyEarthBiome(bq);
+    out.primaryBiome = bc.primaryBiome;
+    out.secondaryBiome = bc.secondaryBiome;
+    out.ecotoneBlend01 = bc.ecotoneBlend01;
+    out.scorchFactor01 = bc.scorchFactor01;
+    out.peatWeight = bc.peatWeight;
+    if (bc.promoteHotSpringWater) {
+        out.water.poolType = WaterPoolType::HotSpring;
     }
 
     return out;

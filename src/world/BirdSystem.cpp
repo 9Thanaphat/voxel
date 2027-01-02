@@ -46,13 +46,13 @@ constexpr std::array<BirdSpeciesDef, kBirdSpeciesCount> kSpeciesTable{{
     {BirdSpecies::RiverKingfisher, "RIVER KINGFISHER", "river-kingfisher", "river_kingfisher.png",
      BirdArchetype::Corvid, BirdGuild::StreamDarter, false, false, false, true, false,
      1U, 2U, 0.64f, 0.78f, 11.8f, 1.4f, 9.0f, 16.2f, 0.84f, 0.103f, 0.46f, 9.5f, 1.05f},
-    // 6..7 Thermal Raptors (shoulderX = 2.20/16 = 0.138m)
+    // 6..7 Thermal Raptors (solitary apex predators, shoulderX = 2.20/16 = 0.138m)
     {BirdSpecies::GoldenEagle, "GOLDEN EAGLE", "golden-eagle", "golden_eagle.png",
      BirdArchetype::Raptor, BirdGuild::ThermalRaptor, false, false, false, false, false,
-     1U, 2U, 1.02f, 1.26f, 14.5f, 26.0f, 72.0f, 5.4f, 0.62f, 0.138f, 0.98f, 16.0f, 1.15f},
+     1U, 1U, 1.02f, 1.26f, 14.5f, 26.0f, 72.0f, 5.4f, 0.62f, 0.138f, 0.98f, 16.0f, 1.15f},
     {BirdSpecies::RedTailedHawk, "RED-TAILED HAWK", "red-tailed-hawk", "red_tailed_hawk.png",
      BirdArchetype::Raptor, BirdGuild::ThermalRaptor, false, false, false, true, false,
-     1U, 2U, 0.86f, 1.06f, 13.2f, 18.0f, 52.0f, 6.2f, 0.66f, 0.138f, 0.86f, 14.0f, 1.12f},
+     1U, 1U, 0.86f, 1.06f, 13.2f, 18.0f, 52.0f, 6.2f, 0.66f, 0.138f, 0.86f, 14.0f, 1.12f},
     // 8..9 Coastal & Pelagic Seabirds (shoulderX = 1.70/16 = 0.106m)
     {BirdSpecies::CoastalSeagull, "COASTAL SEAGULL", "coastal-seagull", "coastal_seagull.png",
      BirdArchetype::Seabird, BirdGuild::Seabird, false, false, true, false, true,
@@ -79,7 +79,115 @@ constexpr std::array<BirdSpeciesDef, kBirdSpeciesCount> kSpeciesTable{{
 [[nodiscard]] bool isSaltwaterOrCoast(BiomeId b, WaterPoolType pt) noexcept {
     return pt == WaterPoolType::SaltWater ||
            b == BiomeId::Ocean || b == BiomeId::DeepOcean ||
-           b == BiomeId::Beach || b == BiomeId::RockyCoast;
+           b == BiomeId::CoralReef || b == BiomeId::FrozenOcean ||
+           b == BiomeId::Beach || b == BiomeId::RockyCoast || b == BiomeId::ChalkCliffs;
+}
+
+/// Ecological bird density cap per biome: lush forests & wetlands teem with birds,
+/// while frigid high-altitude snow peaks & ice sheets only host 1-2 solitary soaring eagles!
+[[nodiscard]] std::size_t biomeBirdDensityCap(BiomeId biome, f32 groundY, bool hasWater) noexcept {
+    if (biome == BiomeId::SnowPeaks || biome == BiomeId::GlacierIceSheet || groundY >= 205.0f) {
+        return 2U;
+    }
+    switch (biome) {
+        case BiomeId::TemperateForest:
+        case BiomeId::AutumnForest:
+        case BiomeId::RedwoodForest:
+        case BiomeId::FlowerValley:
+        case BiomeId::CherryBlossomGrove:
+        case BiomeId::BirchForest:
+        case BiomeId::TropicalRainforest:
+        case BiomeId::BambooForest:
+        case BiomeId::MangroveSwamp:
+        case BiomeId::Swamp:
+            return 44U;
+        case BiomeId::Taiga:
+        case BiomeId::KarstPeaks:
+            return 34U;
+        case BiomeId::Meadow:
+        case BiomeId::Lake:
+        case BiomeId::DesertOasis:
+            return hasWater ? 28U : 24U;
+        case BiomeId::Beach:
+        case BiomeId::RockyCoast:
+        case BiomeId::ChalkCliffs:
+        case BiomeId::MediterraneanChaparral:
+            return 16U;
+        case BiomeId::Savanna:
+        case BiomeId::SteppePrairie:
+        case BiomeId::HighlandMoor:
+            return 12U;
+        case BiomeId::Ocean:
+        case BiomeId::DeepOcean:
+        case BiomeId::CoralReef:
+        case BiomeId::FrozenOcean:
+            return 7U;
+        case BiomeId::Desert:
+        case BiomeId::RedDesert:
+        case BiomeId::Badlands:
+        case BiomeId::SaltFlats:
+        case BiomeId::AlpineTundra:
+        case BiomeId::PolarTundra:
+        case BiomeId::VolcanicWasteland:
+        case BiomeId::GeothermalSprings:
+            return 5U;
+        case BiomeId::SnowPeaks:
+        case BiomeId::GlacierIceSheet:
+            return 2U;
+    }
+    return 18U;
+}
+
+[[nodiscard]] f32 biomeSpawnAcceptChance(BiomeId biome, f32 groundY) noexcept {
+    if (biome == BiomeId::SnowPeaks || biome == BiomeId::GlacierIceSheet || groundY >= 205.0f) {
+        return 0.18f;
+    }
+    switch (biome) {
+        case BiomeId::TemperateForest:
+        case BiomeId::AutumnForest:
+        case BiomeId::RedwoodForest:
+        case BiomeId::FlowerValley:
+        case BiomeId::CherryBlossomGrove:
+        case BiomeId::BirchForest:
+        case BiomeId::TropicalRainforest:
+        case BiomeId::BambooForest:
+        case BiomeId::MangroveSwamp:
+        case BiomeId::Swamp:
+        case BiomeId::Taiga:
+        case BiomeId::KarstPeaks:
+            return 1.00f;
+        case BiomeId::Meadow:
+        case BiomeId::Lake:
+        case BiomeId::DesertOasis:
+            return 0.72f;
+        case BiomeId::Beach:
+        case BiomeId::RockyCoast:
+        case BiomeId::ChalkCliffs:
+        case BiomeId::MediterraneanChaparral:
+            return 0.55f;
+        case BiomeId::Savanna:
+        case BiomeId::SteppePrairie:
+        case BiomeId::HighlandMoor:
+            return 0.42f;
+        case BiomeId::Ocean:
+        case BiomeId::DeepOcean:
+        case BiomeId::CoralReef:
+        case BiomeId::FrozenOcean:
+            return 0.28f;
+        case BiomeId::Desert:
+        case BiomeId::RedDesert:
+        case BiomeId::Badlands:
+        case BiomeId::SaltFlats:
+        case BiomeId::AlpineTundra:
+        case BiomeId::PolarTundra:
+        case BiomeId::VolcanicWasteland:
+        case BiomeId::GeothermalSprings:
+            return 0.24f;
+        case BiomeId::SnowPeaks:
+        case BiomeId::GlacierIceSheet:
+            return 0.18f;
+    }
+    return 0.50f;
 }
 
 [[nodiscard]] const BirdTreePerch* findPerchByKey(
@@ -147,44 +255,65 @@ bool birdCanSpawnInHabitat(
     switch (sp) {
         case BirdSpecies::ForestRobin:
             return !salt && (biome == BiomeId::TemperateForest || biome == BiomeId::Meadow ||
-                             biome == BiomeId::FlowerValley || biome == BiomeId::AutumnForest);
+                             biome == BiomeId::FlowerValley || biome == BiomeId::AutumnForest ||
+                             biome == BiomeId::CherryBlossomGrove || biome == BiomeId::BirchForest ||
+                             biome == BiomeId::BambooForest);
         case BirdSpecies::BlueJay:
             return !salt && (biome == BiomeId::TemperateForest || biome == BiomeId::AutumnForest ||
-                             biome == BiomeId::RedwoodForest || biome == BiomeId::Taiga);
+                             biome == BiomeId::RedwoodForest || biome == BiomeId::Taiga ||
+                             biome == BiomeId::BirchForest || biome == BiomeId::TropicalRainforest ||
+                             biome == BiomeId::KarstPeaks);
         case BirdSpecies::CrimsonCardinal:
             return !salt && (biome == BiomeId::AutumnForest || biome == BiomeId::FlowerValley ||
-                             biome == BiomeId::Meadow || biome == BiomeId::TemperateForest);
+                             biome == BiomeId::Meadow || biome == BiomeId::TemperateForest ||
+                             biome == BiomeId::CherryBlossomGrove || biome == BiomeId::TropicalRainforest ||
+                             biome == BiomeId::BambooForest);
         case BirdSpecies::SavannaSparrow:
             return !salt && (biome == BiomeId::Savanna || biome == BiomeId::Desert ||
+                             biome == BiomeId::RedDesert || biome == BiomeId::DesertOasis ||
+                             biome == BiomeId::MediterraneanChaparral || biome == BiomeId::SteppePrairie ||
                              biome == BiomeId::Meadow || biome == BiomeId::HighlandMoor);
         case BirdSpecies::NorthernRaven:
             return biome == BiomeId::Taiga || biome == BiomeId::RedwoodForest ||
                    biome == BiomeId::HighlandMoor || biome == BiomeId::Swamp ||
-                   biome == BiomeId::Badlands || biome == BiomeId::AlpineTundra;
+                   biome == BiomeId::Badlands || biome == BiomeId::AlpineTundra ||
+                   biome == BiomeId::PolarTundra || biome == BiomeId::VolcanicWasteland;
         case BirdSpecies::RiverKingfisher:
             return !salt && (hasWater || biome == BiomeId::Lake || biome == BiomeId::Swamp ||
+                             biome == BiomeId::MangroveSwamp || biome == BiomeId::DesertOasis ||
+                             biome == BiomeId::TropicalRainforest || biome == BiomeId::KarstPeaks ||
                              biome == BiomeId::FlowerValley || biome == BiomeId::Meadow);
         case BirdSpecies::GoldenEagle:
-            return biome == BiomeId::SnowPeaks || biome == BiomeId::AlpineTundra ||
+            return biome == BiomeId::SnowPeaks || biome == BiomeId::GlacierIceSheet ||
+                   biome == BiomeId::AlpineTundra || biome == BiomeId::PolarTundra ||
                    biome == BiomeId::HighlandMoor || biome == BiomeId::Badlands ||
-                   biome == BiomeId::RockyCoast || groundY >= 56.0f;
+                   biome == BiomeId::KarstPeaks || biome == BiomeId::VolcanicWasteland ||
+                   biome == BiomeId::RockyCoast || biome == BiomeId::ChalkCliffs || groundY >= 56.0f;
         case BirdSpecies::RedTailedHawk:
             return !salt && (biome == BiomeId::Meadow || biome == BiomeId::Savanna ||
+                             biome == BiomeId::SteppePrairie || biome == BiomeId::MediterraneanChaparral ||
                              biome == BiomeId::TemperateForest || biome == BiomeId::AutumnForest ||
                              biome == BiomeId::Badlands || biome == BiomeId::HighlandMoor);
         case BirdSpecies::CoastalSeagull:
-            return biome == BiomeId::Beach || biome == BiomeId::RockyCoast || biome == BiomeId::Ocean;
+            return biome == BiomeId::Beach || biome == BiomeId::RockyCoast ||
+                   biome == BiomeId::ChalkCliffs || biome == BiomeId::Ocean ||
+                   biome == BiomeId::CoralReef || biome == BiomeId::MangroveSwamp;
         case BirdSpecies::WanderingAlbatross:
-            return biome == BiomeId::Ocean || biome == BiomeId::DeepOcean || biome == BiomeId::RockyCoast;
+            return biome == BiomeId::Ocean || biome == BiomeId::DeepOcean ||
+                   biome == BiomeId::CoralReef || biome == BiomeId::FrozenOcean ||
+                   biome == BiomeId::RockyCoast || biome == BiomeId::ChalkCliffs;
         case BirdSpecies::MallardDuck:
             return !salt && hasWater && waterDepth >= 0.35f && flowSpeedMs <= 1.35f &&
                    (biome == BiomeId::Lake || biome == BiomeId::Swamp ||
+                    biome == BiomeId::MangroveSwamp || biome == BiomeId::DesertOasis ||
                     biome == BiomeId::Meadow || biome == BiomeId::FlowerValley ||
+                    biome == BiomeId::CherryBlossomGrove || biome == BiomeId::BirchForest ||
                     biome == BiomeId::TemperateForest || biome == BiomeId::Taiga);
         case BirdSpecies::GreatHornedOwl:
             return !salt && (biome == BiomeId::Taiga || biome == BiomeId::RedwoodForest ||
-                             biome == BiomeId::TemperateForest || biome == BiomeId::Swamp ||
-                             biome == BiomeId::AutumnForest);
+                             biome == BiomeId::TemperateForest || biome == BiomeId::BirchForest ||
+                             biome == BiomeId::TropicalRainforest || biome == BiomeId::BambooForest ||
+                             biome == BiomeId::Swamp || biome == BiomeId::AutumnForest);
     }
     return false;
 }
@@ -365,15 +494,31 @@ void BirdSystem::update(
     }
 
     // 2. Periodically spawn biome- & time-matched bird flocks around the player
+    //    Strongly favors lush forests & wetlands; keeps barren alpine peaks sparse (1-2 solitary eagles max!)
+    const BirdSurfaceSample focusSurf = sampleSurface(focusPos.x, focusPos.z);
+    const std::size_t localBiomeCap = std::min<std::size_t>(
+        kMaxActiveBirds,
+        biomeBirdDensityCap(focusSurf.biome, focusSurf.groundY, focusSurf.hasWater));
+
+    std::size_t activeRaptors = 0U;
+    std::size_t activeAlbatross = 0U;
+    std::size_t activeRavens = 0U;
+    for (const BirdEntityState& b : birds_) {
+        const BirdSpeciesDef& d = birdSpeciesDef(b.species);
+        if (d.guild == BirdGuild::ThermalRaptor) ++activeRaptors;
+        else if (b.species == BirdSpecies::WanderingAlbatross) ++activeAlbatross;
+        else if (b.species == BirdSpecies::NorthernRaven) ++activeRavens;
+    }
+
     spawnAccumSec_ += stepDt;
-    const f32 spawnInterval = (birds_.size() < 32U) ? 0.25f : 0.70f;
-    if (spawnAccumSec_ >= spawnInterval && birds_.size() < kMaxActiveBirds) {
+    const f32 spawnInterval = (birds_.size() < std::min<std::size_t>(localBiomeCap, 24U)) ? 0.30f : 0.85f;
+    if (spawnAccumSec_ >= spawnInterval && birds_.size() < localBiomeCap) {
         spawnAccumSec_ = 0.0f;
-        const int attempts = (birds_.size() < 32U) ? 8 : 4;
+        const int attempts = (birds_.size() < localBiomeCap / 2U) ? 6 : 3;
         const f32 fwdLen = std::hypot(focusForward.x, focusForward.z);
         const f32 fwdAng = (fwdLen > 1e-4f) ? std::atan2(focusForward.z, focusForward.x) : 0.0f;
 
-        for (int a = 0; a < attempts && birds_.size() < kMaxActiveBirds; ++a) {
+        for (int a = 0; a < attempts && birds_.size() < localBiomeCap; ++a) {
             const f32 ang = (nextFloat01() < 0.62f && fwdLen > 1e-4f)
                 ? (fwdAng + nextRange(-1.35f, 1.35f))
                 : nextRange(0.0f, kTwoPi);
@@ -382,11 +527,30 @@ void BirdSystem::update(
             const f32 wz = focusPos.z + std::sin(ang) * dist;
             const BirdSurfaceSample surf = sampleSurface(wx, wz);
 
+            // Respect local spot habitat density (barren summits & open sea spawn far less often than forests!)
+            if (nextFloat01() > biomeSpawnAcceptChance(surf.biome, surf.groundY)) {
+                continue;
+            }
+            const std::size_t spotCap = biomeBirdDensityCap(surf.biome, surf.groundY, surf.hasWater);
+            if (birds_.size() >= spotCap && spotCap <= 6U) {
+                continue;
+            }
+
             std::array<BirdSpecies, kBirdSpeciesCount> cands{};
             std::size_t candCount = 0U;
             for (std::size_t si = 0U; si < kBirdSpeciesCount; ++si) {
                 const BirdSpecies sp = static_cast<BirdSpecies>(si);
                 const BirdSpeciesDef& def = birdSpeciesDef(sp);
+                // Enforce realistic solitary / sparse territory caps on apex raptors, albatrosses & ravens
+                if (def.guild == BirdGuild::ThermalRaptor && activeRaptors >= 2U) {
+                    continue;
+                }
+                if (sp == BirdSpecies::WanderingAlbatross && activeAlbatross >= 3U) {
+                    continue;
+                }
+                if (sp == BirdSpecies::NorthernRaven && activeRavens >= 5U) {
+                    continue;
+                }
                 // Prefer active species for the current day/night phase (Owls shine at night!)
                 if (def.isNocturnal && !isNight && nextFloat01() > 0.22f) {
                     continue;

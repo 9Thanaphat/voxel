@@ -1,0 +1,140 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common_ubo.glsl"
+
+layout(location = 0) in vec3 v_WorldPos;
+layout(location = 1) in vec3 v_Normal;
+layout(location = 2) in vec4 v_Color;
+
+layout(set = 1, binding = 4) uniform sampler2DShadow u_ShadowMap;
+
+layout(location = 0) out vec4 o_Color;
+
+vec3 evalSkyGradient(vec3 viewDir) {
+    float t = clamp(viewDir.y * 0.5 + 0.5, 0.0, 1.0);
+    if (t <= u_SkyStopPos.x) return vkSkyStop(0);
+    if (t <= u_SkyStopPos.y) return mix(vkSkyStop(0), vkSkyStop(1), (t - u_SkyStopPos.x) / max(u_SkyStopPos.y - u_SkyStopPos.x, 1e-5));
+    if (t <= u_SkyStopPos.z) return mix(vkSkyStop(1), vkSkyStop(2), (t - u_SkyStopPos.y) / max(u_SkyStopPos.z - u_SkyStopPos.y, 1e-5));
+    if (t <= u_SkyStopPos.w) return mix(vkSkyStop(2), vkSkyStop(3), (t - u_SkyStopPos.z) / max(u_SkyStopPos.w - u_SkyStopPos.z, 1e-5));
+    return vkSkyStop(3);
+}
+
+float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+float valueNoise2D(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float sampleSunShadow(vec3 worldPos, vec3 n, vec3 sunDir) {
+    vec3 biasedPos = worldPos + n * 0.14 + sunDir * 0.08;
+    vec4 ls = u_LightViewProj * vec4(biasedPos, 1.0);
+    vec3 proj = vkShadowProject(ls);
+    if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z < 0.0 || proj.z > 1.0) {
+        return 1.0;
+    }
+    vec2 texel = 1.0 / vec2(textureSize(u_ShadowMap, 0));
+    float sum = 0.0;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            sum += texture(u_ShadowMap, vec3(proj.xy + vec2(x, y) * texel * 1.25, proj.z));
+        }
+    }
+    vec2 edge = abs(proj.xy * 2.0 - 1.0);
+    float edgeFade = 1.0 - smoothstep(0.84, 0.99, max(edge.x, edge.y));
+    return mix(1.0, sum / 9.0, edgeFade);
+}
+
+float sampleCloudShadow(vec2 xz) {
+    vec2 p = xz * 0.0055 + vec2(u_TimeSec * 0.012, u_TimeSec * 0.006);
+    float c = valueNoise2D(p) * 0.65 + valueNoise2D(p * 2.1 + 11.4) * 0.35;
+    return mix(1.0, 0.72, smoothstep(0.56, 0.78, c));
+}
+
+vec3 filmicTone(vec3 x) {
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
+vec3 evalPointLights(vec3 worldPos, vec3 n, float wrapFactor) {
+    vec3 total = vec3(0.0);
+    int cnt = min(u_PointLightCount, 8);
+    for (int i = 0; i < cnt; ++i) {
+        vec3 toL = u_PointLightPosRadius[i].xyz - worldPos;
+        float dist = length(toL);
+        float radius = max(u_PointLightPosRadius[i].w, 0.1);
+        if (dist < radius) {
+            vec3 lDir = toL / max(dist, 1e-4);
+            float ndl = max(dot(n, lDir), 0.0) * (1.0 - wrapFactor) + wrapFactor;
+            float falloff = clamp(1.0 - dist / radius, 0.0, 1.0);
+            float att = (falloff * falloff) / (1.0 + 0.14 * dist * dist);
+            total += u_PointLightColor[i].rgb * (ndl * att);
+        }
+    }
+    return total;
+}
+
+void main() {
+    if (v_Color.a < 0.05) {
+        discard;
+    }
+
+    vec3 albedo = v_Color.rgb;
+    vec3 n = normalize(v_Normal);
+    vec3 sunDir = normalize(u_SunDir);
+    float ndotl = max(dot(n, sunDir), 0.0);
+    float shadow = (ndotl > 0.01) ? sampleSunShadow(v_WorldPos, n, sunDir) : 0.0;
+    float cloud = sampleCloudShadow(v_WorldPos.xz);
+    float directVis = shadow * cloud;
+
+    float hemi = n.y * 0.5 + 0.5;
+    vec3 ambient = mix(u_AmbientGround, u_AmbientSky, hemi);
+    vec3 sunLight = u_SunColor * (ndotl * directVis * 1.10);
+    vec3 fillBounce = u_AmbientGround * max(dot(n, -sunDir), 0.0) * 0.42;
+    vec3 pointLight = evalPointLights(v_WorldPos, n, 0.28);
+
+    vec3 lit = filmicTone((albedo * (ambient + sunLight + fillBounce + pointLight)) * 1.05);
+
+    vec3 viewVec = v_WorldPos - u_CameraPos;
+    float dist = length(viewVec);
+    vec3 rayDir = (dist > 0.001) ? (viewVec / dist) : vec3(0.0, 0.0, 1.0);
+    vec3 skyCol = evalSkyGradient(rayDir);
+
+    float hCam = max(u_CameraPos.y - u_ValleyFogParams.y, -18.0);
+    float hFrag = max(v_WorldPos.y - u_ValleyFogParams.y, -18.0);
+    float dh = hFrag - hCam;
+    float hf = u_ValleyFogParams.z;
+    float hInt = (abs(dh) > 0.01) ? (exp(-hCam * hf) - exp(-hFrag * hf)) / (dh * hf) : exp(-hCam * hf);
+    vec2 mistUv = v_WorldPos.xz * 0.0085 + vec2(u_TimeSec * 0.009, u_TimeSec * 0.005);
+    float mistPatch = valueNoise2D(mistUv) * 0.65 + valueNoise2D(mistUv * 2.15 + 7.3) * 0.35;
+    float valleyFog = clamp(1.0 - exp(-dist * u_ValleyFogParams.x * hInt * mix(0.45, 1.45, smoothstep(0.28, 0.78, mistPatch))), 0.0, 0.86);
+    float sunScatter = pow(max(dot(rayDir, sunDir), 0.0), 5.0) * u_ValleyFogParams.w;
+    vec3 mistCol = mix(skyCol, u_SunColor * 0.85 + skyCol * 0.35, clamp(sunScatter, 0.0, 0.72));
+
+    vec3 withMist = mix(lit, mistCol, valleyFog);
+    float fog = clamp((dist - u_FogStart) / max(u_FogEnd - u_FogStart, 1.0), 0.0, 1.0);
+    vec3 finalCol = mix(withMist, skyCol, fog * fog);
+
+    float subDepth = u_UnderwaterParams.x;
+    if (subDepth > 0.005) {
+        float dayFac = clamp(u_SunDir.y * 2.2 + 0.35, 0.08, 1.0);
+        float depthLight = mix(0.045, 1.0, exp(-subDepth * 0.015)) * dayFac;
+        vec3 uwTint = u_UnderwaterParams.yzw;
+        vec3 uwFogCol = uwTint * (0.28 + 1.35 * depthLight) + vec3(0.005, 0.014, 0.028);
+        float uwDensity = mix(0.032, 0.056, smoothstep(10.0, 180.0, subDepth));
+        float uwFog = 1.0 - exp(-dist * uwDensity);
+        vec3 uwLit = lit * mix(vec3(1.0), uwTint * 2.2 + vec3(0.18), 0.45) * max(depthLight, 0.06);
+        finalCol = mix(uwLit, uwFogCol, clamp(uwFog, 0.0, 0.99));
+    }
+
+    o_Color = vec4(finalCol, v_Color.a);
+}

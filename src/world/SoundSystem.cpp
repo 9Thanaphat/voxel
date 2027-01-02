@@ -64,12 +64,17 @@ f32 surfaceNoiseMultiplier(BlockId block) noexcept {
         case BlockId::RedwoodLog:
         case BlockId::CypressLog:
         case BlockId::DeadwoodLog:
+        case BlockId::JungleLog:
+        case BlockId::PalmLog:
             return 1.15f;
         case BlockId::Ice:
         case BlockId::PackedGlacierIce:
             return 1.18f;
         case BlockId::SulfurCrust:
+        case BlockId::SaltCrust:
             return 1.22f;
+        case BlockId::VolcanicAsh:
+            return 0.88f;
 
         // Crunchy gravel, loose pebbles, scree & dry forest leaf-litter (loudest underfoot!)
         case BlockId::DryDirt:

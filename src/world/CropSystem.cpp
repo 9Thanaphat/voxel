@@ -138,7 +138,9 @@ void CropSystem::step(
     const BiomeQueryFn& biomeFn,
     const NearWaterQueryFn& nearWaterFn,
     const TempQueryFn& tempFn,
-    f32 seasonGrowthMul) {
+    f32 seasonGrowthMul,
+    f32 rainIntensity01,
+    const SkyExposedQueryFn& skyExposedFn) {
     if (crops_.empty() || dt <= 0.0f) {
         return;
     }
@@ -167,13 +169,18 @@ void CropSystem::step(
         const bool nearWater = nearWaterFn ? nearWaterFn(pos.x, pos.y, pos.z) : false;
         const f32 airTempC = tempFn ? tempFn(glm::vec3{fx, fy, fz}) : 22.0f;
 
-        SoilData soil = soilSystem.getSoil(pos.x, pos.y, pos.z, BlockId::Farmland, biome, nearWater);
+        const bool skyExposed = skyExposedFn ? skyExposedFn(pos.x, pos.y, pos.z) : true;
+        const bool rainingHere = skyExposed && (rainIntensity01 > 0.08f) && (airTempC > 0.5f) &&
+                                 (biome != BiomeId::Desert && biome != BiomeId::Badlands);
+        SoilData soil = soilSystem.getSoil(pos.x, pos.y, pos.z, BlockId::Farmland, biome, nearWater, skyExposed);
 
-        // Dynamic farmland moisture balance: irrigation wicking from nearby water vs warm-air evaporation
+        // Dynamic farmland moisture balance: live rain soaking + water wicking vs warm-air evaporation
         f32 dMoist = 0.0f;
-        if (nearWater && soil.moisture < 90.0f) {
+        if (rainingHere && soil.moisture < 98.0f) {
+            dMoist = (3.6f + 5.4f * std::clamp(rainIntensity01, 0.0f, 1.0f)) * stepDt;
+        } else if (nearWater && soil.moisture < 90.0f) {
             dMoist = 2.4f * stepDt; // Irrigated rice paddy wicks moisture quickly!
-        } else if (!nearWater && airTempC > 14.0f && soil.moisture > 12.0f) {
+        } else if (!nearWater && !rainingHere && airTempC > 14.0f && soil.moisture > 12.0f) {
             const f32 evapRate = (0.12f + std::max(0.0f, airTempC - 18.0f) * 0.025f) * (sunElev > 0.0f ? 1.35f : 0.45f);
             dMoist = -evapRate * stepDt;
         }

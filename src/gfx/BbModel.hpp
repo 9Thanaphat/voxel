@@ -101,6 +101,7 @@ struct BbPoseInput {
     PlayerActionAnim actionAnim = PlayerActionAnim::None;
     f32 swingProgress01 = 0.0f;   // 0 = not active, (0..1] = active action clip progress
     f32 upperBodyDampen01 = 0.0f; // 0..1 dampens walk/idle on torso & arms when procedural combat pose drives them
+    f32 rightArmDampen01 = 0.0f;  // 0..1 stabilizes right arm (e.g. steady torch carry) without freezing left arm/torso
     std::span<const BbPoseOverride> overrides{};
 };
 

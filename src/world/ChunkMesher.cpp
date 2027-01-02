@@ -9,7 +9,7 @@ namespace voxel {
 
 namespace {
 
-constexpr f32 kAtlasMaterials = 56.0f;
+constexpr f32 kAtlasMaterials = 60.0f;
 constexpr i32 kVariantGrid = 3; // 3x3 = 9 seamless 16x16 tile variants per material
 constexpr f32 kVariantU = 1.0f / (kAtlasMaterials * static_cast<f32>(kVariantGrid));
 constexpr f32 kVariantV = 1.0f / static_cast<f32>(kVariantGrid);
@@ -18,11 +18,6 @@ struct FaceUvInfo {
     i32 tileIndex = 0;
     f32 tintMode = 0.0f;
 };
-
-[[nodiscard]] constexpr bool isLeafBlock(BlockId id) noexcept {
-    const BlockId b = baseBlock(id);
-    return b == BlockId::OakLeaves || b == BlockId::PineLeaves || b == BlockId::AutumnLeaves;
-}
 
 [[nodiscard]] constexpr bool isOpaqueSolid(BlockId id) noexcept {
     return isSolidBlock(id) && !isLeafBlock(id);
@@ -248,6 +243,10 @@ struct MeshBoxList {
         case BlockId::SulfurCrust:       return {53, 0.0f};
         case BlockId::Travertine:        return {54, 0.0f};
         case BlockId::BasaltScoria:      return {55, 0.0f};
+        case BlockId::SaltCrust:         return {56, 0.0f};
+        case BlockId::VolcanicAsh:       return {57, 0.0f};
+        case BlockId::JungleLog:         return {58, 0.0f};
+        case BlockId::PalmLog:           return {59, 0.0f};
         case BlockId::Air:             break;
     }
     return {3, 0.0f};
@@ -364,6 +363,40 @@ constexpr std::array<FaceDesc, 6> kFaces{{
         z - oz * kChunkSize);
 }
 
+[[nodiscard]] u8 sampleSnowWithNeighbors(
+    const Chunk& center,
+    const ChunkNeighbors& nb,
+    i32 x,
+    i32 y,
+    i32 z) noexcept {
+    if (Chunk::inBounds(x, y, z)) {
+        return center.getSnowLevel(x, y, z);
+    }
+    const i32 ox = (x < 0) ? -1 : ((x >= kChunkSize) ? 1 : 0);
+    const i32 oy = (y < 0) ? -1 : ((y >= kChunkSize) ? 1 : 0);
+    const i32 oz = (z < 0) ? -1 : ((z >= kChunkSize) ? 1 : 0);
+    const i32 axes = (ox != 0 ? 1 : 0) + (oy != 0 ? 1 : 0) + (oz != 0 ? 1 : 0);
+    if (axes != 1) {
+        return 0U;
+    }
+    std::size_t idx = 0U;
+    if (oy > 0) idx = 0U;
+    else if (oy < 0) idx = 1U;
+    else if (oz > 0) idx = 2U;
+    else if (oz < 0) idx = 3U;
+    else if (ox > 0) idx = 4U;
+    else idx = 5U;
+
+    const auto& nChunk = nb.faces[idx];
+    if (!nChunk) {
+        return 0U;
+    }
+    return nChunk->getSnowLevel(
+        x - ox * kChunkSize,
+        y - oy * kChunkSize,
+        z - oz * kChunkSize);
+}
+
 [[nodiscard]] u32 hashBlock3D(i32 wx, i32 wy, i32 wz, i32 face) noexcept {
     u32 h = static_cast<u32>(wx) * 374761393U ^
             static_cast<u32>(wy) * 668265263U ^
@@ -414,10 +447,78 @@ ChunkMeshData buildChunkMesh(
                 const i32 wx = worldBaseX + x;
                 const i32 wy = worldBaseY + y;
                 const i32 wz = worldBaseZ + z;
+                const u8 snowLvl = chunk.getSnowLevel(x, y, z);
+                const f32 snowThick = static_cast<f32>(snowLvl) * 0.10f; // 10%=0.1m .. 100%=1.0m
                 const glm::vec3 basePos{
                     static_cast<f32>(x),
                     static_cast<f32>(y),
                     static_cast<f32>(z),
+                };
+
+                // Helper: emits a crisp shape-conforming snow pad prism (top + exposed sides) using BlockId::Snow atlas tile!
+                auto emitSnowPadBox = [&](
+                    f32 minX, f32 minY, f32 minZ,
+                    f32 maxX, f32 maxY, f32 maxZ,
+                    bool cullS, bool cullN, bool cullE, bool cullW) {
+                    if (maxX <= minX + 1e-4f || maxY <= minY + 1e-4f || maxZ <= minZ + 1e-4f) {
+                        return;
+                    }
+                    const f32 hSpan = maxY - minY;
+                    const glm::vec3 snowTint{1.0f, 1.0f, 1.0f};
+                    auto emitFace = [&](i32 f) {
+                        const FaceDesc& fd = kFaces[static_cast<std::size_t>(f)];
+                        const u32 variant = hashBlock3D(wx, wy, wz, 200 + f) % 9U;
+                        const i32 vx = static_cast<i32>(variant % 3U);
+                        const i32 vy = static_cast<i32>(variant / 3U);
+                        const f32 uBase = static_cast<f32>(9 * kVariantGrid + vx) * kVariantU; // Tile 9 = Snow
+                        const f32 vBase = static_cast<f32>(vy) * kVariantV;
+                        const glm::vec3 nrm{
+                            static_cast<f32>(fd.normal.x),
+                            static_cast<f32>(fd.normal.y),
+                            static_cast<f32>(fd.normal.z),
+                        };
+                        const u32 bv = static_cast<u32>(mesh.vertices.size());
+                        for (std::size_t c = 0; c < 4U; ++c) {
+                            const glm::vec3 cp{
+                                minX + fd.corners[c].x * (maxX - minX),
+                                minY + fd.corners[c].y * hSpan,
+                                minZ + fd.corners[c].z * (maxZ - minZ),
+                            };
+                            glm::vec2 luv{};
+                            switch (f) {
+                                case 0: luv = {cp.x, cp.z}; break;
+                                case 2: luv = {cp.x, std::clamp(maxY - cp.y, 0.0f, 1.0f)}; break;
+                                case 3: luv = {1.0f - cp.x, std::clamp(maxY - cp.y, 0.0f, 1.0f)}; break;
+                                case 4: luv = {1.0f - cp.z, std::clamp(maxY - cp.y, 0.0f, 1.0f)}; break;
+                                case 5: luv = {cp.z, std::clamp(maxY - cp.y, 0.0f, 1.0f)}; break;
+                                default: luv = fd.localUvs[c]; break;
+                            }
+                            const f32 vAo = (f == 0) ? 1.00f : ((fd.corners[c].y > 0.5f) ? 0.96f : 0.87f);
+                            mesh.vertices.push_back(ChunkVertex{
+                                basePos + cp,
+                                nrm,
+                                glm::vec2{
+                                    std::clamp(uBase + std::clamp(luv.x, 0.0f, 1.0f) * kVariantU, 0.0f, 1.0f),
+                                    std::clamp(vBase + std::clamp(luv.y, 0.0f, 1.0f) * kVariantV, 0.0f, 1.0f),
+                                },
+                                snowTint,
+                                0.0f,
+                                vAo,
+                            });
+                        }
+                        mesh.indices.push_back(bv + 0U);
+                        mesh.indices.push_back(bv + 1U);
+                        mesh.indices.push_back(bv + 2U);
+                        mesh.indices.push_back(bv + 0U);
+                        mesh.indices.push_back(bv + 2U);
+                        mesh.indices.push_back(bv + 3U);
+                    };
+
+                    emitFace(0); // Top (+Y)
+                    if (!cullS) emitFace(2);
+                    if (!cullN) emitFace(3);
+                    if (!cullE) emitFace(4);
+                    if (!cullW) emitFace(5);
                 };
                 const u32 blockHash = hashBlock3D(wx, wy, wz, 0);
                 // Subtle per-block organic tint jitter (+-5%) so flat plains break up naturally
@@ -773,6 +874,109 @@ ChunkMeshData buildChunkMesh(
                             iv = ivEnd;
                         }
                     }
+
+                    // Shape-conforming 4-Tier Voxel Roof Snow Pad (blankets straight roofs + hip/valley corners!)
+                    if (snowLvl > 0U && !topFullCovered) {
+                        auto emitRoofSnowQuad = [&](
+                            const glm::vec3& p0, const glm::vec3& p1, const glm::vec3& p2, const glm::vec3& p3,
+                            const glm::vec2& uv0, const glm::vec2& uv1, const glm::vec2& uv2, const glm::vec2& uv3,
+                            const glm::vec3& nrm, i32 saltFace, f32 ao0, f32 ao1, f32 ao2, f32 ao3) {
+                            const u32 variant = hashBlock3D(wx, wy, wz, 210 + saltFace) % 9U;
+                            const i32 vx = static_cast<i32>(variant % 3U);
+                            const i32 vy = static_cast<i32>(variant / 3U);
+                            const f32 uBase = static_cast<f32>(9 * kVariantGrid + vx) * kVariantU;
+                            const f32 vBase = static_cast<f32>(vy) * kVariantV;
+                            const auto toAtlas = [&](const glm::vec2& lu) noexcept -> glm::vec2 {
+                                return {
+                                    std::clamp(uBase + std::clamp(lu.x, 0.0f, 1.0f) * kVariantU, 0.0f, 1.0f),
+                                    std::clamp(vBase + std::clamp(lu.y, 0.0f, 1.0f) * kVariantV, 0.0f, 1.0f),
+                                };
+                            };
+                            const u32 bv = static_cast<u32>(mesh.vertices.size());
+                            const glm::vec3 sCol{1.0f, 1.0f, 1.0f};
+                            mesh.vertices.push_back(ChunkVertex{p0, nrm, toAtlas(uv0), sCol, 0.0f, ao0});
+                            mesh.vertices.push_back(ChunkVertex{p1, nrm, toAtlas(uv1), sCol, 0.0f, ao1});
+                            mesh.vertices.push_back(ChunkVertex{p2, nrm, toAtlas(uv2), sCol, 0.0f, ao2});
+                            mesh.vertices.push_back(ChunkVertex{p3, nrm, toAtlas(uv3), sCol, 0.0f, ao3});
+                            mesh.indices.push_back(bv + 0U);
+                            mesh.indices.push_back(bv + 1U);
+                            mesh.indices.push_back(bv + 2U);
+                            mesh.indices.push_back(bv + 0U);
+                            mesh.indices.push_back(bv + 2U);
+                            mesh.indices.push_back(bv + 3U);
+                        };
+
+                        for (i32 iv = 0; iv < 4; ++iv) {
+                            const f32 v0 = static_cast<f32>(iv) * 0.25f;
+                            const f32 v1 = static_cast<f32>(iv + 1) * 0.25f;
+                            for (i32 iu = 0; iu < 4; ++iu) {
+                                const f32 u0 = static_cast<f32>(iu) * 0.25f;
+                                const f32 u1 = static_cast<f32>(iu + 1) * 0.25f;
+                                const i32 h = tiers[iv][iu];
+                                const f32 y0 = static_cast<f32>(h) * 0.25f;
+                                const f32 y1 = y0 + snowThick;
+
+                                // Top (+Y) snow cap on this roof tier
+                                emitRoofSnowQuad(
+                                    roofPt(u0, y1, v1), roofPt(u1, y1, v1),
+                                    roofPt(u1, y1, v0), roofPt(u0, y1, v0),
+                                    {u0, v1}, {u1, v1}, {u1, v0}, {u0, v0},
+                                    nUp, 0, 1.00f, 1.00f, 1.00f, 1.00f);
+
+                                // Front (+V) step face of snow blanket
+                                const f32 frontNbTop = (iv < 3)
+                                    ? (static_cast<f32>(tiers[iv + 1][iu]) * 0.25f + snowThick)
+                                    : (frontCovered ? (y1 + 0.01f) : 0.0f);
+                                const f32 fy0 = std::max(y0, frontNbTop);
+                                if (y1 > fy0 + 1e-4f) {
+                                    emitRoofSnowQuad(
+                                        roofPt(u0, fy0, v1), roofPt(u1, fy0, v1),
+                                        roofPt(u1, y1, v1), roofPt(u0, y1, v1),
+                                        {u0, 1.0f - fy0}, {u1, 1.0f - fy0}, {u1, 1.0f - y1}, {u0, 1.0f - y1},
+                                        nFront, 2, 0.87f, 0.87f, 0.98f, 0.98f);
+                                }
+
+                                // Back (-V) step face of snow blanket
+                                const f32 backNbTop = (iv > 0)
+                                    ? (static_cast<f32>(tiers[iv - 1][iu]) * 0.25f + snowThick)
+                                    : (backCovered ? (y1 + 0.01f) : 0.0f);
+                                const f32 by0 = std::max(y0, backNbTop);
+                                if (y1 > by0 + 1e-4f) {
+                                    emitRoofSnowQuad(
+                                        roofPt(u1, by0, v0), roofPt(u0, by0, v0),
+                                        roofPt(u0, y1, v0), roofPt(u1, y1, v0),
+                                        {1.0f - u1, 1.0f - by0}, {1.0f - u0, 1.0f - by0}, {1.0f - u0, 1.0f - y1}, {1.0f - u1, 1.0f - y1},
+                                        nBack, 3, 0.87f, 0.87f, 0.98f, 0.98f);
+                                }
+
+                                // Left (-U) step face
+                                const f32 leftNbTop = (iu > 0)
+                                    ? (static_cast<f32>(tiers[iv][iu - 1]) * 0.25f + snowThick)
+                                    : (leftCovered ? (y1 + 0.01f) : 0.0f);
+                                const f32 ly0 = std::max(y0, leftNbTop);
+                                if (y1 > ly0 + 1e-4f) {
+                                    emitRoofSnowQuad(
+                                        roofPt(u0, ly0, v0), roofPt(u0, ly0, v1),
+                                        roofPt(u0, y1, v1), roofPt(u0, y1, v0),
+                                        {v0, 1.0f - ly0}, {v1, 1.0f - ly0}, {v1, 1.0f - y1}, {v0, 1.0f - y1},
+                                        nLeft, 5, 0.87f, 0.87f, 0.98f, 0.98f);
+                                }
+
+                                // Right (+U) step face
+                                const f32 rightNbTop = (iu < 3)
+                                    ? (static_cast<f32>(tiers[iv][iu + 1]) * 0.25f + snowThick)
+                                    : (rightCovered ? (y1 + 0.01f) : 0.0f);
+                                const f32 ry0 = std::max(y0, rightNbTop);
+                                if (y1 > ry0 + 1e-4f) {
+                                    emitRoofSnowQuad(
+                                        roofPt(u1, ry0, v1), roofPt(u1, ry0, v0),
+                                        roofPt(u1, y1, v0), roofPt(u1, y1, v1),
+                                        {1.0f - v1, 1.0f - ry0}, {1.0f - v0, 1.0f - ry0}, {1.0f - v0, 1.0f - y1}, {1.0f - v1, 1.0f - y1},
+                                        nRight, 4, 0.87f, 0.87f, 0.98f, 0.98f);
+                                }
+                            }
+                        }
+                    }
                     continue;
                 }
 
@@ -1120,6 +1324,11 @@ ChunkMeshData buildChunkMesh(
                             toDirtUv(u0, v1), toDirtUv(u1, v1), toDirtUv(u1, v0), toDirtUv(u0, v0),
                             glm::normalize(glm::vec3{-0.94f, 0.35f, 0.0f}),
                             ccSide, ccSide, ccTop, ccTop, 0.80f, 0.80f, 0.96f, 0.96f);
+                    }
+                    if (snowLvl > 0U && !farmTopCovered) {
+                        const f32 sy0 = 0.90f + farmYOff;
+                        const f32 sy1 = sy0 + snowThick;
+                        emitSnowPadBox(0.0f, sy0, 0.0f, 1.0f, sy1, 1.0f, false, false, false, false);
                     }
                     continue;
                 }
@@ -1582,6 +1791,58 @@ ChunkMeshData buildChunkMesh(
                             mesh.indices.push_back(baseVert + 1U);
                             mesh.indices.push_back(baseVert + 3U);
                             mesh.indices.push_back(baseVert + 0U);
+                        }
+                    }
+                }
+
+                // Shape-Conforming Snow Pad for Full Block, Slabs, 2-Step Stairs (straight & corners),
+                // Walls (+ auto-connected arms), Pillars & VertSlabs!
+                if (snowLvl > 0U && !isScaffold(id)) {
+                    const BlockId nbUp = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x, y + 1, z, skipPtr);
+                    const bool fullCoverAbove = isOpaqueFull(nbUp) && !isHalfYShifted(id);
+                    if (!fullCoverAbove) {
+                        auto neighborCoversSnowSide = [&](i32 dx, i32 dz, f32 padTopY) noexcept -> bool {
+                            const BlockId nbSame = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x + dx, y, z + dz, skipPtr);
+                            const BlockId nbDiag = sampleWithNeighbors(chunk, neighbors, column, worldBaseY, x + dx, y + 1, z + dz, skipPtr);
+                            if (padTopY > 1.001f && isOpaqueFull(nbDiag)) {
+                                return true;
+                            }
+                            if (isOpaqueFull(nbSame)) {
+                                const f32 nbBaseTop = blockLocalBounds(nbSame).maxY;
+                                const u8 nbSnow = sampleSnowWithNeighbors(chunk, neighbors, x + dx, y, z + dz);
+                                const f32 nbSnowTop = nbBaseTop + static_cast<f32>(nbSnow) * 0.10f;
+                                if (nbSnowTop >= padTopY - 1e-3f) {
+                                    return true;
+                                }
+                            } else if (isSlab(id) && isSlab(nbSame) && blockShape(id) == blockShape(nbSame)) {
+                                const u8 nbSnow = sampleSnowWithNeighbors(chunk, neighbors, x + dx, y, z + dz);
+                                const f32 nbSnowTop = blockLocalBounds(nbSame).maxY + static_cast<f32>(nbSnow) * 0.10f;
+                                if (nbSnowTop >= padTopY - 1e-3f) {
+                                    return true;
+                                }
+                            }
+                            return false;
+                        };
+
+                        for (u8 bi = 0U; bi < myBoxes.count; ++bi) {
+                            const BlockLocalBounds& sb = myBoxes.boxes[bi];
+                            bool topCoveredBySibling = false;
+                            for (u8 bj = 0U; bj < myBoxes.count; ++bj) {
+                                if (bj != bi && isFaceOccludedBySibling(sb, myBoxes.boxes[bj], 0)) {
+                                    topCoveredBySibling = true;
+                                    break;
+                                }
+                            }
+                            if (topCoveredBySibling) {
+                                continue;
+                            }
+                            const f32 sy0 = sb.maxY;
+                            const f32 sy1 = sy0 + snowThick;
+                            const bool cullS = (sb.maxZ >= 0.999f) && neighborCoversSnowSide(0, 1, sy1);
+                            const bool cullN = (sb.minZ <= 0.001f) && neighborCoversSnowSide(0, -1, sy1);
+                            const bool cullE = (sb.maxX >= 0.999f) && neighborCoversSnowSide(1, 0, sy1);
+                            const bool cullW = (sb.minX <= 0.001f) && neighborCoversSnowSide(-1, 0, sy1);
+                            emitSnowPadBox(sb.minX, sy0, sb.minZ, sb.maxX, sy1, sb.maxZ, cullS, cullN, cullE, cullW);
                         }
                     }
                 }

@@ -25,6 +25,7 @@ uniform float u_FogStart;
 uniform float u_FogEnd;
 uniform vec4 u_SeasonParams;  // x=sakuraBloom, y=autumnColor, z=leafDrop, w=winterFrost
 uniform vec4 u_SeasonWeights; // x=springW, y=summerW, z=autumnW, w=winterW
+uniform vec4 u_WeatherParams; // x=cloudCover, y=precipIntensity, z=wetness, w=thunderFlash
 uniform int u_PointLightCount;
 uniform vec4 u_PointLightPosRadius[8];
 uniform vec4 u_PointLightColor[8];
@@ -117,7 +118,7 @@ void main() {
         seasonBiomeCol = mix(seasonBiomeCol, winGround, u_SeasonParams.w * 0.72);
     }
     if (v_TintMode > 1.5) {
-        vec4 overlay = texture(u_BlockAtlas, v_Uv + vec2(1.0 / 56.0, 0.0));
+        vec4 overlay = texture(u_BlockAtlas, v_Uv + vec2(1.0 / 60.0, 0.0));
         albedo = mix(albedo, overlay.rgb * seasonBiomeCol, overlay.a);
     } else if (v_TintMode > 0.5) {
         albedo *= seasonBiomeCol;
@@ -166,6 +167,21 @@ void main() {
             float fres = pow(1.0 - max(dot(n, viewDir), 0.0), 4.0);
             wetSpec = (u_SunColor * pow(ndoth, 46.0) * directVis * 0.42 + u_AmbientSky * fres * 0.22) * wetSand;
         }
+    }
+
+    // Rain-dampened outdoor surfaces (darkens stone/wood/soil + soft sky Fresnel sheen, preserves bright snow!)
+    float rainWet = clamp(u_WeatherParams.z, 0.0, 1.0);
+    if (rainWet > 0.02 && n.y > 0.35) {
+        float lum = dot(albedo, vec3(0.299, 0.587, 0.114));
+        float nonSnow = 1.0 - smoothstep(0.76, 0.88, lum);
+        float puddleNoise = valueNoise2D(mod(v_WorldPos.xz, 256.0) * 0.32);
+        float dampW = rainWet * nonSnow * smoothstep(0.35, 0.80, n.y) * mix(0.65, 1.0, puddleNoise);
+        albedo *= mix(1.0, 0.78, dampW);
+        vec3 viewDir = -rayDir;
+        float fres = pow(1.0 - max(dot(n, viewDir), 0.0), 4.0);
+        vec3 halfVec = normalize(sunDir + viewDir);
+        float ndoth = max(dot(n, halfVec), 0.0);
+        wetSpec += (u_AmbientSky * fres * 0.26 + u_SunColor * pow(ndoth, 40.0) * directVis * 0.24) * dampW;
     }
 
     vec3 lit = filmicTone((albedo * ((ambient + sunLight + fillBounce) * v_Ao + pointLight * mix(0.55, 1.0, v_Ao)) + wetSpec) * 1.06);

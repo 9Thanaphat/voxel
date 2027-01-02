@@ -1,9 +1,8 @@
 #include "core/App.hpp"
 
 #include "ecs/Components.hpp"
-#include "gfx/TextureLoader.hpp"
+#include "gfx/ImageLoader.hpp"
 
-#include <glad/gl.h>
 #include <glm/gtc/matrix_transform.hpp>
 #include <SDL3/SDL.h>
 
@@ -19,27 +18,6 @@
 namespace voxel {
 
 namespace {
-
-#ifndef NDEBUG
-void GLAD_API_PTR glDebugCallback(
-    GLenum source,
-    GLenum type,
-    GLuint id,
-    GLenum severity,
-    GLsizei length,
-    const GLchar* message,
-    const void* userParam) {
-    (void)source;
-    (void)type;
-    (void)id;
-    (void)length;
-    (void)userParam;
-    if (severity == GL_DEBUG_SEVERITY_NOTIFICATION) {
-        return;
-    }
-    std::fprintf(stderr, "[GL DEBUG] %s\n", message);
-}
-#endif
 
 [[nodiscard]] std::filesystem::path resolveAssetsDir() {
     const std::filesystem::path localAssets = std::filesystem::current_path() / "assets";
@@ -369,6 +347,8 @@ struct ResolvedBlockPlacement {
         case BlockId::RedwoodLog:  return u8{7};
         case BlockId::CypressLog:  return u8{8};
         case BlockId::DeadwoodLog: return u8{9};
+        case BlockId::JungleLog:   return u8{10};
+        case BlockId::PalmLog:     return u8{11};
         default:                   return std::nullopt;
     }
 }
@@ -384,6 +364,10 @@ struct ResolvedBlockPlacement {
         case 7U:  return BlockId::RedwoodLog;
         case 8U:  return BlockId::CypressLog;
         case 9U:  return BlockId::DeadwoodLog;
+        case 10U: return BlockId::JungleLog;
+        case 11U: return BlockId::OakLog;
+        case 12U: return BlockId::PalmLog;
+        case 13U: return BlockId::JungleLog;
         default:  return BlockId::OakLog;
     }
 }
@@ -399,6 +383,10 @@ struct ResolvedBlockPlacement {
         case 7U:  return "REDWOOD";
         case 8U:  return "CYPRESS";
         case 9U:  return "DEADWOOD";
+        case 10U: return "JUNGLE";
+        case 11U: return "BAMBOO";
+        case 12U: return "PALM";
+        case 13U: return "MANGROVE";
         default:  return "OAK";
     }
 }
@@ -419,47 +407,19 @@ struct ResolvedBlockPlacement {
 App::App(const AppConfig& config)
     : config_(config),
       sdl_(SDL_INIT_VIDEO) {
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 6);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
-#ifndef NDEBUG
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_DEBUG_FLAG);
-#endif
+    const GraphicsBootstrap gfxBoot = prepareGraphicsBackend(config_.backend);
+    if (!gfxBoot.fallbackNotice.empty()) {
+        std::printf("[Graphics] %s\n", gfxBoot.fallbackNotice.c_str());
+    }
 
     const bool headlessRun = config_.smokeTest || !config_.captureWikiDir.empty() || !config_.captureFishDir.empty() || !config_.captureBirdDir.empty() || !config_.captureSeasonsDir.empty() || !config_.captureWorldMapDir.empty();
-    const SDL_WindowFlags winFlags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE |
+    const SDL_WindowFlags winFlags = gfxBoot.windowFlags | SDL_WINDOW_RESIZABLE |
                                      (headlessRun ? SDL_WINDOW_HIDDEN : 0U);
     window_ = UniqueWindow("Voxel Engine (3D Cubic Chunks)", config_.windowWidth, config_.windowHeight, winFlags);
-    glContext_ = UniqueGlContext(window_.get());
-
-    if (!SDL_GL_MakeCurrent(window_.get(), glContext_.get())) {
-        throw std::runtime_error(std::string("SDL_GL_MakeCurrent failed: ") + SDL_GetError());
-    }
-    SDL_GL_SetSwapInterval(0); // Uncapped by default (use /vsync off|adaptive|on in console)
-
-    const int glVer = gladLoadGL(reinterpret_cast<GLADloadfunc>(SDL_GL_GetProcAddress));
-    if (glVer == 0) {
-        throw std::runtime_error("Failed to initialize OpenGL 4.6 via GLAD");
-    }
-
-#ifndef NDEBUG
-    glEnable(GL_DEBUG_OUTPUT);
-    glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
-    glDebugMessageCallback(glDebugCallback, nullptr);
-#endif
-
-    const auto* gpuRenderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
-    const auto* gpuVersion = reinterpret_cast<const char*>(glGetString(GL_VERSION));
-    std::printf(
-        "OpenGL initialized: %s | %s\n",
-        gpuRenderer ? gpuRenderer : "unknown",
-        gpuVersion ? gpuVersion : "unknown");
 
     const std::filesystem::path assetsDir = resolveAssetsDir();
     meleeDb_ = loadMeleeConfigDatabase(assetsDir / "config" / "melee_weapons.json");
-    renderer_ = std::make_unique<Renderer>(assetsDir);
+    renderer_ = createRenderer(gfxBoot.resolvedBackend, window_.get(), assetsDir);
 
     // Load 2D Character Layer PNG bank + Global Multi-World Character Roster (characters/profiles.json)
     loadCharacterLayerBank(
@@ -508,6 +468,9 @@ App::App(const AppConfig& config)
         init.scenic = init.world->findScenicSpawn();
         init.ready = true;
         finalizeLoadedWorld(std::move(init));
+        if (config_.smokeTest) {
+            renderer_->warmupShadersAndCaches();
+        }
         gameState_ = GameState::Playing;
     } else {
         gameState_ = GameState::MainMenu;
@@ -587,6 +550,9 @@ void App::unloadWorld() {
     campfireRenderList_.clear();
     placedTorches_.clear();
     placedTorchRenderList_.clear();
+    groundStorage_.clear();
+    placedGroundItemRenderList_.clear();
+    groundPlacementPrompt_.clear();
     fishSystem_.clear();
     birdSystem_.clear();
     birdTreePerches_.clear();
@@ -608,8 +574,13 @@ void App::unloadWorld() {
     fireParticles_.clear();
     waterBubbles_.clear();
     seasonalParticles_.clear();
+    rainDrops_.clear();
     seasonalParticleAccum_ = 0.0f;
     windLeafAccum_ = 0.0f;
+    rainDropAccum_ = 0.0f;
+    snowPadTickAccum_ = 0.0f;
+    lastLocalPrecipKind_ = LocalPrecipKind::None;
+    soilSystem_.setRainWetness01(0.0f);
     paintOverlay_.clear();
     uploadedPaintOverlayVersion_ = 0ULL;
     paintMenuOpen_ = false;
@@ -685,6 +656,7 @@ void App::unloadWorld() {
     creativeSearch_.clear();
     creativeCursorItem_ = HotbarItem{};
     creativeScrollRow_ = 0;
+    creativeCategory_ = CreativeCategory::All;
     activeWorldMeta_.reset();
     survivalBackpack_ = {};
     survivalCursorItem_ = HotbarItem{};
@@ -848,6 +820,24 @@ void App::saveActiveWorld() {
         delta.torches.push_back(SavedTorch{pt.blockPos, pt.worldPos, pt.attachNormal, pt.lit});
     }
     delta.paintFaces = paintOverlay_.exportSavedFaces();
+    delta.snowPads = world_->exportSnowPads();
+    delta.groundItems.reserve(groundStorage_.size());
+    for (const PlacedGroundItem& gi : groundStorage_.items()) {
+        delta.groundItems.push_back(SavedGroundItem{
+            gi.cellPos,
+            gi.supportPos,
+            gi.floorSupportPos,
+            gi.wallNormal,
+            gi.worldPos,
+            gi.yawRad,
+            gi.slotIndex,
+            static_cast<u8>(gi.mode),
+            gi.item.tool,
+            gi.item.metal,
+            gi.item.count,
+            gi.paintTipColor,
+        });
+    }
 
     if (saveWorldState(worldsDir_, meta, delta)) {
         activeWorldMeta_ = meta;
@@ -978,6 +968,10 @@ void App::rebuildCreativeFilter() {
     }
     const std::vector<HotbarItem> all = buildAllCreativeItems();
     for (const HotbarItem& item : all) {
+        if (creativeCategory_ != CreativeCategory::All &&
+            creativeCategoryOf(item) != creativeCategory_) {
+            continue;
+        }
         if (needle.empty()) {
             creativeFiltered_.push_back(item);
             continue;
@@ -2032,11 +2026,33 @@ void App::finalizeLoadedWorld(PendingWorldInit&& init) {
     for (const SavedTorch& st : init.loadedEdits.torches) {
         placedTorches_.push_back(PlacedTorchEntity{st.blockPos, st.worldPos, st.attachNormal, st.lit, 0.0f});
     }
+    for (const SavedGroundItem& sg : init.loadedEdits.groundItems) {
+        PlacedGroundItem restored{};
+        restored.cellPos = sg.cellPos;
+        restored.supportPos = sg.supportPos;
+        restored.floorSupportPos = sg.floorSupportPos;
+        restored.wallNormal = sg.wallNormal;
+        restored.worldPos = sg.worldPos;
+        restored.yawRad = sg.yawRad;
+        restored.slotIndex = sg.slotIndex;
+        restored.mode = static_cast<GroundPlacementMode>(std::min<u8>(sg.mode, 2U));
+        restored.item = isResourceItem(sg.tool)
+            ? HotbarItem::fromResource(sg.tool, sg.count)
+            : HotbarItem::fromTool(sg.tool, sg.metal, 1U);
+        restored.paintTipColor = sg.paintTipColor;
+        groundStorage_.restoreItem(restored);
+    }
     for (const u64 tk : init.loadedEdits.felledTreeKeys) {
         felledTreeKeys_.insert(tk);
     }
     paintOverlay_.importSavedFaces(init.loadedEdits.paintFaces);
     uploadedPaintOverlayVersion_ = 0ULL;
+    weatherSystem_.reset(static_cast<u32>(config_.world.terrain.seed));
+    soilSystem_.setRainWetness01(0.0f);
+    rainDrops_.clear();
+    rainDropAccum_ = 0.0f;
+    snowPadTickAccum_ = 0.0f;
+    lastLocalPrecipKind_ = LocalPrecipKind::None;
 
     registry_.emplace<Transform>(cameraEntity_, Transform{
         playerEyePos(),
@@ -2095,18 +2111,12 @@ void App::applyGraphicsSettings(bool saveToDisk) {
         lodEntities_.clear();
     }
 
-    // 5. Live VSync (SDL_GL_SetSwapInterval)
-    if (graphicsSettings_.vsync == VsyncMode::Off) {
-        SDL_GL_SetSwapInterval(0);
-        vsyncMode_ = 0;
-    } else if (graphicsSettings_.vsync == VsyncMode::Adaptive) {
-        vsyncMode_ = SDL_GL_SetSwapInterval(-1) ? -1 : 1;
-        if (vsyncMode_ == 1) {
-            SDL_GL_SetSwapInterval(1);
-        }
-    } else {
-        SDL_GL_SetSwapInterval(1);
-        vsyncMode_ = 1;
+    // 5. Live VSync (backend-agnostic via IRenderer)
+    if (renderer_) {
+        const i32 reqMode = (graphicsSettings_.vsync == VsyncMode::Off)
+            ? 0
+            : ((graphicsSettings_.vsync == VsyncMode::Adaptive) ? -1 : 1);
+        vsyncMode_ = renderer_->setVsyncMode(reqMode);
     }
 
     // 6. Live Window Display Mode (Windowed / Borderless / Fullscreen)
@@ -2177,6 +2187,8 @@ void App::beginWorldLoad(bool flatLand, bool schematicMode) {
     SDL_SetWindowRelativeMouseMode(window_.get(), false);
     loadingProgress_ = 0.04f;
     loadingElapsedSec_ = 0.0f;
+    loadingStreamElapsedSec_ = 0.0f;
+    loadingWarmupFrames_ = 0;
     loadingTitle_ = schematicMode ? "SCHEMATIC EDITOR" : "GENERATING WORLD";
     loadingSubtitle_ = schematicMode
         ? "CREATIVE  |  SCHEMATIC BUILD PAD"
@@ -2269,6 +2281,8 @@ void App::beginWorldLoadFromMeta(const WorldMetadata& meta) {
     SDL_SetWindowRelativeMouseMode(window_.get(), false);
     loadingProgress_ = 0.04f;
     loadingElapsedSec_ = 0.0f;
+    loadingStreamElapsedSec_ = 0.0f;
+    loadingWarmupFrames_ = 0;
     loadingTitle_ = meta.hasSavedPlayer ? "LOADING WORLD" : "GENERATING WORLD";
     loadingSubtitle_ = meta.name + "  |  " + gameModeName(meta.mode) + "  |  " +
                        (meta.flatLand ? "FLATLAND" : "NORMAL") + "  |  SEED " + std::to_string(meta.seed);
@@ -2323,6 +2337,9 @@ void App::beginWorldLoadFromMeta(const WorldMetadata& meta) {
         init.loadedEdits = loadWorldEdits(dir, worldId);
         if (!init.loadedEdits.blocks.empty()) {
             init.world->loadBlockEdits(init.loadedEdits.blocks);
+        }
+        if (!init.loadedEdits.snowPads.empty()) {
+            init.world->loadSnowPads(init.loadedEdits.snowPads);
         }
         {
             char editBuf[128]{};
@@ -3258,7 +3275,8 @@ void App::updateSeasonalParticles(
     f32 dt,
     const SeasonFrameState& season,
     const WindSample& localWind,
-    BiomeId hudBiome) {
+    BiomeId hudBiome,
+    f32 weatherSnowRate) {
     if (dt <= 0.0f || !world_) {
         return;
     }
@@ -3441,17 +3459,18 @@ void App::updateSeasonalParticles(
     }
     windLeafAccum_ = std::min(windLeafAccum_, 6.0f);
 
-    // 2. Winter Snowflakes (temperate/cold biomes, skipped in hot deserts/savanna & sheltered indoors!)
-    const bool aridNoSnow = (hudBiome == BiomeId::Desert || hudBiome == BiomeId::Savanna || hudBiome == BiomeId::Badlands);
-    if (season.snowSpawnRate > 0.05f && !aridNoSnow && !playerEyesUnderwater_ &&
+    // 2. Winter & Dynamic Weather Snowflakes (temperature-gated, skipped in hot deserts & sheltered indoors!)
+    const bool aridNoSnow = (hudBiome == BiomeId::Desert || hudBiome == BiomeId::Badlands);
+    const f32 effectiveSnowRate = std::max(season.snowSpawnRate * (hudBiome == BiomeId::Savanna ? 0.0f : 1.0f), weatherSnowRate);
+    if (effectiveSnowRate > 0.05f && !aridNoSnow && !playerEyesUnderwater_ &&
         seasonalParticles_.size() < kMaxSeasonalParticles) {
-        seasonalParticleAccum_ += 52.0f * season.snowSpawnRate * dt;
+        seasonalParticleAccum_ += (52.0f + 95.0f * weatherSnowRate) * effectiveSnowRate * dt;
         int spawned = 0;
-        while (seasonalParticleAccum_ >= 1.0f && spawned < 12 && seasonalParticles_.size() < kMaxSeasonalParticles) {
+        while (seasonalParticleAccum_ >= 1.0f && spawned < 18 && seasonalParticles_.size() < kMaxSeasonalParticles) {
             seasonalParticleAccum_ -= 1.0f;
             ++spawned;
             const f32 ang = nextRand01() * 6.2831853f;
-            const f32 rad = 1.5f + std::sqrt(nextRand01()) * 26.0f;
+            const f32 rad = 1.2f + std::sqrt(nextRand01()) * 26.0f;
             const f32 sx = focus.x + std::cos(ang) * rad;
             const f32 sz = focus.z + std::sin(ang) * rad;
             const f32 sy = focus.y + 8.0f + nextRand01() * 14.0f;
@@ -3459,28 +3478,33 @@ void App::updateSeasonalParticles(
             const i32 ix = static_cast<i32>(std::floor(sx));
             const i32 iy = static_cast<i32>(std::floor(sy));
             const i32 iz = static_cast<i32>(std::floor(sz));
-            if (isSolidBlock(world_->getBlock(ix, iy, iz)) || isSolidBlock(world_->getBlock(ix, iy + 2, iz))) {
+            if (isSolidBlock(world_->getBlock(ix, iy, iz)) || !world_->isSkyExposed(ix, iy, iz)) {
                 continue;
             }
             seasonalParticles_.push_back(SeasonalParticle{
                 SeasonalParticle::Kind::Snowflake,
                 glm::vec3{sx, sy, sz},
-                glm::vec3{flowDir.x * 0.7f, -1.35f - nextRand01() * 0.65f, flowDir.y * 0.7f},
+                glm::vec3{flowDir.x * (0.7f + 1.4f * weatherSnowRate), -1.35f - nextRand01() * 0.75f, flowDir.y * (0.7f + 1.4f * weatherSnowRate)},
                 glm::vec3{0.94f, 0.96f, 1.0f},
                 0.0f,
                 6.5f + nextRand01() * 3.0f,
-                0.060f + nextRand01() * 0.035f,
+                0.055f + nextRand01() * 0.035f,
                 nextRand01() * 6.2831853f,
             });
         }
     }
-    seasonalParticleAccum_ = std::min(seasonalParticleAccum_, 6.0f);
+    seasonalParticleAccum_ = std::min(seasonalParticleAccum_, 8.0f);
 
     // 3. Advance all active seasonal & wind-blown leaf particles along live wind currents & settle cleanly on ground
     const f32 windAdvectSpd = std::clamp(windSpd * (0.32f + 0.20f * strongWind01), 0.35f, 7.8f);
     const glm::vec2 windXZ = flowDir * windAdvectSpd;
     for (SeasonalParticle& p : seasonalParticles_) {
         p.age += dt;
+        if (p.kind == SeasonalParticle::Kind::RainSplash) {
+            p.vel.y -= 9.5f * dt;
+            p.pos += p.vel * dt;
+            continue;
+        }
         const bool isWindLeaf = (p.kind == SeasonalParticle::Kind::WindLeaf);
         const f32 freq = isWindLeaf ? (3.0f + strongWind01 * 1.4f) : 2.4f;
         const f32 t = p.age * freq + p.phase;
@@ -3528,6 +3552,279 @@ void App::updateSeasonalParticles(
         const glm::vec3 d = p.pos - focus;
         return p.age >= p.maxAge || (d.x * d.x + d.z * d.z > 62.0f * 62.0f);
     });
+}
+
+void App::updateWeatherPrecipitationAndSnowPads(
+    f32 dt,
+    const WindSample& localWind,
+    BiomeId hudBiome,
+    f32 airTempC) {
+    if (dt <= 0.0f || !world_ || !registry_.valid(cameraEntity_)) {
+        return;
+    }
+
+    auto nextRand01 = [&]() noexcept -> f32 {
+        snowPadRng_ += 0x9E3779B97F4A7C15ULL;
+        u64 z = snowPadRng_;
+        z = (z ^ (z >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+        z = (z ^ (z >> 27U)) * 0x94D049BB133111EBULL;
+        z ^= (z >> 31U);
+        return static_cast<f32>(z & 0xFFFFFFU) / static_cast<f32>(0x1000000U);
+    };
+
+    const WeatherFrameState& ws = weatherSystem_.state();
+    const LocalPrecipKind localKind = WeatherSystem::resolveLocalPrecip(hudBiome, airTempC, ws.precipIntensity01);
+    lastLocalPrecipKind_ = localKind;
+
+    // Sync live rain wetness into SoilSystem (open-sky soil wets dynamically; freezes/stops during snow)
+    soilSystem_.setRainWetness01((localKind == LocalPrecipKind::Snow) ? 0.0f : ws.wetness01);
+
+    const auto& cam = registry_.get<const Transform>(cameraEntity_);
+    const glm::vec3 focus = cam.position;
+    const glm::vec2 flowDir = (glm::length(localWind.globalFlowDirXZ) > 1e-4f)
+        ? glm::normalize(localWind.globalFlowDirXZ)
+        : glm::vec2{1.0f, 0.0f};
+    const f32 windTilt = std::clamp(localWind.localSpeedMs * 0.28f, 0.3f, 6.2f);
+
+    // 1. Slanted Wind-Driven Rain Streaks + Ground/Water Impact Splashes (strictly skipped under roofs & indoors!)
+    constexpr std::size_t kMaxRainDrops = 560U;
+    if ((localKind == LocalPrecipKind::Rain || localKind == LocalPrecipKind::Sleet) && !playerEyesUnderwater_) {
+        const f32 rateMul = (localKind == LocalPrecipKind::Sleet) ? 0.65f : 1.0f;
+        rainDropAccum_ += (240.0f + 460.0f * ws.precipIntensity01) * rateMul * dt;
+        int spawned = 0;
+        while (rainDropAccum_ >= 1.0f && spawned < 64 && rainDrops_.size() < kMaxRainDrops) {
+            rainDropAccum_ -= 1.0f;
+            ++spawned;
+            const f32 ang = nextRand01() * 6.2831853f;
+            const f32 rad = 0.8f + std::sqrt(nextRand01()) * 23.0f;
+            const f32 rx = focus.x + std::cos(ang) * rad;
+            const f32 rz = focus.z + std::sin(ang) * rad;
+            const f32 ry = focus.y + 8.5f + nextRand01() * 11.5f;
+            const i32 ix = static_cast<i32>(std::floor(rx));
+            const i32 iy = static_cast<i32>(std::floor(ry));
+            const i32 iz = static_cast<i32>(std::floor(rz));
+            if (isSolidBlock(world_->getBlock(ix, iy, iz)) || !world_->isSkyExposed(ix, iy, iz)) {
+                continue;
+            }
+            const f32 fallSpd = 18.5f + nextRand01() * 5.5f + ws.precipIntensity01 * 4.0f;
+            rainDrops_.push_back(RainDropParticle{
+                glm::vec3{rx, ry, rz},
+                glm::vec3{flowDir.x * windTilt, -fallSpd, flowDir.y * windTilt},
+                0.0f,
+                1.35f + nextRand01() * 0.45f,
+            });
+        }
+    }
+    rainDropAccum_ = std::min(rainDropAccum_, 16.0f);
+
+    for (RainDropParticle& rd : rainDrops_) {
+        rd.age += dt;
+        const glm::vec3 nextPos = rd.pos + rd.vel * dt;
+        const i32 ix = static_cast<i32>(std::floor(nextPos.x));
+        const i32 iy = static_cast<i32>(std::floor(nextPos.y));
+        const i32 iz = static_cast<i32>(std::floor(nextPos.z));
+        const BlockId hitBlk = world_->getBlock(ix, iy, iz);
+        const WaterForceSample wSurf = world_->sampleWaterForce(nextPos.x, nextPos.z);
+        const bool hitWater = wSurf.hasWater && nextPos.y <= wSurf.waterSurfaceY + 0.04f;
+        if (isSolidBlock(hitBlk) || hitWater) {
+            if (seasonalParticles_.size() < 620U && nextRand01() < 0.24f) {
+                const f32 sy = hitWater
+                    ? (wSurf.waterSurfaceY + 0.05f)
+                    : (static_cast<f32>(iy) + blockLocalBounds(hitBlk).maxY +
+                       static_cast<f32>(world_->getSnowLevel(ix, iy, iz)) * 0.10f + 0.04f);
+                seasonalParticles_.push_back(SeasonalParticle{
+                    SeasonalParticle::Kind::RainSplash,
+                    glm::vec3{nextPos.x, sy, nextPos.z},
+                    glm::vec3{(nextRand01() - 0.5f) * 1.1f, 1.3f + nextRand01() * 0.9f, (nextRand01() - 0.5f) * 1.1f},
+                    glm::vec3{0.82f, 0.90f, 0.98f},
+                    0.0f,
+                    0.22f + nextRand01() * 0.10f,
+                    0.042f,
+                    0.0f,
+                });
+            }
+            rd.age = rd.maxAge;
+        } else {
+            rd.pos = nextPos;
+        }
+    }
+    std::erase_if(rainDrops_, [&](const RainDropParticle& rd) noexcept {
+        const glm::vec3 d = rd.pos - focus;
+        return rd.age >= rd.maxAge || (d.x * d.x + d.z * d.z > 34.0f * 34.0f);
+    });
+
+    // 2. Stochastic Shape-Conforming SnowPad Accumulation (10% -> 20% -> ... -> 100%) & Thermal Melting
+    snowPadTickAccum_ += dt;
+    if (snowPadTickAccum_ < 0.24f) {
+        return;
+    }
+    snowPadTickAccum_ = 0.0f;
+
+    const SeasonFrameState seasonSt = seasonSystem_.evaluate();
+    const f32 tod01 = skyCycle_.settings().timePercent(skyCycle_.timeSec());
+    const f32 sunElev = skyCycle_.evaluate(seasonSt, ws.shaderParams()).sunDir.y;
+
+    std::vector<SavedSnowPad> snowUpdates;
+    std::unordered_set<ChunkCoord, ChunkCoordHash> touchedChunks;
+    constexpr std::size_t kMaxChunksPerTick = 4U;
+
+    auto sampleColumnTempC = [&](i32 wx, i32 wy, i32 wz, BiomeId b, bool hasW) noexcept -> f32 {
+        const glm::vec3 wp{static_cast<f32>(wx) + 0.5f, static_cast<f32>(wy) + 1.05f, static_cast<f32>(wz) + 0.5f};
+        const f32 ambC = ThermoSystem::sampleAmbientTempC(
+            wp, b, tod01, sunElev, static_cast<f32>(wy), hasW, seasonSt.tempOffsetC);
+        return thermoSystem_.sampleGridTempC(wp, ambC);
+    };
+
+    auto nearHeatSource = [&](i32 wx, i32 wy, i32 wz) noexcept -> bool {
+        const glm::vec3 p{static_cast<f32>(wx) + 0.5f, static_cast<f32>(wy) + 0.5f, static_cast<f32>(wz) + 0.5f};
+        for (const CampfireEntity& cf : campfires_) {
+            if (!cf.lit || cf.fuel <= 0.02f) continue;
+            const glm::vec3 d = p - cf.worldPos;
+            if (glm::dot(d, d) <= 6.2f * 6.2f) return true;
+        }
+        for (const PlacedTorchEntity& pt : placedTorches_) {
+            if (!pt.lit) continue;
+            const glm::vec3 d = p - pt.worldPos;
+            if (glm::dot(d, d) <= 3.6f * 3.6f) return true;
+        }
+        return false;
+    };
+
+    auto tryQueueSnowUpdate = [&](i32 wx, i32 wy, i32 wz, u8 nextLvl) -> bool {
+        const ChunkCoord cc{floorDiv(wx, kChunkSize), floorDiv(wy, kChunkSize), floorDiv(wz, kChunkSize)};
+        if (!touchedChunks.contains(cc) && touchedChunks.size() >= kMaxChunksPerTick) {
+            return false;
+        }
+        touchedChunks.insert(cc);
+        snowUpdates.push_back(SavedSnowPad{wx, wy, wz, nextLvl});
+        return true;
+    };
+
+    // 2A) Accumulate SnowPads in freezing precipitation (10 -> 20 -> ... -> 100%)
+    if (ws.precipIntensity01 >= 0.14f) {
+        const int samples = static_cast<int>(12.0f + 28.0f * ws.precipIntensity01);
+        const i32 minY = static_cast<i32>(std::floor(playerPos_.y)) - 22;
+        const i32 maxY = static_cast<i32>(std::floor(playerPos_.y)) + 36;
+        for (int s = 0; s < samples; ++s) {
+            const f32 ang = nextRand01() * 6.2831853f;
+            const f32 rad = std::sqrt(nextRand01()) * 36.0f;
+            const i32 wx = static_cast<i32>(std::floor(playerPos_.x + std::cos(ang) * rad));
+            const i32 wz = static_cast<i32>(std::floor(playerPos_.z + std::sin(ang) * rad));
+            const auto topYOpt = world_->findHighestSolidY(wx, wz, minY, maxY);
+            if (!topYOpt.has_value()) continue;
+            const i32 wy = *topYOpt;
+            const BlockId blk = world_->getBlock(wx, wy, wz);
+            if (!isSolidBlock(blk) || isLeafBlock(blk) || isScaffold(blk)) continue;
+
+            const WaterForceSample wS = world_->sampleWaterForce(static_cast<f32>(wx) + 0.5f, static_cast<f32>(wz) + 0.5f);
+            if (wS.hasWater && static_cast<f32>(wy) <= wS.waterSurfaceY) continue;
+            if (!world_->isSkyExposed(wx, wy, wz)) continue;
+
+            const BiomeId b = world_->sampleBiomeAt(static_cast<f32>(wx) + 0.5f, static_cast<f32>(wz) + 0.5f);
+            if (b == BiomeId::Desert || b == BiomeId::Badlands) continue;
+            const f32 colTempC = sampleColumnTempC(wx, wy, wz, b, wS.hasWater);
+            if (colTempC > 0.8f || nearHeatSource(wx, wy, wz)) continue;
+
+            const u8 curLvl = world_->getSnowLevel(wx, wy, wz);
+            if (curLvl >= Chunk::kMaxSnowLevel) continue;
+            if (!tryQueueSnowUpdate(wx, wy, wz, static_cast<u8>(curLvl + 1U))) {
+                break;
+            }
+        }
+    }
+
+    // 2B) Natural Warm-Air Thaw + Active Campfire/Torch Snow Melting (+ Snowmelt Soil Hydration!)
+    {
+        const i32 minY = static_cast<i32>(std::floor(playerPos_.y)) - 18;
+        const i32 maxY = static_cast<i32>(std::floor(playerPos_.y)) + 28;
+        auto attemptMeltAt = [&](i32 wx, i32 wz, bool forceHeat) {
+            const auto topYOpt = world_->findHighestSolidY(wx, wz, minY, maxY);
+            if (!topYOpt.has_value()) return;
+            const i32 wy = *topYOpt;
+            const u8 curLvl = world_->getSnowLevel(wx, wy, wz);
+            if (curLvl == 0U) return;
+            const BlockId blk = world_->getBlock(wx, wy, wz);
+            const BiomeId b = world_->sampleBiomeAt(static_cast<f32>(wx) + 0.5f, static_cast<f32>(wz) + 0.5f);
+            const WaterForceSample wS = world_->sampleWaterForce(static_cast<f32>(wx) + 0.5f, static_cast<f32>(wz) + 0.5f);
+            const f32 colTempC = sampleColumnTempC(wx, wy, wz, b, wS.hasWater);
+            if (!forceHeat && colTempC < 2.2f && !nearHeatSource(wx, wy, wz)) return;
+
+            if (tryQueueSnowUpdate(wx, wy, wz, static_cast<u8>(curLvl - 1U))) {
+                // Melting snow soaks fresh moisture into underlying soil!
+                if (isSoilBlock(blk)) {
+                    const bool nearW = isSoilNearWater(wx, wy, wz);
+                    (void)soilSystem_.applyAmendment(
+                        glm::ivec3{wx, wy, wz}, blk, b, nearW, 0.0f, 0.0f, 0.0f, 0.0f, +8.0f);
+                }
+            }
+        };
+
+        // Focused warm-ring melt right around lit Campfires & Placed Torches
+        for (const CampfireEntity& cf : campfires_) {
+            if (!cf.lit || cf.fuel <= 0.02f) continue;
+            for (int k = 0; k < 6; ++k) {
+                const f32 ang = nextRand01() * 6.2831853f;
+                const f32 rad = 0.5f + std::sqrt(nextRand01()) * 5.8f;
+                attemptMeltAt(
+                    static_cast<i32>(std::floor(cf.worldPos.x + std::cos(ang) * rad)),
+                    static_cast<i32>(std::floor(cf.worldPos.z + std::sin(ang) * rad)),
+                    true);
+            }
+        }
+        for (const PlacedTorchEntity& pt : placedTorches_) {
+            if (!pt.lit) continue;
+            for (int k = 0; k < 2; ++k) {
+                const f32 ang = nextRand01() * 6.2831853f;
+                const f32 rad = 0.4f + nextRand01() * 3.0f;
+                attemptMeltAt(
+                    static_cast<i32>(std::floor(pt.worldPos.x + std::cos(ang) * rad)),
+                    static_cast<i32>(std::floor(pt.worldPos.z + std::sin(ang) * rad)),
+                    true);
+            }
+        }
+        // Ambient warm-weather thaw around player
+        if (airTempC >= 2.0f) {
+            for (int s = 0; s < 24; ++s) {
+                const f32 ang = nextRand01() * 6.2831853f;
+                const f32 rad = std::sqrt(nextRand01()) * 36.0f;
+                attemptMeltAt(
+                    static_cast<i32>(std::floor(playerPos_.x + std::cos(ang) * rad)),
+                    static_cast<i32>(std::floor(playerPos_.z + std::sin(ang) * rad)),
+                    false);
+            }
+        }
+    }
+
+    if (!snowUpdates.empty()) {
+        std::vector<CompletedChunkMesh> immediate;
+        world_->applySnowPadBatch(snowUpdates, immediate, /*promoteFullBlockAt100=*/true);
+        applyImmediateChunkMeshes(immediate);
+    }
+}
+
+bool App::tryClearSnowPadAt(
+    const glm::ivec3& blockPos,
+    const glm::ivec3& faceNormal,
+    bool withShovel) {
+    if (!world_) {
+        return false;
+    }
+    const u8 curLvl = world_->getSnowLevel(blockPos.x, blockPos.y, blockPos.z);
+    if (curLvl == 0U) {
+        return false;
+    }
+    const u8 nextLvl = withShovel ? 0U : ((curLvl > 3U) ? static_cast<u8>(curLvl - 3U) : 0U);
+    std::vector<CompletedChunkMesh> immediate;
+    if (!world_->setSnowLevel(blockPos.x, blockPos.y, blockPos.z, nextLvl, immediate, false)) {
+        return false;
+    }
+    applyImmediateChunkMeshes(immediate);
+    particleRng_ ^= (particleRng_ << 13U);
+    particleRng_ ^= (particleRng_ >> 17U);
+    particleRng_ ^= (particleRng_ << 5U);
+    spawnVoronoiChipBurst(blockPos, faceNormal, BlockId::Snow, particleRng_, withShovel ? 8U : 4U, fractureShards_);
+    soundSystem_.emitPulse(glm::vec3{blockPos} + glm::vec3{0.5f}, withShovel ? 9.5f : 6.0f, SoundCategory::ToolWork, false);
+    return true;
 }
 
 void App::handleEvents() {
@@ -4387,6 +4684,20 @@ void App::handleEvents() {
                         continue;
                     }
 
+                    // Category Tab clicks (ALL | TOOLS | BUILDING | STONE | NATURE | ITEMS)
+                    bool clickedTab = false;
+                    for (std::size_t ti = 0U; ti < kCreativeCategoryCount; ++ti) {
+                        if (cat.categoryTabs[ti].contains(mouseFbX_, mouseFbY_)) {
+                            creativeCategory_ = static_cast<CreativeCategory>(ti);
+                            rebuildCreativeFilter();
+                            clickedTab = true;
+                            break;
+                        }
+                    }
+                    if (clickedTab) {
+                        continue;
+                    }
+
                     bool handled = false;
                     // Check Creative Catalog 9x5 Tools & Blocks grid (respecting scroll offset)
                     const std::size_t maxVis = static_cast<std::size_t>(CreativeCatalogLayout::kCols * CreativeCatalogLayout::kRows);
@@ -4581,6 +4892,45 @@ void App::handleEvents() {
 
         // In-Game Command Console ([/] or [Enter]) input capture
         if (consoleOpen_) {
+            auto resetConsoleTab = [&]() {
+                consoleTabActive_ = false;
+                consoleTabMatches_.clear();
+                consoleTabLabels_.clear();
+                consoleTabIdx_ = 0U;
+                consoleTabHint_.clear();
+                std::string lowNow = consoleInput_;
+                if (!lowNow.empty() && lowNow.front() == '/') lowNow.erase(lowNow.begin());
+                for (char& ch : lowNow) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                if (lowNow == "tpbiome " || lowNow == "locate ") {
+                    consoleTabHint_ = "TAB: CYCLE ALL 36 BIOMES  |  SHIFT+TAB: PREV";
+                }
+            };
+            auto buildConsoleTabHint = [&]() {
+                consoleTabHint_.clear();
+                if (!consoleTabActive_ || consoleTabLabels_.empty()) {
+                    return;
+                }
+                const std::size_t total = consoleTabLabels_.size();
+                char hdr[48]{};
+                std::snprintf(hdr, sizeof(hdr), "TAB [%zu/%zu] ", consoleTabIdx_ + 1U, total);
+                consoleTabHint_ = hdr;
+                // Show active candidate + up to 3 upcoming neighbors in a clean scrolling strip
+                const std::size_t previewCount = std::min<std::size_t>(total, 4U);
+                for (std::size_t k = 0U; k < previewCount; ++k) {
+                    const std::size_t idx = (consoleTabIdx_ + k) % total;
+                    if (k > 0U) consoleTabHint_ += "  ";
+                    if (k == 0U) {
+                        consoleTabHint_ += "[" + consoleTabLabels_[idx] + "]";
+                    } else {
+                        if (consoleTabHint_.size() + consoleTabLabels_[idx].size() + 2U > 64U) {
+                            consoleTabHint_ += "...";
+                            break;
+                        }
+                        consoleTabHint_ += consoleTabLabels_[idx];
+                    }
+                }
+            };
+
             if (ev.type == SDL_EVENT_TEXT_INPUT) {
                 if (consoleIgnoreFirstText_) {
                     consoleIgnoreFirstText_ = false;
@@ -4591,6 +4941,7 @@ void App::handleEvents() {
                             consoleInput_.push_back(*p);
                         }
                     }
+                    resetConsoleTab();
                 }
             } else if (ev.type == SDL_EVENT_KEY_DOWN) {
                 if (ev.key.key == SDLK_ESCAPE && !ev.key.repeat) {
@@ -4603,6 +4954,7 @@ void App::handleEvents() {
                     }
                 } else if (ev.key.key == SDLK_BACKSPACE && !consoleInput_.empty()) {
                     consoleInput_.pop_back();
+                    resetConsoleTab();
                 } else if (ev.key.key == SDLK_UP && !consoleHistory_.empty()) {
                     if (consoleHistoryIdx_ < 0) {
                         consoleHistoryIdx_ = static_cast<i32>(consoleHistory_.size()) - 1;
@@ -4610,6 +4962,7 @@ void App::handleEvents() {
                         --consoleHistoryIdx_;
                     }
                     consoleInput_ = consoleHistory_[static_cast<std::size_t>(consoleHistoryIdx_)];
+                    resetConsoleTab();
                 } else if (ev.key.key == SDLK_DOWN && !consoleHistory_.empty()) {
                     if (consoleHistoryIdx_ >= 0 && consoleHistoryIdx_ + 1 < static_cast<i32>(consoleHistory_.size())) {
                         ++consoleHistoryIdx_;
@@ -4618,39 +4971,112 @@ void App::handleEvents() {
                         consoleHistoryIdx_ = -1;
                         consoleInput_.clear();
                     }
-                } else if (ev.key.key == SDLK_TAB && !ev.key.repeat) {
-                    std::string low = consoleInput_;
-                    if (!low.empty() && low.front() == '/') low.erase(low.begin());
-                    for (char& ch : low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-                    const bool hadSlash = (!consoleInput_.empty() && consoleInput_.front() == '/');
-                    const char* prefix = hadSlash ? "/" : "";
-                    constexpr std::array<std::string_view, 21> kCompletions{{
-                        "summon skeleton_warrior",
-                        "summon bird golden_eagle",
-                        "summon bird clear",
-                        "summon clear",
-                        "bird_stats",
-                        "fish_stats",
-                        "sound_ring on",
-                        "sound_ring sneak",
-                        "sound_ring off",
-                        "debug sound",
-                        "debug wind",
-                        "debug thermal",
-                        "debug heat",
-                        "debug heat clear",
-                        "debug off",
-                        "vsync off",
-                        "time day",
-                        "time pause",
-                        "shield iron",
-                        "shield wooden",
-                        "shield none",
-                    }};
-                    for (const std::string_view cand : kCompletions) {
-                        if (low.empty() || cand.starts_with(low)) {
-                            consoleInput_ = std::string(prefix) + std::string(cand);
-                            break;
+                    resetConsoleTab();
+                } else if (ev.key.key == SDLK_TAB) {
+                    const bool shiftHeld = (ev.key.mod & SDL_KMOD_SHIFT) != 0U;
+                    if (consoleTabActive_ && !consoleTabMatches_.empty()) {
+                        const std::size_t n = consoleTabMatches_.size();
+                        consoleTabIdx_ = shiftHeld ? ((consoleTabIdx_ + n - 1U) % n) : ((consoleTabIdx_ + 1U) % n);
+                        consoleInput_ = consoleTabMatches_[consoleTabIdx_];
+                        buildConsoleTabHint();
+                    } else {
+                        std::string low = consoleInput_;
+                        if (!low.empty() && low.front() == '/') low.erase(low.begin());
+                        for (char& ch : low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                        const bool hadSlash = (!consoleInput_.empty() && consoleInput_.front() == '/');
+                        const std::string prefix = hadSlash ? "/" : "";
+
+                        consoleTabMatches_.clear();
+                        consoleTabLabels_.clear();
+
+                        const bool isTpBiome = (low == "tpbiome" || low.starts_with("tpbiome "));
+                        const bool isLocate  = (low == "locate"  || low.starts_with("locate "));
+                        if (isTpBiome || isLocate) {
+                            const std::string verb = isTpBiome ? "tpbiome " : "locate ";
+                            std::string arg;
+                            if (low.size() > verb.size()) {
+                                arg = low.substr(verb.size());
+                                while (!arg.empty() && arg.front() == ' ') arg.erase(arg.begin());
+                            }
+                            static constexpr std::array<std::string_view, 36> kBiomeSlugs{{
+                                "ocean", "deep-ocean", "beach", "rocky-coast", "lake", "swamp",
+                                "meadow", "flower-valley", "temperate-forest", "autumn-forest", "redwood-forest",
+                                "taiga", "highland-moor", "alpine-tundra", "snow-peaks", "savanna", "desert", "badlands",
+                                "tropical-rainforest", "bamboo-forest", "mangrove-swamp", "coral-reef",
+                                "cherry-blossom-grove", "birch-forest", "mediterranean-hills", "steppe-prairie",
+                                "polar-tundra", "glacier-ice-sheet", "frozen-ocean",
+                                "red-desert", "salt-flats", "desert-oasis",
+                                "volcanic-wasteland", "geothermal-springs", "karst-peaks", "chalk-cliffs",
+                            }};
+                            // Prefix matches first, then substring matches so typing "desert" cycles desert -> desert-oasis -> red-desert
+                            for (const std::string_view slug : kBiomeSlugs) {
+                                if (arg.empty() || slug.starts_with(arg)) {
+                                    consoleTabMatches_.push_back(prefix + verb + std::string(slug));
+                                    consoleTabLabels_.push_back(std::string(slug));
+                                }
+                            }
+                            if (!arg.empty()) {
+                                for (const std::string_view slug : kBiomeSlugs) {
+                                    if (!slug.starts_with(arg) && slug.find(arg) != std::string_view::npos) {
+                                        consoleTabMatches_.push_back(prefix + verb + std::string(slug));
+                                        consoleTabLabels_.push_back(std::string(slug));
+                                    }
+                                }
+                            }
+                        } else {
+                            static constexpr std::array<std::string_view, 32> kCompletions{{
+                                "tpbiome ",
+                                "locate ",
+                                "biomes",
+                                "season spring",
+                                "season summer",
+                                "season autumn",
+                                "season winter",
+                                "weather clear",
+                                "weather rain",
+                                "weather storm",
+                                "weather snow",
+                                "weather auto",
+                                "summon skeleton_warrior",
+                                "summon bird golden_eagle",
+                                "summon bird clear",
+                                "summon clear",
+                                "bird_stats",
+                                "fish_stats",
+                                "sound_ring on",
+                                "sound_ring sneak",
+                                "sound_ring off",
+                                "debug sound",
+                                "debug wind",
+                                "debug thermal",
+                                "debug heat",
+                                "debug heat clear",
+                                "debug off",
+                                "vsync off",
+                                "time day",
+                                "time pause",
+                                "shield iron",
+                                "shield wooden",
+                            }};
+                            for (const std::string_view cand : kCompletions) {
+                                if (low.empty() || cand.starts_with(low)) {
+                                    consoleTabMatches_.push_back(prefix + std::string(cand));
+                                    consoleTabLabels_.push_back(std::string(cand));
+                                }
+                            }
+                        }
+
+                        if (!consoleTabMatches_.empty()) {
+                            consoleTabIdx_ = shiftHeld ? (consoleTabMatches_.size() - 1U) : 0U;
+                            consoleInput_ = consoleTabMatches_[consoleTabIdx_];
+                            // If a single command completed to "tpbiome " or "locate ", immediately allow next Tab to cycle all 36 biomes!
+                            if (consoleTabMatches_.size() == 1U &&
+                                !consoleInput_.empty() && consoleInput_.back() == ' ') {
+                                resetConsoleTab();
+                            } else {
+                                consoleTabActive_ = true;
+                                buildConsoleTabHint();
+                            }
                         }
                     }
                 }
@@ -4741,6 +5167,8 @@ void App::handleEvents() {
                     }
                 } else if (ev.key.key == SDLK_F && !ev.key.repeat && !topDownMode_ && world_) {
                     (void)tryPickupGroundItem();
+                } else if (ev.key.key == SDLK_V && !ev.key.repeat && !topDownMode_ && world_) {
+                    (void)tryPlaceHeldItemInWorld(true);
                 } else if (ev.key.key == SDLK_F1 && !ev.key.repeat) {
                     hideHud_ = !hideHud_;
                 } else if (ev.key.key == SDLK_F5 && !ev.key.repeat) {
@@ -5651,6 +6079,26 @@ void App::handleEvents() {
                             break;
                         }
                         const HotbarItem heldItem = activeHeldHotbarItem();
+                        const bool shiftHeld = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0U;
+
+                        // Vintage Story Ground Storage & Wall-Leaning Tools:
+                        // 1) Shift + RMB while holding any Tool / Weapon / Resource places on floor (2x2 / pile) or leans against wall!
+                        if (shiftHeld && canPlaceItemOnGround(heldItem) &&
+                            !gbHit.has_value() && !cfHit.has_value() && !ptHit.has_value() && !lpHit.has_value() &&
+                            hit.has_value() && hit->distance <= 4.6f) {
+                            (void)tryPlaceHeldItemInWorld(true);
+                            break;
+                        }
+                        // 2) RMB with empty hand (without Shift) picks up a placed ground item or wall-leaned tool!
+                        if (!shiftHeld && heldItem.isEmpty() &&
+                            !gbHit.has_value() && !cfHit.has_value() && !ptHit.has_value() && !lpHit.has_value()) {
+                            const f32 giMaxDist = hit.has_value() ? std::min(hit->distance + 0.08f, 4.6f) : 4.6f;
+                            if (const auto giHit = groundStorage_.raycast(eyePos, lookDir, giMaxDist); giHit.has_value()) {
+                                (void)tryPickupPlacedGroundItem(giHit->id, false);
+                                break;
+                            }
+                        }
+
                         if (heldItem.isTool() && heldItem.tool == ToolKind::FishingRod) {
                             rmbHeld_ = true;
                             fishingRmbPressed_ = true;
@@ -5662,7 +6110,6 @@ void App::handleEvents() {
                         }
                         const BlockId heldSlot = heldItem.isBlock() ? heldItem.block : BlockId::Air;
                         const std::optional<u8> heldLogSpecies = logSpeciesForBlock(heldSlot);
-                        const bool shiftHeld = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0U;
 
                         // Holding a melee weapon + RMB always engages Guard / Parry (even while sneaking with Shift!)
                         if (activePlayerMeleeWeapon() != nullptr &&
@@ -6346,14 +6793,15 @@ bool App::playerCollidesAt(const glm::vec3& feetPos, f32 heightOverride) const n
     const i32 bz0 = static_cast<i32>(std::floor(minZ));
     const i32 bz1 = static_cast<i32>(std::floor(maxZ));
 
-    // Check up to by1 + 1 because half-Y-shifted blocks at y = by1 + 1 protrude down to by1 + 0.5!
-    for (i32 y = by0; y <= by1 + 1; ++y) {
+    // Check from by0 - 1 (for SnowPads protruding up to +1.0m above blocks below!) up to by1 + 1 (half-Y-shifted blocks)
+    for (i32 y = by0 - 1; y <= by1 + 1; ++y) {
         for (i32 z = bz0; z <= bz1; ++z) {
             for (i32 x = bx0; x <= bx1; ++x) {
                 const BlockId b = world_->getBlock(x, y, z);
                 if (!isSolidBlock(b)) {
                     continue;
                 }
+                const f32 snowH = static_cast<f32>(world_->getSnowLevel(x, y, z)) * 0.10f;
                 if (isRoof(b)) {
                     const f32 ovX0 = std::clamp(minX - static_cast<f32>(x), 0.0f, 1.0f);
                     const f32 ovX1 = std::clamp(maxX - static_cast<f32>(x), 0.0f, 1.0f);
@@ -6380,7 +6828,7 @@ bool App::playerCollidesAt(const glm::vec3& feetPos, f32 heightOverride) const n
                     });
                     const f32 yOff = blockYOffset(b);
                     const f32 bMinY = static_cast<f32>(y) + yOff;
-                    const f32 bMaxY = static_cast<f32>(y) + yOff + maxRoofH;
+                    const f32 bMaxY = static_cast<f32>(y) + yOff + maxRoofH + snowH;
                     if (maxY > bMinY && minY < bMaxY) {
                         return true;
                     }
@@ -6401,7 +6849,7 @@ bool App::playerCollidesAt(const glm::vec3& feetPos, f32 heightOverride) const n
                         const f32 bMinX = static_cast<f32>(x) + bb.minX;
                         const f32 bMaxX = static_cast<f32>(x) + bb.maxX;
                         const f32 bMinY = static_cast<f32>(y) + bb.minY;
-                        const f32 bMaxY = static_cast<f32>(y) + bb.maxY;
+                        const f32 bMaxY = static_cast<f32>(y) + bb.maxY + snowH;
                         const f32 bMinZ = static_cast<f32>(z) + bb.minZ;
                         const f32 bMaxZ = static_cast<f32>(z) + bb.maxZ;
                         if (maxX > bMinX && minX < bMaxX &&
@@ -6416,7 +6864,7 @@ bool App::playerCollidesAt(const glm::vec3& feetPos, f32 heightOverride) const n
                 const f32 bMinX = static_cast<f32>(x) + bb.minX;
                 const f32 bMaxX = static_cast<f32>(x) + bb.maxX;
                 const f32 bMinY = static_cast<f32>(y) + bb.minY;
-                const f32 bMaxY = static_cast<f32>(y) + bb.maxY;
+                const f32 bMaxY = static_cast<f32>(y) + bb.maxY + snowH;
                 const f32 bMinZ = static_cast<f32>(z) + bb.minZ;
                 const f32 bMaxZ = static_cast<f32>(z) + bb.maxZ;
                 if (maxX > bMinX && minX < bMaxX &&
@@ -6852,6 +7300,12 @@ bool App::applyShovelHitToBlock(
         return false;
     }
 
+    // Choice 2A: Shoveling a snow-covered block scoops away the SnowPad FIRST without breaking the Roof/Stair/Block underneath!
+    if (tryClearSnowPadAt(blockPos, faceNormal, /*withShovel=*/true)) {
+        outBrokeBlock = false;
+        return true;
+    }
+
     // In Survival mode, Stone / Rock / Masonry / Ice CANNOT be mined with a Shovel — requires Pickaxe!
     if (activeGameMode_ == GameMode::Survival && isStoneMaterialBlock(curBlock)) {
         particleRng_ ^= (particleRng_ << 13U);
@@ -6913,6 +7367,11 @@ bool App::applySurvivalHandHitToBlock(
             clearActiveBlockDamage();
         }
         return false;
+    }
+
+    if (tryClearSnowPadAt(blockPos, faceNormal, /*withShovel=*/false)) {
+        outBrokeBlock = false;
+        return true;
     }
 
     const u8 reqHits = survivalBareHandHitsToBreak(curBlock);
@@ -7151,6 +7610,110 @@ void App::clearGroundPropsInCell(const glm::ivec3& blockPos, f32 minY, f32 maxY)
     });
 }
 
+GroundPlacementPreview App::evalHeldGroundPlacementPreview() const {
+    GroundPlacementPreview empty{};
+    if (!world_ || topDownMode_) {
+        return empty;
+    }
+    const HotbarItem heldItem = activeHeldHotbarItem();
+    if (!canPlaceItemOnGround(heldItem)) {
+        return empty;
+    }
+    const glm::vec3 eyePos = playerEyePos();
+    const glm::vec3 lookDir = playerLookDir();
+    constexpr f32 kPlaceReach = 4.5f;
+    const std::optional<BlockHit> hit = world_->raycastBlock(eyePos, lookDir, kPlaceReach);
+    if (!hit.has_value()) {
+        return empty;
+    }
+    const glm::vec3 hitPoint = eyePos + lookDir * hit->distance;
+    const auto blockFn = [this](i32 bx, i32 by, i32 bz) noexcept {
+        return world_->getBlock(bx, by, bz);
+    };
+    const auto surfaceTopFn = [this](const glm::ivec3& bp, BlockId blk) noexcept -> f32 {
+        const f32 baseTop = static_cast<f32>(bp.y) + blockLocalBounds(blk).maxY;
+        const f32 snowH = static_cast<f32>(world_->getSnowLevel(bp.x, bp.y, bp.z)) * 0.10f;
+        return baseTop + snowH;
+    };
+    return groundStorage_.resolvePlacement(
+        *hit,
+        hitPoint,
+        heldItem,
+        -glm::radians(playerLookYawDeg_) + 1.5707963f,
+        blockFn,
+        surfaceTopFn);
+}
+
+bool App::tryPlaceHeldItemInWorld(bool showFailToast) {
+    if (!world_ || topDownMode_) {
+        return false;
+    }
+    const HotbarItem heldItem = activeHeldHotbarItem();
+    if (!canPlaceItemOnGround(heldItem)) {
+        if (showFailToast) {
+            showToast("HOLD A TOOL OR ITEM TO PLACE / LEAN", 1.6f);
+        }
+        return false;
+    }
+    const GroundPlacementPreview preview = evalHeldGroundPlacementPreview();
+    if (!preview.valid) {
+        if (showFailToast && preview.failReason != nullptr && preview.failReason[0] != '\0') {
+            showToast(preview.failReason, 1.8f);
+        }
+        return false;
+    }
+    const std::size_t colIdx = static_cast<std::size_t>(
+        std::clamp(paintColorIndex_, 0, static_cast<i32>(kPaintPaletteCount) - 1));
+    const PaintSwatch& sw = kPaintPalette[colIdx];
+    const glm::vec3 tipCol = sw.isEraser() ? glm::vec3{0.82f, 0.84f, 0.88f} : glm::vec3{sw.toVec4()};
+
+    const u64 placedId = groundStorage_.placeFromPreview(preview, heldItem, tipCol);
+    if (placedId == 0ULL) {
+        return false;
+    }
+    if (activeGameMode_ == GameMode::Survival) {
+        consumeActiveHotbarItem();
+    }
+    startPlayerAction(PlayerActionAnim::GenericSwing, 0.26f);
+    soundSystem_.emitPulse(preview.worldPos, 4.5f, SoundCategory::ToolWork, false);
+    return true;
+}
+
+bool App::tryPickupPlacedGroundItem(u64 id, bool takeAll) {
+    const PlacedGroundItem* found = groundStorage_.findById(id);
+    if (found == nullptr) {
+        return false;
+    }
+    const HotbarItem previewTake = takeAll
+        ? found->item
+        : (found->item.isResource()
+            ? HotbarItem::fromResource(found->item.tool, 1U)
+            : HotbarItem::fromTool(found->item.tool, found->item.metal, 1U));
+    if (activeGameMode_ == GameMode::Survival) {
+        if (!addItemToHotbar(previewTake)) {
+            showToast("INVENTORY FULL", 1.3f);
+            return false;
+        }
+    } else {
+        (void)addItemToHotbar(previewTake);
+    }
+    const std::optional<HotbarItem> taken = takeAll
+        ? groundStorage_.takeAllById(id)
+        : groundStorage_.takeOneById(id);
+    if (!taken.has_value()) {
+        return false;
+    }
+    startPlayerAction(PlayerActionAnim::GenericSwing, 0.26f);
+    char msg[96]{};
+    if (taken->count > 1U) {
+        std::snprintf(msg, sizeof(msg), "PICKED UP %uX %s", static_cast<unsigned>(taken->count), taken->displayName().c_str());
+    } else {
+        std::snprintf(msg, sizeof(msg), "PICKED UP %s", taken->displayName().c_str());
+    }
+    showToast(msg, 1.4f);
+    return true;
+}
+
 bool App::tryPickupGroundItem() {
     if (!world_) {
         return false;
@@ -7161,6 +7724,14 @@ bool App::tryPickupGroundItem() {
     constexpr f32 kAimReach = 6.5f;
     const std::optional<BlockHit> blockHit = world_->raycastBlock(eyePos, lookDir, kAimReach);
     const f32 aimMaxDist = blockHit.has_value() ? blockHit->distance : kAimReach;
+
+    // 0) Placed Vintage Story ground items, resource piles & wall-leaned tools take priority when aimed at!
+    const bool shiftHeld = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0U;
+    if (const auto giHit = groundStorage_.raycast(eyePos, lookDir, aimMaxDist + 0.08f); giHit.has_value()) {
+        if (tryPickupPlacedGroundItem(giHit->id, shiftHeld)) {
+            return true;
+        }
+    }
 
     const auto dlHit = raycastDroppedLog(eyePos, lookDir, aimMaxDist);
     const auto gpHit = raycastGroundProp(eyePos, lookDir, aimMaxDist);
@@ -7489,6 +8060,10 @@ bool App::breakVoxelBlock(const glm::ivec3& blockPos) {
     if (!isSolidBlock(brokenBlock)) {
         return false;
     }
+    // Choice 2A: Clear accumulated SnowPad on first strike so players never accidentally smash roofs/stairs under snow!
+    if (tryClearSnowPadAt(blockPos, glm::ivec3{0, 1, 0}, /*withShovel=*/true)) {
+        return true;
+    }
     std::vector<CompletedChunkMesh> immediate;
     if (!world_->setBlock(blockPos.x, blockPos.y, blockPos.z, BlockId::Air, immediate)) {
         return false;
@@ -7511,6 +8086,12 @@ bool App::breakVoxelBlock(const glm::ivec3& blockPos) {
                 1U));
         } else {
             ++ti;
+        }
+    }
+    // Detach any placed ground items, piles or wall-leaned tools whose supporting floor/wall block was mined!
+    if (const std::vector<HotbarItem> detachedItems = groundStorage_.removeUnsupportedByBlock(blockPos); !detachedItems.empty()) {
+        for (const HotbarItem& di : detachedItems) {
+            (void)addItemToHotbar(di);
         }
     }
     particleRng_ ^= (particleRng_ << 13U);
@@ -8940,6 +9521,11 @@ void App::openConsole(bool prefillSlash) {
     consoleOpen_ = true;
     consoleIgnoreFirstText_ = prefillSlash;
     consoleInput_ = prefillSlash ? "/" : "";
+    consoleTabActive_ = false;
+    consoleTabMatches_.clear();
+    consoleTabLabels_.clear();
+    consoleTabIdx_ = 0U;
+    consoleTabHint_.clear();
     consoleHistoryIdx_ = -1;
     lmbHeld_ = false;
     rmbHeld_ = false;
@@ -8951,6 +9537,11 @@ void App::openConsole(bool prefillSlash) {
 void App::closeConsole() {
     consoleOpen_ = false;
     consoleIgnoreFirstText_ = false;
+    consoleTabActive_ = false;
+    consoleTabMatches_.clear();
+    consoleTabLabels_.clear();
+    consoleTabIdx_ = 0U;
+    consoleTabHint_.clear();
     SDL_StopTextInput(window_.get());
     if (gameState_ == GameState::Playing && !topDownMode_) {
         mouseCaptured_ = true;
@@ -9245,6 +9836,145 @@ void App::executeConsoleCommand(std::string_view raw) {
         }
         return;
     }
+    if (cmd == "biomes") {
+        pushConsoleLog("36 BIOMES: ocean, deep-ocean, beach, rocky-coast, lake, swamp, meadow, flower-valley,");
+        pushConsoleLog("  temperate-forest, autumn-forest, redwood-forest, taiga, highland-moor, alpine-tundra,");
+        pushConsoleLog("  snow-peaks, savanna, desert, badlands, tropical-rainforest, bamboo-forest, mangrove-swamp,");
+        pushConsoleLog("  coral-reef, cherry-blossom-grove, birch-forest, mediterranean-hills, steppe-prairie,");
+        pushConsoleLog("  polar-tundra, glacier-ice-sheet, frozen-ocean, red-desert, salt-flats, desert-oasis,");
+        pushConsoleLog("  volcanic-wasteland, geothermal-springs, karst-peaks, chalk-cliffs");
+        pushConsoleLog("USE: /locate <name>  OR  /tpbiome <name>");
+        return;
+    }
+    if (cmd == "locate" || cmd == "tpbiome") {
+        if (tokens.size() < 2U) {
+            pushConsoleLog("USAGE: /locate <biome>  OR  /tpbiome <biome>  (SEE /biomes)");
+            return;
+        }
+        std::string query;
+        for (std::size_t ti = 1U; ti < tokens.size(); ++ti) {
+            for (const char ch : tokens[ti]) {
+                if (ch != '-' && ch != '_' && ch != ' ') {
+                    query.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+                }
+            }
+        }
+        std::optional<BiomeId> matched;
+        if (query == "jungle") matched = BiomeId::TropicalRainforest;
+        else if (query == "sakura") matched = BiomeId::CherryBlossomGrove;
+        else if (query == "bamboo") matched = BiomeId::BambooForest;
+        else if (query == "mangrove") matched = BiomeId::MangroveSwamp;
+        else if (query == "coral" || query == "reef") matched = BiomeId::CoralReef;
+        else if (query == "geyser" || query == "hotsprings") matched = BiomeId::GeothermalSprings;
+        else if (query == "volcano" || query == "volcanic") matched = BiomeId::VolcanicWasteland;
+        else if (query == "salt" || query == "salar") matched = BiomeId::SaltFlats;
+        else if (query == "oasis") matched = BiomeId::DesertOasis;
+        else if (query == "glacier") matched = BiomeId::GlacierIceSheet;
+        else if (query == "karst") matched = BiomeId::KarstPeaks;
+        else if (query == "chalk") matched = BiomeId::ChalkCliffs;
+        else {
+            for (std::size_t bi = 0U; bi < kBiomeCount; ++bi) {
+                const BiomeId b = static_cast<BiomeId>(bi);
+                std::string bn;
+                for (const char ch : std::string_view{biomeName(b)}) {
+                    if (ch != ' ' && ch != '-' && ch != '_') {
+                        bn.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+                    }
+                }
+                if (bn == query || bn.find(query) != std::string::npos) {
+                    matched = b;
+                    break;
+                }
+            }
+        }
+        if (!matched.has_value()) {
+            pushConsoleLog("UNKNOWN BIOME. TYPE /biomes TO LIST ALL 36 BIOMES.");
+            return;
+        }
+        const BiomeId targetB = *matched;
+        bool foundSpot = false;
+        f32 foundX = playerPos_.x;
+        f32 foundZ = playerPos_.z;
+        f32 bestDistSq = 1e30f;
+
+        // 1. Fast local radial check within 6 km around player (stays inside 1-2 cached continent tiles!)
+        for (i32 ring = 1; ring <= 80 && !foundSpot; ++ring) {
+            const i32 r = ring * 72;
+            const i32 samples = std::min(72, std::max(8, ring * 6));
+            for (i32 k = 0; k < samples; ++k) {
+                const f32 ang = (static_cast<f32>(k) / static_cast<f32>(samples)) * 6.2831853f;
+                const f32 wx = std::floor(playerPos_.x + std::cos(ang) * static_cast<f32>(r)) + 0.5f;
+                const f32 wz = std::floor(playerPos_.z + std::sin(ang) * static_cast<f32>(r)) + 0.5f;
+                if (world_->sampleBiomeAt(wx, wz) == targetB) {
+                    foundX = wx;
+                    foundZ = wz;
+                    foundSpot = true;
+                    break;
+                }
+            }
+        }
+        // 2. Tile-by-tile scan across the 3x3 continent neighborhood (9 tiles <= 16 LRU cache -> ZERO thrashing!)
+        if (!foundSpot) {
+            const ContinentCellKey baseCell = ContinentWorld::worldToContinentCell(playerPos_.x, playerPos_.z);
+            static constexpr std::array<std::pair<i32, i32>, 9> kTileOffsets{{
+                {0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1},
+                {1, 1}, {-1, 1}, {1, -1}, {-1, -1}
+            }};
+            constexpr f32 kHalfCore = 0.5f * ContinentWorld::kContinentCoreM;
+            for (const auto [dcx, dcz] : kTileOffsets) {
+                const f32 centerX = static_cast<f32>(baseCell.cx + dcx) * ContinentWorld::kContinentCoreM;
+                const f32 centerZ = static_cast<f32>(baseCell.cz + dcz) * ContinentWorld::kContinentCoreM;
+                for (f32 oz = -kHalfCore + 128.0f; oz < kHalfCore - 128.0f; oz += 128.0f) {
+                    for (f32 ox = -kHalfCore + 128.0f; ox < kHalfCore - 128.0f; ox += 128.0f) {
+                        const f32 wx = centerX + ox;
+                        const f32 wz = centerZ + oz;
+                        if (world_->sampleBiomeAt(wx, wz) == targetB) {
+                            const f32 dx = wx - playerPos_.x;
+                            const f32 dz = wz - playerPos_.z;
+                            const f32 d2 = dx * dx + dz * dz;
+                            if (d2 < bestDistSq) {
+                                bestDistSq = d2;
+                                foundX = wx;
+                                foundZ = wz;
+                                foundSpot = true;
+                            }
+                        }
+                    }
+                }
+                if (foundSpot) {
+                    break;
+                }
+            }
+        }
+        if (!foundSpot) {
+            char buf[96]{};
+            std::snprintf(buf, sizeof(buf), "BIOME %s NOT FOUND WITHIN 28 KM", biomeName(targetB));
+            pushConsoleLog(buf);
+            return;
+        }
+        const i32 sy = world_->sampleSurfaceHeight(static_cast<i32>(foundX), static_cast<i32>(foundZ));
+        const WaterForceSample ws = world_->sampleWaterForce(foundX, foundZ);
+        const f32 safeY = (ws.hasWater ? std::max(static_cast<f32>(sy), ws.waterSurfaceY) : static_cast<f32>(sy)) + 2.5f;
+        const f32 distM = std::hypot(foundX - playerPos_.x, foundZ - playerPos_.z);
+        char buf[128]{};
+        if (cmd == "tpbiome") {
+            playerPos_ = glm::vec3{foundX, safeY + 8.0f, foundZ};
+            playerVel_ = glm::vec3{0.0f};
+            playerFlyMode_ = true;
+            syncCameraToPlayer();
+            std::snprintf(buf, sizeof(buf), "TELEPORTED TO %s (X=%.0f, Y=%.0f, Z=%.0f, %.0fm)",
+                          biomeName(targetB), static_cast<double>(foundX), static_cast<double>(safeY),
+                          static_cast<double>(foundZ), static_cast<double>(distM));
+            pushConsoleLog(buf);
+            showToast(biomeName(targetB), 2.4f);
+        } else {
+            std::snprintf(buf, sizeof(buf), "NEAREST %s AT X=%.0f Y=%.0f Z=%.0f (%.0fm AWAY)",
+                          biomeName(targetB), static_cast<double>(foundX), static_cast<double>(safeY),
+                          static_cast<double>(foundZ), static_cast<double>(distM));
+            pushConsoleLog(buf);
+        }
+        return;
+    }
     if (cmd == "time") {
         if (tokens.size() < 2U) {
             pushConsoleLog("USAGE: time day|night|dawn|dusk|toggle|pause|resume|skip [sec]");
@@ -9331,30 +10061,131 @@ void App::executeConsoleCommand(std::string_view raw) {
         }
         return;
     }
+    if (cmd == "weather") {
+        const WeatherFrameState& ws = weatherSystem_.state();
+        if (tokens.size() < 2U || tokens[1] == "info" || tokens[1] == "status") {
+            const BiomeId b = world_ ? world_->sampleBiomeAt(playerPos_.x, playerPos_.z) : BiomeId::Meadow;
+            const LocalPrecipKind lp = WeatherSystem::resolveLocalPrecip(b, smoothedAirTempC_, ws.precipIntensity01);
+            char buf[160]{};
+            std::snprintf(
+                buf,
+                sizeof(buf),
+                "WEATHER: %s (%s) | CLOUD %.0f%% | PRECIP %.0f%% | WET %.0f%% | TEMP %.1fC",
+                localPrecipHudLabel(lp, ws),
+                ws.manualOverride ? "MANUAL" : "AUTO",
+                static_cast<double>(ws.cloudCover01 * 100.0f),
+                static_cast<double>(ws.precipIntensity01 * 100.0f),
+                static_cast<double>(ws.wetness01 * 100.0f),
+                static_cast<double>(smoothedAirTempC_));
+            pushConsoleLog(buf);
+            return;
+        }
+        if (tokens[1] == "auto") {
+            weatherSystem_.clearOverride();
+            pushConsoleLog("WEATHER SET TO AUTOMATIC DYNAMIC CYCLE");
+            return;
+        }
+        if (const auto parsed = WeatherSystem::parseWeatherToken(tokens[1]); parsed.has_value()) {
+            const bool wantSnowSeasonHint = (tokens[1] == "snow" || tokens[1] == "heavysnow" || tokens[1] == "blizzard");
+            weatherSystem_.setManualWeather(*parsed, /*immediate=*/true);
+            const BiomeId b = world_ ? world_->sampleBiomeAt(playerPos_.x, playerPos_.z) : BiomeId::Meadow;
+            const LocalPrecipKind lp = WeatherSystem::resolveLocalPrecip(b, smoothedAirTempC_, weatherSystem_.state().precipIntensity01);
+            char buf[160]{};
+            if (wantSnowSeasonHint && lp != LocalPrecipKind::Snow && lp != LocalPrecipKind::Sleet) {
+                std::snprintf(
+                    buf,
+                    sizeof(buf),
+                    "WEATHER SET TO %s (LOCAL TEMP %.1fC -> RAIN; USE /season winter OR HIGH PEAKS FOR SNOW)",
+                    weatherKindName(*parsed),
+                    static_cast<double>(smoothedAirTempC_));
+            } else {
+                std::snprintf(
+                    buf,
+                    sizeof(buf),
+                    "WEATHER SET TO %s (%s)",
+                    weatherKindName(*parsed),
+                    localPrecipHudLabel(lp, weatherSystem_.state()));
+            }
+            pushConsoleLog(buf);
+        } else {
+            pushConsoleLog("USAGE: weather [info|auto|clear|overcast|light|rain|storm|snow|blizzard]");
+        }
+        return;
+    }
+    if (cmd == "snowpad") {
+        if (!world_) {
+            pushConsoleLog("NO ACTIVE WORLD");
+            return;
+        }
+        if (tokens.size() >= 4U && tokens[1] == "fill") {
+            const i32 rad = std::clamp(std::atoi(tokens[2].c_str()), 1, 20);
+            const i32 pct = std::clamp(std::atoi(tokens[3].c_str()), 0, 100);
+            const u8 lvl = static_cast<u8>(std::clamp((pct + 5) / 10, 0, 10));
+            const i32 px = static_cast<i32>(std::floor(playerPos_.x));
+            const i32 pz = static_cast<i32>(std::floor(playerPos_.z));
+            const i32 minY = static_cast<i32>(std::floor(playerPos_.y)) - 12;
+            const i32 maxY = static_cast<i32>(std::floor(playerPos_.y)) + 20;
+            std::vector<SavedSnowPad> batch;
+            for (i32 dz = -rad; dz <= rad; ++dz) {
+                for (i32 dx = -rad; dx <= rad; ++dx) {
+                    if (dx * dx + dz * dz > rad * rad) continue;
+                    const auto topY = world_->findHighestSolidY(px + dx, pz + dz, minY, maxY);
+                    if (!topY.has_value()) continue;
+                    const BlockId blk = world_->getBlock(px + dx, *topY, pz + dz);
+                    if (!isSolidBlock(blk) || isLeafBlock(blk) || isScaffold(blk)) continue;
+                    batch.push_back(SavedSnowPad{px + dx, *topY, pz + dz, lvl});
+                }
+            }
+            std::vector<CompletedChunkMesh> immediate;
+            world_->applySnowPadBatch(batch, immediate, /*promoteFullBlockAt100=*/true);
+            applyImmediateChunkMeshes(immediate);
+            char buf[96]{};
+            std::snprintf(buf, sizeof(buf), "APPLIED SNOW PAD %u%% TO %zu SURFACE BLOCKS", static_cast<unsigned>(lvl * 10U), batch.size());
+            pushConsoleLog(buf);
+            return;
+        }
+        if (tokens.size() >= 2U) {
+            const i32 pct = std::clamp(std::atoi(tokens[1].c_str()), 0, 100);
+            const u8 lvl = static_cast<u8>(std::clamp((pct + 5) / 10, 0, 10));
+            const auto hit = world_->raycastBlock(playerEyePos(), playerLookDir(), 16.0f);
+            if (!hit.has_value()) {
+                pushConsoleLog("LOOK AT A SOLID BLOCK TO SET ITS SNOW PAD (OR USE: snowpad fill <r> <pct>)");
+                return;
+            }
+            std::vector<CompletedChunkMesh> immediate;
+            (void)world_->setSnowLevel(hit->blockPos.x, hit->blockPos.y, hit->blockPos.z, lvl, immediate, /*promoteFullBlockAt100=*/true);
+            applyImmediateChunkMeshes(immediate);
+            char buf[96]{};
+            std::snprintf(
+                buf,
+                sizeof(buf),
+                "SET SNOW PAD %u%% ON (%d,%d,%d)",
+                static_cast<unsigned>(lvl * 10U),
+                hit->blockPos.x,
+                hit->blockPos.y,
+                hit->blockPos.z);
+            pushConsoleLog(buf);
+            return;
+        }
+        pushConsoleLog("USAGE: snowpad <0..100> | snowpad fill <radius> <0..100>");
+        return;
+    }
     if (cmd == "vsync") {
         const std::string arg = (tokens.size() >= 2U) ? tokens[1] : "cycle";
+        i32 req = vsyncMode_;
         if (arg == "off" || arg == "0") {
-            vsyncMode_ = 0;
-            SDL_GL_SetSwapInterval(0);
+            req = 0;
         } else if (arg == "adaptive" || arg == "-1") {
-            vsyncMode_ = SDL_GL_SetSwapInterval(-1) ? -1 : 1;
+            req = -1;
         } else if (arg == "on" || arg == "1") {
-            vsyncMode_ = 1;
-            SDL_GL_SetSwapInterval(1);
+            req = 1;
         } else if (arg == "cycle") {
-            if (vsyncMode_ == 0) {
-                vsyncMode_ = SDL_GL_SetSwapInterval(-1) ? -1 : 1;
-            } else if (vsyncMode_ == -1) {
-                vsyncMode_ = 1;
-                SDL_GL_SetSwapInterval(1);
-            } else {
-                vsyncMode_ = 0;
-                SDL_GL_SetSwapInterval(0);
-            }
+            req = (vsyncMode_ == 0) ? -1 : ((vsyncMode_ == -1) ? 1 : 0);
         } else {
             pushConsoleLog("USAGE: vsync off | adaptive | on | cycle");
             return;
         }
+        vsyncMode_ = renderer_ ? renderer_->setVsyncMode(req) : req;
         const char* lbl = (vsyncMode_ == 0) ? "VSYNC: OFF (UNCAPPED)"
             : ((vsyncMode_ == -1) ? "VSYNC: ADAPTIVE" : "VSYNC: ON");
         pushConsoleLog(lbl);
@@ -10582,7 +11413,7 @@ void App::updateFloatingBodies(f32 dt) {
     }
 }
 
-void App::syncChunkMeshes() {
+void App::syncChunkMeshes(bool loadingBurst) {
     const auto& cam = registry_.get<Transform>(cameraEntity_);
     const glm::vec3 camFwd = cam.forward();
     std::vector<ChunkCoord> unloaded;
@@ -10595,7 +11426,7 @@ void App::syncChunkMeshes() {
         }
     }
 
-    auto completed = world_->drainCompletedMeshes(96U);
+    auto completed = world_->drainCompletedMeshes(loadingBurst ? 192U : 96U);
     for (auto& item : completed) {
         if (item.mesh.empty()) {
             if (const auto it = chunkEntities_.find(item.coord); it != chunkEntities_.end()) {
@@ -10630,7 +11461,7 @@ void App::syncChunkMeshes() {
                 lodEntities_.erase(it);
             }
         }
-        auto completedLod = lodWorld_->drainCompletedTiles(16U);
+        auto completedLod = lodWorld_->drainCompletedTiles(loadingBurst ? 64U : 16U);
         for (auto& item : completedLod) {
             if (item.mesh.empty()) {
                 continue;
@@ -10695,7 +11526,7 @@ void App::syncChunkMeshes() {
     }
 
     // Drain fast water meshes from async SurfaceColumns (high priority)
-    auto completedWater = world_->drainCompletedWater(48U);
+    auto completedWater = world_->drainCompletedWater(loadingBurst ? 96U : 48U);
     for (auto& cw : completedWater) {
         const ColumnCoord colCoord = cw.coord;
         if (!activeCols.contains(colCoord) || columnWater_.contains(colCoord)) {
@@ -10710,7 +11541,7 @@ void App::syncChunkMeshes() {
     }
 
     // Drain background decoration bundles (Grass + 3D Space-Colonization Tree skeletons)
-    auto completedDeco = world_->drainCompletedDecorations(32U);
+    auto completedDeco = world_->drainCompletedDecorations(loadingBurst ? 96U : 32U);
     for (auto& deco : completedDeco) {
         const ColumnCoord colCoord = deco.coord;
         if (!activeCols.contains(colCoord)) {
@@ -11433,30 +12264,50 @@ int App::run() {
             f32 yawDeg;
             f32 pitchDeg;
             f32 timeOfDay01;
+            SeasonId season;
+            f32 seasonFrac;
             bool spawnSkeletons;
             bool found;
         };
 
         auto biomeSlug = [](BiomeId b) noexcept -> const char* {
             switch (b) {
-                case BiomeId::Ocean:           return "ocean";
-                case BiomeId::DeepOcean:       return "deep-ocean";
-                case BiomeId::Beach:           return "beach";
-                case BiomeId::RockyCoast:      return "rocky-coast";
-                case BiomeId::Lake:            return "lake";
-                case BiomeId::Swamp:           return "swamp";
-                case BiomeId::Meadow:          return "meadow";
-                case BiomeId::FlowerValley:    return "flower-valley";
-                case BiomeId::TemperateForest: return "temperate-forest";
-                case BiomeId::AutumnForest:    return "autumn-forest";
-                case BiomeId::RedwoodForest:   return "redwood-forest";
-                case BiomeId::Taiga:           return "taiga";
-                case BiomeId::HighlandMoor:    return "highland-moor";
-                case BiomeId::AlpineTundra:    return "alpine-tundra";
-                case BiomeId::SnowPeaks:       return "snow-peaks";
-                case BiomeId::Savanna:         return "savanna";
-                case BiomeId::Desert:          return "desert";
-                case BiomeId::Badlands:        return "badlands";
+                case BiomeId::Ocean:                  return "ocean";
+                case BiomeId::DeepOcean:              return "deep-ocean";
+                case BiomeId::Beach:                  return "beach";
+                case BiomeId::RockyCoast:             return "rocky-coast";
+                case BiomeId::Lake:                   return "lake";
+                case BiomeId::Swamp:                  return "swamp";
+                case BiomeId::Meadow:                 return "meadow";
+                case BiomeId::FlowerValley:           return "flower-valley";
+                case BiomeId::TemperateForest:        return "temperate-forest";
+                case BiomeId::AutumnForest:           return "autumn-forest";
+                case BiomeId::RedwoodForest:          return "redwood-forest";
+                case BiomeId::Taiga:                  return "taiga";
+                case BiomeId::HighlandMoor:           return "highland-moor";
+                case BiomeId::AlpineTundra:           return "alpine-tundra";
+                case BiomeId::SnowPeaks:              return "snow-peaks";
+                case BiomeId::Savanna:                return "savanna";
+                case BiomeId::Desert:                 return "desert";
+                case BiomeId::Badlands:               return "badlands";
+                case BiomeId::TropicalRainforest:     return "tropical-rainforest";
+                case BiomeId::BambooForest:           return "bamboo-forest";
+                case BiomeId::MangroveSwamp:          return "mangrove-swamp";
+                case BiomeId::CoralReef:              return "coral-reef";
+                case BiomeId::CherryBlossomGrove:     return "cherry-blossom-grove";
+                case BiomeId::BirchForest:            return "birch-forest";
+                case BiomeId::MediterraneanChaparral: return "mediterranean-hills";
+                case BiomeId::SteppePrairie:          return "steppe-prairie";
+                case BiomeId::PolarTundra:            return "polar-tundra";
+                case BiomeId::GlacierIceSheet:        return "glacier-ice-sheet";
+                case BiomeId::FrozenOcean:            return "frozen-ocean";
+                case BiomeId::RedDesert:              return "red-desert";
+                case BiomeId::SaltFlats:              return "salt-flats";
+                case BiomeId::DesertOasis:            return "desert-oasis";
+                case BiomeId::VolcanicWasteland:      return "volcanic-wasteland";
+                case BiomeId::GeothermalSprings:      return "geothermal-springs";
+                case BiomeId::KarstPeaks:             return "karst-peaks";
+                case BiomeId::ChalkCliffs:            return "chalk-cliffs";
             }
             return "meadow";
         };
@@ -11464,90 +12315,140 @@ int App::run() {
         std::array<WikiShotSpec, kBiomeCount> biomeShots{};
         for (std::size_t i = 0U; i < kBiomeCount; ++i) {
             const BiomeId b = static_cast<BiomeId>(i);
-            biomeShots[i] = WikiShotSpec{biomeSlug(b), glm::vec3{0.0f}, -90.0f, -14.0f, 0.20f, false, false};
+            biomeShots[i] = WikiShotSpec{biomeSlug(b), glm::vec3{0.0f}, -90.0f, -14.0f, 0.20f, SeasonId::Summer, 0.42f, false, false};
         }
 
-        // Fast pure-CPU radial search for pure scenic patches of every single one of the 18 biomes!
+        // Fast cache-friendly TILE-BY-TILE search across 3x3 continent tiles (49km x 49km, 9 tiles <= 16 LRU cache
+        // -> ZERO cache thrashing!) locating scenic pure patches of ALL 36 biomes in seconds!
         std::size_t foundCount = 0U;
-        for (i32 ring = 0; ring <= 140 && foundCount < kBiomeCount; ++ring) {
-            const i32 step = (ring < 40) ? 48 : 88;
-            const i32 r = ring * step;
-            const i32 samples = std::max(1, ring * 8);
-            for (i32 k = 0; k < samples && foundCount < kBiomeCount; ++k) {
-                const f32 ang = (static_cast<f32>(k) / static_cast<f32>(samples)) * 6.2831853f;
-                const f32 wx = std::floor(std::cos(ang) * static_cast<f32>(r)) + 0.5f;
-                const f32 wz = std::floor(std::sin(ang) * static_cast<f32>(r)) + 0.5f;
-                const BiomeId b = world_->sampleBiomeAt(wx, wz);
-                const std::size_t bi = static_cast<std::size_t>(b);
-                if (bi >= kBiomeCount || biomeShots[bi].found) {
-                    continue;
-                }
-                int matches = 0;
-                const f32 radCheck = (b == BiomeId::Beach || b == BiomeId::RockyCoast || b == BiomeId::Lake) ? 10.0f : 22.0f;
-                for (int dz = -1; dz <= 1; ++dz) {
-                    for (int dx = -1; dx <= 1; ++dx) {
-                        if (world_->sampleBiomeAt(wx + static_cast<f32>(dx) * radCheck, wz + static_cast<f32>(dz) * radCheck) == b) {
-                            ++matches;
-                        }
+        auto tryRegisterBiomeSpot = [&](f32 wx, f32 wz, bool relaxed) -> void {
+            const BiomeId b = world_->sampleBiomeAt(wx, wz);
+            const std::size_t bi = static_cast<std::size_t>(b);
+            if (bi >= kBiomeCount || biomeShots[bi].found) {
+                return;
+            }
+            const bool isRibbonOrPocket =
+                (b == BiomeId::Beach || b == BiomeId::RockyCoast || b == BiomeId::Lake ||
+                 b == BiomeId::DesertOasis || b == BiomeId::ChalkCliffs || b == BiomeId::CoralReef ||
+                 b == BiomeId::MangroveSwamp || b == BiomeId::SaltFlats || b == BiomeId::GeothermalSprings);
+            int matches = 0;
+            const f32 radCheck = isRibbonOrPocket ? 8.0f : 20.0f;
+            for (int dz = -1; dz <= 1; ++dz) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    if (world_->sampleBiomeAt(wx + static_cast<f32>(dx) * radCheck, wz + static_cast<f32>(dz) * radCheck) == b) {
+                        ++matches;
                     }
                 }
-                const int minMatch = (ring < 55) ? 7 : ((ring < 95) ? 5 : 3);
-                if (matches < minMatch) {
-                    continue;
+            }
+            const int minMatch = relaxed
+                ? (isRibbonOrPocket ? 2 : 3)
+                : (isRibbonOrPocket ? 4 : 6);
+            if (matches < minMatch) {
+                return;
+            }
+
+            const i32 surfY = world_->sampleSurfaceHeight(static_cast<i32>(wx), static_cast<i32>(wz));
+            const WaterForceSample ws = world_->sampleWaterForce(wx, wz);
+            const f32 baseH = ws.hasWater ? std::max(static_cast<f32>(surfY), ws.waterSurfaceY) : static_cast<f32>(surfY);
+
+            f32 bestYaw = -90.0f;
+            f32 bestScore = -1e9f;
+            for (int d = 0; d < 8; ++d) {
+                const f32 yd = static_cast<f32>(d) * 45.0f;
+                const f32 yr = glm::radians(yd);
+                const f32 lx = wx + std::cos(yr) * 32.0f;
+                const f32 lz = wz + std::sin(yr) * 32.0f;
+                const f32 lh = static_cast<f32>(world_->sampleSurfaceHeight(static_cast<i32>(lx), static_cast<i32>(lz)));
+                const BiomeId lb = world_->sampleBiomeAt(lx, lz);
+                f32 sc = (lb == b ? 14.0f : 0.0f) - std::abs(lh - baseH) * 0.35f;
+                if (lh < baseH + 10.0f) sc += 8.0f;
+                if (b == BiomeId::Beach || b == BiomeId::RockyCoast || b == BiomeId::ChalkCliffs ||
+                    b == BiomeId::MangroveSwamp || b == BiomeId::DesertOasis) {
+                    const WaterForceSample lws = world_->sampleWaterForce(lx, lz);
+                    if (lws.hasWater) sc += 20.0f;
                 }
+                if (sc > bestScore) {
+                    bestScore = sc;
+                    bestYaw = yd;
+                }
+            }
 
-                const i32 surfY = world_->sampleSurfaceHeight(static_cast<i32>(wx), static_cast<i32>(wz));
-                const WaterForceSample ws = world_->sampleWaterForce(wx, wz);
-                const f32 baseH = ws.hasWater ? std::max(static_cast<f32>(surfY), ws.waterSurfaceY) : static_cast<f32>(surfY);
+            f32 camLift = 9.0f;
+            f32 pitch = -14.0f;
+            f32 tod = 0.20f;
+            SeasonId shotSeason = SeasonId::Summer;
+            f32 shotSeasonFrac = 0.42f;
+            if (b == BiomeId::Ocean || b == BiomeId::DeepOcean || b == BiomeId::Lake || b == BiomeId::FrozenOcean) {
+                camLift = 7.5f; pitch = -17.0f; tod = 0.22f;
+            } else if (b == BiomeId::CoralReef) {
+                camLift = 6.0f; pitch = -28.0f; tod = 0.26f;
+            } else if (b == BiomeId::Swamp || b == BiomeId::MangroveSwamp) {
+                camLift = 6.5f; pitch = -14.0f; tod = 0.18f;
+            } else if (b == BiomeId::FlowerValley || b == BiomeId::CherryBlossomGrove) {
+                camLift = 14.0f; pitch = -16.0f; tod = 0.19f;
+                shotSeason = SeasonId::Spring; shotSeasonFrac = 0.36f; // Peak pink Sakura bloom!
+            } else if (b == BiomeId::AutumnForest) {
+                camLift = 17.0f; pitch = -16.0f; tod = 0.17f;
+                shotSeason = SeasonId::Autumn; shotSeasonFrac = 0.56f; // Peak crimson & gold!
+            } else if (b == BiomeId::Savanna || b == BiomeId::MediterraneanChaparral || b == BiomeId::SteppePrairie) {
+                camLift = 11.0f; pitch = -14.0f; tod = 0.17f;
+            } else if (b == BiomeId::TemperateForest || b == BiomeId::BirchForest || b == BiomeId::BambooForest) {
+                camLift = 15.5f; pitch = -16.0f; tod = 0.20f;
+            } else if (b == BiomeId::TropicalRainforest) {
+                camLift = 22.0f; pitch = -18.0f; tod = 0.22f;
+            } else if (b == BiomeId::Taiga) {
+                camLift = 19.0f; pitch = -16.0f; tod = 0.19f;
+            } else if (b == BiomeId::RedwoodForest) {
+                camLift = 27.0f; pitch = -18.0f; tod = 0.19f;
+            } else if (b == BiomeId::SnowPeaks || b == BiomeId::AlpineTundra || b == BiomeId::GlacierIceSheet ||
+                       b == BiomeId::PolarTundra || b == BiomeId::Badlands || b == BiomeId::KarstPeaks ||
+                       b == BiomeId::VolcanicWasteland || b == BiomeId::GeothermalSprings || b == BiomeId::ChalkCliffs) {
+                camLift = 13.0f; pitch = -16.0f; tod = 0.18f;
+            } else if (b == BiomeId::Desert || b == BiomeId::RedDesert || b == BiomeId::SaltFlats || b == BiomeId::DesertOasis) {
+                camLift = 8.5f; pitch = -14.0f; tod = 0.17f;
+            }
 
-                f32 bestYaw = -90.0f;
-                f32 bestScore = -1e9f;
-                for (int d = 0; d < 8; ++d) {
-                    const f32 yd = static_cast<f32>(d) * 45.0f;
-                    const f32 yr = glm::radians(yd);
-                    const f32 lx = wx + std::cos(yr) * 32.0f;
-                    const f32 lz = wz + std::sin(yr) * 32.0f;
-                    const f32 lh = static_cast<f32>(world_->sampleSurfaceHeight(static_cast<i32>(lx), static_cast<i32>(lz)));
-                    const BiomeId lb = world_->sampleBiomeAt(lx, lz);
-                    f32 sc = (lb == b ? 14.0f : 0.0f) - std::abs(lh - baseH) * 0.35f;
-                    if (lh < baseH + 10.0f) sc += 8.0f;
-                    if (b == BiomeId::Beach || b == BiomeId::RockyCoast) {
-                        const WaterForceSample lws = world_->sampleWaterForce(lx, lz);
-                        if (lws.hasWater) sc += 18.0f;
+            biomeShots[bi].camPos = glm::vec3{wx, baseH + camLift, wz};
+            biomeShots[bi].yawDeg = bestYaw;
+            biomeShots[bi].pitchDeg = pitch;
+            biomeShots[bi].timeOfDay01 = tod;
+            biomeShots[bi].season = shotSeason;
+            biomeShots[bi].seasonFrac = shotSeasonFrac;
+            biomeShots[bi].found = true;
+            ++foundCount;
+        };
+
+        static constexpr std::array<std::pair<i32, i32>, 9> kWikiScanTiles{{
+            {0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1},
+            {1, 1}, {-1, 1}, {1, -1}, {-1, -1}
+        }};
+        constexpr f32 kHalfCore = 0.5f * ContinentWorld::kContinentCoreM;
+        constexpr f32 kMargin = 1600.0f; // Stay strictly inside each tile interior (zero neighbor seam fetches!)
+        for (const auto [tcx, tcz] : kWikiScanTiles) {
+            if (foundCount >= kBiomeCount) break;
+            const f32 cxW = static_cast<f32>(tcx) * ContinentWorld::kContinentCoreM;
+            const f32 czW = static_cast<f32>(tcz) * ContinentWorld::kContinentCoreM;
+            for (f32 oz = -kHalfCore + kMargin; oz <= kHalfCore - kMargin && foundCount < kBiomeCount; oz += 144.0f) {
+                for (f32 ox = -kHalfCore + kMargin; ox <= kHalfCore - kMargin && foundCount < kBiomeCount; ox += 144.0f) {
+                    tryRegisterBiomeSpot(cxW + ox + 0.5f, czW + oz + 0.5f, false);
+                }
+            }
+            std::printf("[WikiShots] Scanned continent (%d,%d): %zu/%zu biomes located\n", tcx, tcz, foundCount, kBiomeCount);
+            std::fflush(stdout);
+        }
+        // Fine pass (56m stride, relaxed patch size) on the already-cached 9 tiles if any narrow/pocket biome remains!
+        if (foundCount < kBiomeCount) {
+            for (const auto [tcx, tcz] : kWikiScanTiles) {
+                if (foundCount >= kBiomeCount) break;
+                const f32 cxW = static_cast<f32>(tcx) * ContinentWorld::kContinentCoreM;
+                const f32 czW = static_cast<f32>(tcz) * ContinentWorld::kContinentCoreM;
+                for (f32 oz = -kHalfCore + kMargin; oz <= kHalfCore - kMargin && foundCount < kBiomeCount; oz += 56.0f) {
+                    for (f32 ox = -kHalfCore + kMargin; ox <= kHalfCore - kMargin && foundCount < kBiomeCount; ox += 56.0f) {
+                        tryRegisterBiomeSpot(cxW + ox + 0.5f, czW + oz + 0.5f, true);
                     }
-                    if (sc > bestScore) {
-                        bestScore = sc;
-                        bestYaw = yd;
-                    }
                 }
-
-                f32 camLift = 8.5f;
-                f32 pitch = -14.0f;
-                f32 tod = 0.19f;
-                if (b == BiomeId::Ocean || b == BiomeId::DeepOcean || b == BiomeId::Lake) {
-                    camLift = 6.5f; pitch = -16.0f; tod = 0.21f;
-                } else if (b == BiomeId::Swamp) {
-                    camLift = 5.5f; pitch = -14.0f; tod = 0.17f;
-                } else if (b == BiomeId::FlowerValley || b == BiomeId::Savanna) {
-                    camLift = 14.5f; pitch = -16.0f; tod = 0.18f;
-                } else if (b == BiomeId::TemperateForest || b == BiomeId::AutumnForest) {
-                    camLift = 17.5f; pitch = -16.0f; tod = 0.17f;
-                } else if (b == BiomeId::Taiga) {
-                    camLift = 21.0f; pitch = -16.0f; tod = 0.18f;
-                } else if (b == BiomeId::RedwoodForest) {
-                    camLift = 28.0f; pitch = -18.0f; tod = 0.18f;
-                } else if (b == BiomeId::SnowPeaks || b == BiomeId::AlpineTundra || b == BiomeId::Badlands) {
-                    camLift = 12.0f; pitch = -15.0f; tod = 0.16f;
-                } else if (b == BiomeId::Desert) {
-                    camLift = 9.0f; pitch = -13.0f; tod = 0.15f;
-                }
-
-                biomeShots[bi].camPos = glm::vec3{wx, baseH + camLift, wz};
-                biomeShots[bi].yawDeg = bestYaw;
-                biomeShots[bi].pitchDeg = pitch;
-                biomeShots[bi].timeOfDay01 = tod;
-                biomeShots[bi].found = true;
-                ++foundCount;
+                std::printf("[WikiShots] Fine pass (%d,%d): %zu/%zu biomes located\n", tcx, tcz, foundCount, kBiomeCount);
+                std::fflush(stdout);
             }
         }
 
@@ -11562,6 +12463,8 @@ int App::run() {
             heroRef.yawDeg,
             -14.0f,
             0.15f,
+            SeasonId::Summer,
+            0.42f,
             false,
             true,
         });
@@ -11583,6 +12486,8 @@ int App::run() {
                 : -90.0f,
             -8.0f,
             0.22f,
+            SeasonId::Summer,
+            0.42f,
             true,
             true,
         });
@@ -11595,7 +12500,6 @@ int App::run() {
         int fbW = 1280;
         int fbH = 720;
         SDL_GetWindowSizeInPixels(window_.get(), &fbW, &fbH);
-        std::vector<u8> rawRgb(static_cast<std::size_t>(fbW) * static_cast<std::size_t>(fbH) * 3U);
         std::vector<u8> flippedRgb(static_cast<std::size_t>(fbW) * static_cast<std::size_t>(fbH) * 3U);
 
         for (std::size_t si = 0U; si < allShots.size(); ++si) {
@@ -11608,6 +12512,8 @@ int App::run() {
             playerLookPitchDeg_ = spec.pitchDeg;
             playerPos_ = spec.camPos - glm::vec3{0.0f, 1.62f, 0.0f};
             skyCycle_.setTimeOfDay01(spec.timeOfDay01);
+            seasonSystem_.setSeason(spec.season, spec.seasonFrac);
+            weatherSystem_.setManualWeather(WeatherKind::Clear, true);
             syncCameraToPlayer();
 
             const f32 waitLimitSec = spec.spawnSkeletons ? 2.6f : 2.8f;
@@ -11689,7 +12595,7 @@ int App::run() {
 
                 const auto& renderCam = registry_.get<const Transform>(cameraEntity_);
                 const SeasonFrameState seasonState = seasonSystem_.evaluate();
-        SkyFrameState skyState = skyCycle_.evaluate(seasonState);
+        SkyFrameState skyState = skyCycle_.evaluate(seasonState, weatherSystem_.state().shaderParams());
                 skyState.cloudDriftXZ = cloudDriftXZ_;
                 const WindSample hudWind = windSystem_.sampleAt(renderCam.position, elapsedSec_, nullptr, nullptr);
                 const WaterForceSample hudWater = world_->sampleWaterForce(renderCam.position.x, renderCam.position.z);
@@ -11722,19 +12628,13 @@ int App::run() {
                     debugLines_, thermalCubes_, campfireRenderList_, logRenderList_, playerRender,
                     fractureRenderVerts_, ghostRenderList_, overlayUi, carvedBlockVerts_,
                     skeletonRenderList_, skeletonDebrisRenderList_, damagePopupRenderList_, placedTorchRenderList_);
-                SDL_GL_SwapWindow(window_.get());
-                SDL_Delay(12);
+                if (waited >= waitLimitSec) {
+                    (void)renderer_->captureFramebufferRgb(fbW, fbH, flippedRgb);
+                }
+                renderer_->presentFrame();
+                SDL_Delay(6);
             }
 
-            glFinish();
-            glPixelStorei(GL_PACK_ALIGNMENT, 1);
-            glReadPixels(0, 0, fbW, fbH, GL_RGB, GL_UNSIGNED_BYTE, rawRgb.data());
-            const std::size_t rowBytes = static_cast<std::size_t>(fbW) * 3U;
-            for (int row = 0; row < fbH; ++row) {
-                const std::size_t srcRow = static_cast<std::size_t>(fbH - 1 - row) * rowBytes;
-                const std::size_t dstRow = static_cast<std::size_t>(row) * rowBytes;
-                std::memcpy(flippedRgb.data() + dstRow, rawRgb.data() + srcRow, rowBytes);
-            }
             const fs::path bmpPath = outDir / (std::string(spec.slug) + ".bmp");
             std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surf(
                 SDL_CreateSurfaceFrom(fbW, fbH, SDL_PIXELFORMAT_RGB24, flippedRgb.data(), fbW * 3),
@@ -11743,13 +12643,14 @@ int App::run() {
                 std::printf("[%zu/%zu] Captured %s -> %s (x=%.0f, y=%.0f, z=%.0f)\n",
                             si + 1U, allShots.size(), spec.slug, bmpPath.string().c_str(),
                             spec.camPos.x, spec.camPos.y, spec.camPos.z);
+                std::fflush(stdout);
             } else {
                 std::fprintf(stderr, "Failed to save %s: %s\n", bmpPath.string().c_str(), SDL_GetError());
             }
         }
-        const GLenum glErr = glGetError();
-        if (glErr != GL_NO_ERROR) {
-            std::fprintf(stderr, "Wiki capture GL error: 0x%X\n", glErr);
+        std::string gpuErr;
+        if (!renderer_->checkGpuErrors(gpuErr)) {
+            std::fprintf(stderr, "Wiki capture GPU error: %s\n", gpuErr.c_str());
             return 1;
         }
         std::printf("Wiki capture completed (%zu shots, GL_NO_ERROR)\n", allShots.size());
@@ -11821,8 +12722,7 @@ int App::run() {
 
         int fbW = 1280, fbH = 720;
         SDL_GetWindowSizeInPixels(window_.get(), &fbW, &fbH);
-        std::vector<u8> rawRgb(static_cast<std::size_t>(fbW) * static_cast<std::size_t>(fbH) * 3U);
-        std::vector<u8> flippedRgb(rawRgb.size());
+        std::vector<u8> flippedRgb(static_cast<std::size_t>(fbW) * static_cast<std::size_t>(fbH) * 3U);
 
         struct SeasonShotSpec { const char* name; SeasonId id; f32 prog; };
         const std::array<SeasonShotSpec, 4> seasonShots{{
@@ -11876,15 +12776,10 @@ int App::run() {
                     debugLines_, thermalCubes_, campfireRenderList_, logRenderList_, playerRender,
                     fractureRenderVerts_, ghostRenderList_, overlayUi, carvedBlockVerts_,
                     skeletonRenderList_, skeletonDebrisRenderList_, damagePopupRenderList_, placedTorchRenderList_);
-                SDL_GL_SwapWindow(window_.get());
-            }
-            glFinish();
-            glPixelStorei(GL_PACK_ALIGNMENT, 1);
-            glReadPixels(0, 0, fbW, fbH, GL_RGB, GL_UNSIGNED_BYTE, rawRgb.data());
-            const std::size_t rowBytes = static_cast<std::size_t>(fbW) * 3U;
-            for (int row = 0; row < fbH; ++row) {
-                std::memcpy(flippedRgb.data() + static_cast<std::size_t>(row) * rowBytes,
-                            rawRgb.data() + static_cast<std::size_t>(fbH - 1 - row) * rowBytes, rowBytes);
+                if (r == 2) {
+                    (void)renderer_->captureFramebufferRgb(fbW, fbH, flippedRgb);
+                }
+                renderer_->presentFrame();
             }
             const fs::path bmpPath = outDir / (std::string(shot.name) + ".bmp");
             std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surf(
@@ -11896,9 +12791,9 @@ int App::run() {
                             static_cast<double>(hudThermo.airTempC));
             }
         }
-        const GLenum glErr = glGetError();
-        if (glErr != GL_NO_ERROR) {
-            std::fprintf(stderr, "Season capture GL error: 0x%X\n", glErr);
+        std::string gpuErr;
+        if (!renderer_->checkGpuErrors(gpuErr)) {
+            std::fprintf(stderr, "Season capture GPU error: %s\n", gpuErr.c_str());
             return 1;
         }
         std::printf("4-Season capture completed (GL_NO_ERROR)\n");
@@ -12007,7 +12902,6 @@ int App::run() {
         int fbW = 1280;
         int fbH = 720;
         SDL_GetWindowSizeInPixels(window_.get(), &fbW, &fbH);
-        std::vector<u8> rawRgb(static_cast<std::size_t>(fbW) * static_cast<std::size_t>(fbH) * 3U);
         std::vector<u8> flippedRgb(static_cast<std::size_t>(fbW) * static_cast<std::size_t>(fbH) * 3U);
         for (int f = 0; f < 90; ++f) {
             SDL_Event ev{};
@@ -12039,15 +12933,10 @@ int App::run() {
                 debugLines_, thermalCubes_, campfireRenderList_, logRenderList_, playerRender,
                 fractureRenderVerts_, ghostRenderList_, overlayUi, carvedBlockVerts_,
                 skeletonRenderList_, skeletonDebrisRenderList_, damagePopupRenderList_, placedTorchRenderList_);
-            SDL_GL_SwapWindow(window_.get());
-        }
-        glFinish();
-        glPixelStorei(GL_PACK_ALIGNMENT, 1);
-        glReadPixels(0, 0, fbW, fbH, GL_RGB, GL_UNSIGNED_BYTE, rawRgb.data());
-        const std::size_t rowBytes = static_cast<std::size_t>(fbW) * 3U;
-        for (int row = 0; row < fbH; ++row) {
-            std::memcpy(flippedRgb.data() + static_cast<std::size_t>(row) * rowBytes,
-                        rawRgb.data() + static_cast<std::size_t>(fbH - 1 - row) * rowBytes, rowBytes);
+            if (f == 89) {
+                (void)renderer_->captureFramebufferRgb(fbW, fbH, flippedRgb);
+            }
+            renderer_->presentFrame();
         }
         const fs::path moorBmp = outDir / "highland_moor_3d.bmp";
         std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surf(
@@ -12104,14 +12993,10 @@ int App::run() {
                     debugLines_, thermalCubes_, campfireRenderList_, logRenderList_, playerRender,
                     fractureRenderVerts_, ghostRenderList_, overlayUi, carvedBlockVerts_,
                     skeletonRenderList_, skeletonDebrisRenderList_, damagePopupRenderList_, placedTorchRenderList_);
-                SDL_GL_SwapWindow(window_.get());
-            }
-            glFinish();
-            glPixelStorei(GL_PACK_ALIGNMENT, 1);
-            glReadPixels(0, 0, fbW, fbH, GL_RGB, GL_UNSIGNED_BYTE, rawRgb.data());
-            for (int row = 0; row < fbH; ++row) {
-                std::memcpy(flippedRgb.data() + static_cast<std::size_t>(row) * rowBytes,
-                            rawRgb.data() + static_cast<std::size_t>(fbH - 1 - row) * rowBytes, rowBytes);
+                if (f + 1 == frames) {
+                    (void)renderer_->captureFramebufferRgb(fbW, fbH, flippedRgb);
+                }
+                renderer_->presentFrame();
             }
             const fs::path outPath = outDir / fname;
             std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> sBmp(
@@ -12158,7 +13043,6 @@ int App::run() {
         int fbW = 1280;
         int fbH = 720;
         SDL_GetWindowSizeInPixels(window_.get(), &fbW, &fbH);
-        std::vector<u8> rawRgb(static_cast<std::size_t>(fbW) * static_cast<std::size_t>(fbH) * 3U);
         std::vector<u8> flippedRgb(static_cast<std::size_t>(fbW) * static_cast<std::size_t>(fbH) * 3U);
 
         // Brief stream so distant ocean horizon loads cleanly
@@ -12202,7 +13086,7 @@ int App::run() {
             });
 
             const SeasonFrameState seasonState = seasonSystem_.evaluate();
-        SkyFrameState skyState = skyCycle_.evaluate(seasonState);
+        SkyFrameState skyState = skyCycle_.evaluate(seasonState, weatherSystem_.state().shaderParams());
             skyState.cloudDriftXZ = cloudDriftXZ_;
             // Crisp sunlit underwater backdrop matching Freshwater (teal-emerald), Saltwater (ocean blue) & Abyssal twilight!
             if (def.animMode == 3U) {
@@ -12232,18 +13116,12 @@ int App::run() {
                     fractureRenderVerts_, ghostRenderList_, overlayUi, carvedBlockVerts_,
                     skeletonRenderList_, skeletonDebrisRenderList_, damagePopupRenderList_, placedTorchRenderList_,
                     &fishRenderBuckets_);
-                SDL_GL_SwapWindow(window_.get());
+                if (f == 1) {
+                    (void)renderer_->captureFramebufferRgb(fbW, fbH, flippedRgb);
+                }
+                renderer_->presentFrame();
             }
 
-            glFinish();
-            glPixelStorei(GL_PACK_ALIGNMENT, 1);
-            glReadPixels(0, 0, fbW, fbH, GL_RGB, GL_UNSIGNED_BYTE, rawRgb.data());
-            const std::size_t rowBytes = static_cast<std::size_t>(fbW) * 3U;
-            for (int row = 0; row < fbH; ++row) {
-                const std::size_t srcRow = static_cast<std::size_t>(fbH - 1 - row) * rowBytes;
-                const std::size_t dstRow = static_cast<std::size_t>(row) * rowBytes;
-                std::memcpy(flippedRgb.data() + dstRow, rawRgb.data() + srcRow, rowBytes);
-            }
             const fs::path bmpPath = outDir / (std::string(kFishSlugs[si]) + ".bmp");
             std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surf(
                 SDL_CreateSurfaceFrom(fbW, fbH, SDL_PIXELFORMAT_RGB24, flippedRgb.data(), fbW * 3),
@@ -12252,9 +13130,9 @@ int App::run() {
                 std::printf("[%zu/%zu] Captured fish %s -> %s\n", si + 1U, kFishSpeciesCount, kFishSlugs[si], bmpPath.string().c_str());
             }
         }
-        const GLenum glErr = glGetError();
-        if (glErr != GL_NO_ERROR) {
-            std::fprintf(stderr, "Fish capture GL error: 0x%X\n", glErr);
+        std::string gpuErr;
+        if (!renderer_->checkGpuErrors(gpuErr)) {
+            std::fprintf(stderr, "Fish capture GPU error: %s\n", gpuErr.c_str());
             return 1;
         }
         std::printf("Fish studio capture completed (%zu species, GL_NO_ERROR)\n", kFishSpeciesCount);
@@ -12281,7 +13159,6 @@ int App::run() {
         int fbW = 1280;
         int fbH = 720;
         SDL_GetWindowSizeInPixels(window_.get(), &fbW, &fbH);
-        std::vector<u8> rawRgb(static_cast<std::size_t>(fbW) * static_cast<std::size_t>(fbH) * 3U);
         std::vector<u8> flippedRgb(static_cast<std::size_t>(fbW) * static_cast<std::size_t>(fbH) * 3U);
 
         for (int w = 0; w < 20; ++w) {
@@ -12321,7 +13198,7 @@ int App::run() {
             });
 
             const SeasonFrameState seasonState = seasonSystem_.evaluate();
-        SkyFrameState skyState = skyCycle_.evaluate(seasonState);
+        SkyFrameState skyState = skyCycle_.evaluate(seasonState, weatherSystem_.state().shaderParams());
             skyState.cloudDriftXZ = cloudDriftXZ_;
             const WindSample hudWind = windSystem_.sampleAt(renderCam.position, elapsedSec_, nullptr, nullptr);
             const WaterForceSample hudWater{};
@@ -12342,18 +13219,12 @@ int App::run() {
                     fractureRenderVerts_, ghostRenderList_, overlayUi, carvedBlockVerts_,
                     skeletonRenderList_, skeletonDebrisRenderList_, damagePopupRenderList_, placedTorchRenderList_,
                     nullptr, &birdRenderBuckets_);
-                SDL_GL_SwapWindow(window_.get());
+                if (f == 1) {
+                    (void)renderer_->captureFramebufferRgb(fbW, fbH, flippedRgb);
+                }
+                renderer_->presentFrame();
             }
 
-            glFinish();
-            glPixelStorei(GL_PACK_ALIGNMENT, 1);
-            glReadPixels(0, 0, fbW, fbH, GL_RGB, GL_UNSIGNED_BYTE, rawRgb.data());
-            const std::size_t rowBytes = static_cast<std::size_t>(fbW) * 3U;
-            for (int row = 0; row < fbH; ++row) {
-                const std::size_t srcRow = static_cast<std::size_t>(fbH - 1 - row) * rowBytes;
-                const std::size_t dstRow = static_cast<std::size_t>(row) * rowBytes;
-                std::memcpy(flippedRgb.data() + dstRow, rawRgb.data() + srcRow, rowBytes);
-            }
             const fs::path bmpPath = outDir / (std::string(def.slug) + ".bmp");
             std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surf(
                 SDL_CreateSurfaceFrom(fbW, fbH, SDL_PIXELFORMAT_RGB24, flippedRgb.data(), fbW * 3),
@@ -12362,9 +13233,9 @@ int App::run() {
                 std::printf("[%zu/%zu] Captured bird %s -> %s\n", si + 1U, kBirdSpeciesCount, def.slug, bmpPath.string().c_str());
             }
         }
-        const GLenum glErr = glGetError();
-        if (glErr != GL_NO_ERROR) {
-            std::fprintf(stderr, "Bird capture GL error: 0x%X\n", glErr);
+        std::string gpuErr;
+        if (!renderer_->checkGpuErrors(gpuErr)) {
+            std::fprintf(stderr, "Bird capture GPU error: %s\n", gpuErr.c_str());
             return 1;
         }
         std::printf("Bird studio capture completed (%zu species, GL_NO_ERROR)\n", kBirdSpeciesCount);
@@ -12453,18 +13324,27 @@ int App::run() {
                 menu.mode = MenuScreenMode::MultiPlayer;
             }
             renderer_->renderMenuScreen(fbW, fbH, menu);
-            SDL_GL_SwapWindow(window_.get());
+            renderer_->presentFrame();
             continue;
         }
 
         if (gameState_ == GameState::LoadingWorld) {
-            constexpr u32 kTargetInitialChunks = 64U;
+            const u32 renderR = static_cast<u32>(std::max(6, graphicsSettings_.renderDistanceChunks));
+            const u32 targetInitialChunks = (isFlatLandWorld_ || schematicMode_)
+                ? 64U
+                : std::clamp(renderR * renderR, 96U, 224U);
+            const bool wantInitialLod =
+                graphicsSettings_.lodEnabled && !isFlatLandWorld_ && !schematicMode_;
+            const u32 targetInitialLod = wantInitialLod ? 48U : 0U;
+            constexpr i32 kGpuWarmupFrameCount = 3;
+
             loadingElapsedSec_ += dt;
 
             u32 loadedCols = 0U;
             u32 loadedWater = 0U;
             u32 loadedTrees = 0U;
             u32 loadedProps = 0U;
+            bool doGpuWarmupRenderFrame = false;
 
             if (!world_) {
                 PendingWorldInit readyInit{};
@@ -12491,7 +13371,9 @@ int App::run() {
                         worldInitThread_.join();
                     }
                     finalizeLoadedWorld(std::move(readyInit));
-                    loadingProgress_ = std::max(loadingProgress_, 0.38f);
+                    loadingStreamElapsedSec_ = 0.0f;
+                    loadingWarmupFrames_ = 0;
+                    loadingProgress_ = std::max(loadingProgress_, 0.34f);
                     loadingStepIndex_ = 2;
                     loadingStage_ = "GENERATING SURFACE COLUMNS & WATER...";
                     const BiomeId spawnBiome = world_->sampleBiomeAt(playerPos_.x, playerPos_.z);
@@ -12506,13 +13388,16 @@ int App::run() {
                         playerPos_.z);
                     loadingDetail_ = spawnBuf;
                 } else {
-                    const f32 targetCeiling = std::min(0.36f, asyncMinProg + 0.09f);
+                    const f32 targetCeiling = std::min(0.33f, asyncMinProg + 0.09f);
                     loadingProgress_ = std::max(loadingProgress_, asyncMinProg);
                     loadingProgress_ = std::min(targetCeiling, loadingProgress_ + dt * 0.08f);
                 }
             } else {
-                syncChunkMeshes();
+                loadingStreamElapsedSec_ += dt;
+                syncChunkMeshes(/*loadingBurst=*/true);
+
                 const u32 loaded = static_cast<u32>(chunkEntities_.size());
+                const u32 loadedLod = static_cast<u32>(lodEntities_.size());
                 loadedCols = static_cast<u32>(world_->cachedColumns().size());
                 loadedWater = static_cast<u32>(columnWater_.size());
                 for (const auto& [col, ents] : columnTrees_) {
@@ -12526,30 +13411,46 @@ int App::run() {
                     }
                 }
 
-                const f32 chunkFrac = std::clamp(
-                    static_cast<f32>(loaded) / static_cast<f32>(kTargetInitialChunks),
-                    0.0f,
-                    1.0f);
-                loadingProgress_ = std::max(loadingProgress_, 0.38f + chunkFrac * 0.59f);
+                const bool streamReady =
+                    (loaded >= targetInitialChunks && loadedLod >= targetInitialLod && loadingStreamElapsedSec_ >= 0.35f) ||
+                    (loaded >= 64U && loadingStreamElapsedSec_ >= 5.5f) ||
+                    (loadingStreamElapsedSec_ >= 8.5f);
 
-                if (loaded < 12U) {
-                    loadingStepIndex_ = 2;
-                    loadingStage_ = "GENERATING SURFACE COLUMNS & WATER...";
-                } else if (loaded < (kTargetInitialChunks * 3U) / 4U) {
-                    loadingStepIndex_ = 2;
-                    loadingStage_ = "MESHING 3D TERRAIN CHUNKS...";
+                if (loadingWarmupFrames_ == 0 && !streamReady) {
+                    const f32 chunkFrac = std::clamp(
+                        static_cast<f32>(loaded) / static_cast<f32>(std::max(1U, targetInitialChunks)),
+                        0.0f,
+                        1.0f);
+                    const f32 lodFrac = (targetInitialLod > 0U)
+                        ? std::clamp(static_cast<f32>(loadedLod) / static_cast<f32>(targetInitialLod), 0.0f, 1.0f)
+                        : 1.0f;
+                    const f32 streamFrac = (targetInitialLod > 0U)
+                        ? (0.72f * chunkFrac + 0.28f * lodFrac)
+                        : chunkFrac;
+                    loadingProgress_ = std::max(loadingProgress_, 0.34f + streamFrac * 0.52f);
+
+                    if (loaded < 24U) {
+                        loadingStepIndex_ = 2;
+                        loadingStage_ = "GENERATING SURFACE COLUMNS & WATER...";
+                    } else if (loaded < targetInitialChunks) {
+                        loadingStepIndex_ = 2;
+                        loadingStage_ = "MESHING 3D TERRAIN CHUNKS & WATER...";
+                    } else {
+                        loadingStepIndex_ = 3;
+                        loadingStage_ = "STREAMING DISTANT LOD HORIZON & FLORA...";
+                    }
                 } else {
-                    loadingStepIndex_ = 3;
-                    loadingStage_ = "POPULATING TREES, GRASS & GROUND PROPS...";
-                }
-
-                if (loaded >= kTargetInitialChunks || (loaded >= 16U && loadingElapsedSec_ >= 4.5f) || loadingElapsedSec_ >= 7.0f) {
-                    loadingProgress_ = 1.0f;
+                    // Stage 4: Pre-compile/warm ALL shaders, textures, shadow maps & GPU pipelines BEFORE entering gameplay!
+                    if (loadingWarmupFrames_ == 0) {
+                        renderer_->warmupShadersAndCaches();
+                        gpuShadersWarmed_ = true;
+                    }
                     loadingStepIndex_ = 4;
-                    loadingStage_ = "ENTERING WORLD...";
-                    gameState_ = GameState::Playing;
-                    mouseCaptured_ = true;
-                    SDL_SetWindowRelativeMouseMode(window_.get(), true);
+                    loadingStage_ = "WARMING UP SHADERS, TEXTURES & GPU CACHES...";
+                    loadingDetail_ = "PRE-RENDERING TERRAIN, SHADOWS, WATER & LOD PIPELINES";
+                    const f32 warmFrac = static_cast<f32>(loadingWarmupFrames_ + 1) / static_cast<f32>(kGpuWarmupFrameCount);
+                    loadingProgress_ = std::max(loadingProgress_, 0.86f + warmFrac * 0.14f);
+                    doGpuWarmupRenderFrame = true;
                 }
             }
 
@@ -12562,14 +13463,117 @@ int App::run() {
             menu.loadingDetail = loadingDetail_;
             menu.loadingStepIndex = loadingStepIndex_;
             menu.loadedChunks = static_cast<u32>(chunkEntities_.size());
-            menu.targetChunks = kTargetInitialChunks;
+            menu.targetChunks = targetInitialChunks;
             menu.loadedColumns = loadedCols;
             menu.loadedWaterColumns = loadedWater;
             menu.loadedTrees = loadedTrees;
             menu.loadedGroundProps = loadedProps;
             menu.loadingElapsedSec = loadingElapsedSec_;
-            renderer_->renderMenuScreen(fbW, fbH, menu);
-            SDL_GL_SwapWindow(window_.get());
+
+            if (doGpuWarmupRenderFrame && world_ && registry_.valid(cameraEntity_)) {
+                const auto& cam = registry_.get<Transform>(cameraEntity_);
+                const ChunkCoord camChunk = worldToChunkCoord(cam.position.x, cam.position.y, cam.position.z);
+                const ColumnCoord maskOrigin{camChunk.x - 32, camChunk.z - 32};
+                if (!lodEntities_.empty()) {
+                    std::array<u8, 64U * 64U> loadedMask{};
+                    for (i32 mz = 0; mz < 64; ++mz) {
+                        for (i32 mx = 0; mx < 64; ++mx) {
+                            const ColumnCoord col{maskOrigin.x + mx, maskOrigin.z + mz};
+                            const auto cyRange = world_->cachedColumnSurfaceCyRange(col);
+                            if (!cyRange.has_value()) {
+                                continue;
+                            }
+                            bool allSurfaceLoaded = true;
+                            for (i32 cy = cyRange->first; cy <= cyRange->second; ++cy) {
+                                if (!chunkEntities_.contains(ChunkCoord{col.x, cy, col.z})) {
+                                    allSurfaceLoaded = false;
+                                    break;
+                                }
+                            }
+                            if (allSurfaceLoaded) {
+                                loadedMask[static_cast<std::size_t>(mx + mz * 64)] = 255U;
+                            }
+                        }
+                    }
+                    renderer_->updateLoadedColumnMask(loadedMask, maskOrigin);
+                }
+
+                const SeasonFrameState seasonState = seasonSystem_.evaluate();
+                SkyFrameState skyState = skyCycle_.evaluate(seasonState);
+                skyState.cloudDriftXZ = cloudDriftXZ_;
+                const WindSample hudWind = windSystem_.sampleAt(cam.position, elapsedSec_, nullptr, nullptr);
+                const WaterForceSample hudWater = world_->sampleWaterForce(cam.position.x, cam.position.z);
+                const BiomeId hudBiome = world_->sampleBiomeAt(cam.position.x, cam.position.z);
+                const ThermoSample hudThermo = thermoSystem_.sampleAt(
+                    cam.position,
+                    hudBiome,
+                    skyState.timeOfDay01,
+                    skyState.sunDir.y,
+                    static_cast<f32>(world_->sampleSurfaceHeight(
+                        static_cast<i32>(std::floor(cam.position.x)),
+                        static_cast<i32>(std::floor(cam.position.z)))),
+                    hudWater.hasWater,
+                    hudWind.localSpeedMs,
+                    seasonState.tempOffsetC);
+                PlayerRenderState warmupPlayer{};
+                warmupPlayer.visible = true;
+                warmupPlayer.hideHead = true;
+                warmupPlayer.worldPos = playerPos_;
+                warmupPlayer.bodyYawRad = -glm::radians(playerBodyYawDeg_) - 1.5707963f;
+                const f32 warmupFogEnd = (graphicsSettings_.fogDensity == FogDensity::Off)
+                    ? 100000.0f
+                    : ((graphicsSettings_.lodEnabled && !isFlatLandWorld_ && !schematicMode_)
+                        ? std::clamp(graphicsSettings_.lodDistanceKm * 1000.0f * 0.96f, 1400.0f, 10200.0f)
+                        : std::max(260.0f, static_cast<f32>(graphicsSettings_.renderDistanceChunks + 4) * static_cast<f32>(kChunkSize)));
+
+                (void)renderer_->renderFrame(
+                    registry_,
+                    cameraEntity_,
+                    fbW,
+                    fbH,
+                    maskOrigin,
+                    warmupFogEnd,
+                    elapsedSec_,
+                    skyState,
+                    perfMonitor_.stats(),
+                    hudWater,
+                    hudWind,
+                    hudThermo,
+                    hotbar_,
+                    hudBiome,
+                    std::nullopt,
+                    std::nullopt,
+                    {},
+                    {},
+                    campfireRenderList_,
+                    logRenderList_,
+                    warmupPlayer,
+                    {},
+                    {},
+                    menu,
+                    {},
+                    {},
+                    {},
+                    {},
+                    placedTorchRenderList_,
+                    &fishRenderBuckets_,
+                    &birdRenderBuckets_);
+                renderer_->presentFrame();
+
+                ++loadingWarmupFrames_;
+                if (loadingWarmupFrames_ >= kGpuWarmupFrameCount) {
+                    loadingProgress_ = 1.0f;
+                    loadingStepIndex_ = 4;
+                    loadingStage_ = "ENTERING WORLD...";
+                    gameState_ = GameState::Playing;
+                    mouseCaptured_ = true;
+                    SDL_SetWindowRelativeMouseMode(window_.get(), true);
+                    prevTicks = SDL_GetPerformanceCounter();
+                }
+            } else {
+                renderer_->renderMenuScreen(fbW, fbH, menu);
+                renderer_->presentFrame();
+            }
             continue;
         }
 
@@ -12780,6 +13784,41 @@ int App::run() {
                 campfireHudLabel_,
             };
         }
+        const f32 giAimMaxDist = targetedBlock.has_value() ? (targetedBlock->distance + 0.08f) : 16.0f;
+        if (const auto giHit = groundStorage_.raycast(aimOrigin, aimDir, giAimMaxDist); giHit.has_value()) {
+            if (const PlacedGroundItem* p = groundStorage_.findById(giHit->id); p != nullptr) {
+                const std::string itemNm = p->item.displayName();
+                if (p->mode == GroundPlacementMode::FloorPile) {
+                    std::snprintf(
+                        campfireHudLabel_,
+                        sizeof(campfireHudLabel_),
+                        "%s PILE (%u/16)  |  [F]/RMB TAKE  |  [SHIFT+F] ALL",
+                        itemNm.c_str(),
+                        static_cast<unsigned>(p->item.count));
+                } else if (p->mode == GroundPlacementMode::WallLean) {
+                    std::snprintf(
+                        campfireHudLabel_,
+                        sizeof(campfireHudLabel_),
+                        "%s (LEANED)  |  [F] / RMB PICK UP",
+                        itemNm.c_str());
+                } else {
+                    std::snprintf(
+                        campfireHudLabel_,
+                        sizeof(campfireHudLabel_),
+                        "%s  |  [F] / RMB PICK UP",
+                        itemNm.c_str());
+                }
+                targetedBlock = BlockHit{
+                    p->cellPos,
+                    p->wallNormal,
+                    BlockId::Air,
+                    giHit->boxMin,
+                    giHit->boxMax,
+                    giHit->distance,
+                    campfireHudLabel_,
+                };
+            }
+        }
         const f32 dlAimMaxDist = targetedBlock.has_value() ? targetedBlock->distance : 16.0f;
         if (const auto dlHit = raycastDroppedLog(aimOrigin, aimDir, dlAimMaxDist); dlHit.has_value()) {
             const char* spName = logSpeciesUpperName(dlHit->species);
@@ -12952,7 +13991,8 @@ int App::run() {
             const f32 bz = static_cast<f32>(bp.z) + 0.5f;
             const BiomeId tBiome = world_->sampleBiomeAt(bx, bz);
             const bool nearWater = isSoilNearWater(bp.x, bp.y, bp.z);
-            targetedSoil = soilSystem_.getSoil(bp.x, bp.y, bp.z, BlockId::Farmland, tBiome, nearWater);
+            const bool skyExp = world_->isSkyExposed(bp.x, bp.y, bp.z);
+            targetedSoil = soilSystem_.getSoil(bp.x, bp.y, bp.z, BlockId::Farmland, tBiome, nearWater, skyExp);
         } else if (targetedBlock.has_value() &&
                    targetedBlock->customName == nullptr &&
                    isSoilBlock(targetedBlock->block)) {
@@ -12961,7 +14001,8 @@ int App::run() {
             const f32 bz = static_cast<f32>(bp.z) + 0.5f;
             const BiomeId tBiome = world_->sampleBiomeAt(bx, bz);
             const bool nearWater = isSoilNearWater(bp.x, bp.y, bp.z);
-            targetedSoil = soilSystem_.getSoil(bp.x, bp.y, bp.z, targetedBlock->block, tBiome, nearWater);
+            const bool skyExp = world_->isSkyExposed(bp.x, bp.y, bp.z);
+            targetedSoil = soilSystem_.getSoil(bp.x, bp.y, bp.z, targetedBlock->block, tBiome, nearWater, skyExp);
         }
 
         const auto heightFn = [this](f32 wx, f32 wz) noexcept {
@@ -12980,7 +14021,7 @@ int App::run() {
         };
 
         const SeasonFrameState seasonState = seasonSystem_.evaluate();
-        SkyFrameState skyState = skyCycle_.evaluate(seasonState);
+        SkyFrameState skyState = skyCycle_.evaluate(seasonState, weatherSystem_.state().shaderParams());
 
         WindSample hudWind = windSystem_.sampleAt(cam.position, elapsedSec_, heightFn, solidFn);
         const f32 windBlend = 1.0f - std::exp(-dt * 4.0f);
@@ -13558,6 +14599,11 @@ int App::run() {
                 updateAutoWorldSettlements();
             }
             updateVoronoiShards(fractureShards_, dt, blockFn, fractureRenderVerts_);
+            const WeatherFrameState& curWeather = weatherSystem_.state();
+            const f32 cropRainInt = (lastLocalPrecipKind_ == LocalPrecipKind::Rain ||
+                                     lastLocalPrecipKind_ == LocalPrecipKind::Sleet)
+                ? curWeather.precipIntensity01
+                : 0.0f;
             cropSystem_.step(
                 dt,
                 skyState.sunDir.y,
@@ -13566,14 +14612,17 @@ int App::run() {
                 biomeFn,
                 [this](i32 bx, i32 by, i32 bz) noexcept { return isSoilNearWater(bx, by, bz); },
                 [this](const glm::vec3& p) noexcept { return thermoSystem_.sampleGridTempC(p, smoothedAirTempC_); },
-                seasonState.cropGrowthMul);
+                seasonState.cropGrowthMul,
+                cropRainInt,
+                [this](i32 bx, i32 by, i32 bz) noexcept { return world_->isSkyExposed(bx, by, bz); });
+            const auto macroWaterFn = [this](f32 wx, f32 wz) { return world_->sampleWaterForce(wx, wz); };
             dynamicWater_.step(
                 dt,
                 blockFn,
-                [this](f32 wx, f32 wz) { return world_->sampleWaterForce(wx, wz); },
+                macroWaterFn,
                 config_.world.terrain.seaLevelY);
             if (dynamicWater_.isDirty()) {
-                renderer_->updateDynamicWaterMesh(dynamicWater_.buildMesh(blockFn));
+                renderer_->updateDynamicWaterMesh(dynamicWater_.buildMesh(blockFn, macroWaterFn));
                 dynamicWater_.clearDirty();
             }
         }
@@ -13582,11 +14631,57 @@ int App::run() {
         }
         cropSystem_.appendRenderVertices(fractureRenderVerts_, elapsedSec_, hudWind.globalFlowDirXZ, hudWind.localSpeedMs);
 
-        // Update 3D Fire / Ember / Wind-Blown Smoke Particles for all Lit Campfires
+        // Update Dynamic Weather, Rain/Snow Precipitation, SnowPads & Fire/Seasonal Particles
         if (!isPaused) {
+            weatherSystem_.update(dt, seasonState, hudBiome, hudThermo.airTempC);
+            skyState.weatherParams = weatherSystem_.state().shaderParams();
+            updateWeatherPrecipitationAndSnowPads(dt, hudWind, hudBiome, hudThermo.airTempC);
             updateFireStartSession(dt, hudWind);
             updateCampfireParticles(dt, hudWind);
-            updateSeasonalParticles(dt, seasonState, hudWind, hudBiome);
+            const f32 wSnowRate = (lastLocalPrecipKind_ == LocalPrecipKind::Snow)
+                ? weatherSystem_.state().precipIntensity01
+                : ((lastLocalPrecipKind_ == LocalPrecipKind::Sleet) ? (weatherSystem_.state().precipIntensity01 * 0.45f) : 0.0f);
+            updateSeasonalParticles(dt, seasonState, hudWind, hudBiome, wSnowRate);
+        }
+        // Vintage Story Ground Storage / Wall-Lean live wireframe slot preview (while holding Shift with a placeable item)
+        groundPlacementPrompt_.clear();
+        if (gameState_ == GameState::Playing && !topDownMode_ && !paintMenuOpen_ && !radialWheelOpen_ && !worldMapOpen_) {
+            const bool shiftNow = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0U;
+            const HotbarItem curHeld = activeHeldHotbarItem();
+            if (shiftNow && canPlaceItemOnGround(curHeld)) {
+                const GroundPlacementPreview prev = evalHeldGroundPlacementPreview();
+                if (prev.valid) {
+                    groundPlacementPrompt_ = std::string("[SHIFT+RMB / V] ") + prev.promptLabel;
+                    const glm::vec3 mn = prev.previewBoxMin;
+                    const glm::vec3 mxB = prev.previewBoxMax;
+                    const glm::vec4 wc{1.0f, 1.0f, 1.0f, 0.62f};
+                    auto addEdge = [&](const glm::vec3& a, const glm::vec3& b) {
+                        debugLines_.push_back(DebugLineVertex{a, wc});
+                        debugLines_.push_back(DebugLineVertex{b, wc});
+                    };
+                    const glm::vec3 c000{mn.x, mn.y, mn.z}, c100{mxB.x, mn.y, mn.z};
+                    const glm::vec3 c010{mn.x, mxB.y, mn.z}, c110{mxB.x, mxB.y, mn.z};
+                    const glm::vec3 c001{mn.x, mn.y, mxB.z}, c101{mxB.x, mn.y, mxB.z};
+                    const glm::vec3 c011{mn.x, mxB.y, mxB.z}, c111{mxB.x, mxB.y, mxB.z};
+                    addEdge(c000, c100); addEdge(c100, c101); addEdge(c101, c001); addEdge(c001, c000);
+                    addEdge(c010, c110); addEdge(c110, c111); addEdge(c111, c011); addEdge(c011, c010);
+                    addEdge(c000, c010); addEdge(c100, c110); addEdge(c101, c111); addEdge(c001, c011);
+                } else if (prev.failReason != nullptr && prev.failReason[0] != '\0') {
+                    groundPlacementPrompt_ = prev.failReason;
+                }
+            }
+        }
+        // Append slanted wind-driven rain streaks into debugLines_ (works identically on Vulkan 1.3 & OpenGL 4.6!)
+        if (!rainDrops_.empty() && !playerEyesUnderwater_) {
+            const f32 streakLen = 0.042f;
+            const glm::vec4 headCol{0.78f, 0.86f, 0.96f, 0.52f};
+            const glm::vec4 tailCol{0.72f, 0.82f, 0.94f, 0.14f};
+            debugLines_.reserve(debugLines_.size() + rainDrops_.size() * 2U);
+            for (const RainDropParticle& rd : rainDrops_) {
+                const glm::vec3 tail = rd.pos - rd.vel * streakLen;
+                debugLines_.push_back(DebugLineVertex{rd.pos, headCol});
+                debugLines_.push_back(DebugLineVertex{tail, tailCol});
+            }
         }
         for (const FireParticle& p : fireParticles_) {
             const f32 life = std::clamp(p.age / std::max(p.maxAge, 1e-4f), 0.0f, 1.0f);
@@ -13731,7 +14826,7 @@ int App::run() {
                 nIn.submerged = playerEyesUnderwater_ || playerDiving_;
                 nIn.flying = playerFlyMode_;
                 nIn.underfootBlock = underfoot;
-                nIn.ambientWindSpeedMs = hudWind.globalSpeedMs;
+                nIn.ambientWindSpeedMs = hudWind.globalSpeedMs + weatherSystem_.state().precipIntensity01 * 5.0f;
                 soundSystem_.updatePlayerNoise(dt, nIn);
 
                 // Emit sleek terrain-hugging monochrome 3D Ground Sound Ring & Expanding Action Pulses
@@ -14174,6 +15269,7 @@ int App::run() {
         overlayUi.timeSec = elapsedSec_;
         overlayUi.consoleOpen = consoleOpen_;
         overlayUi.consoleInput = consoleInput_;
+        overlayUi.consoleTabHint = consoleTabHint_;
         overlayUi.consoleLog = consoleLog_;
         overlayUi.consoleLogVisibleSec = consoleLogTimerSec_;
         updateWorldMap();
@@ -14207,6 +15303,14 @@ int App::run() {
         overlayUi.paintBrushMode = paintBrushMode_;
         overlayUi.paintColorIndex = paintColorIndex_;
         overlayUi.paintOpacity = paintOpacity_;
+        overlayUi.weatherHudLabel = localPrecipHudLabel(lastLocalPrecipKind_, weatherSystem_.state());
+        overlayUi.targetedSnowPct = (targetedBlock.has_value() && world_)
+            ? static_cast<u8>(world_->getSnowLevel(
+                targetedBlock->blockPos.x,
+                targetedBlock->blockPos.y,
+                targetedBlock->blockPos.z) * 10U)
+            : 0U;
+        overlayUi.groundPlacementPrompt = groundPlacementPrompt_;
         if (topDownMode_ || paintMenuOpen_) {
             overlayUi.mouseX = mouseFbX_;
             overlayUi.mouseY = mouseFbY_;
@@ -14247,6 +15351,7 @@ int App::run() {
             overlayUi.filteredItems = creativeFiltered_;
             overlayUi.cursorItem = creativeCursorItem_;
             overlayUi.catalogScrollRow = creativeScrollRow_;
+            overlayUi.catalogCategory = creativeCategory_;
         } else if (gameState_ == GameState::BuildMenu) {
             overlayUi.mode = MenuScreenMode::BuildMenu;
             overlayUi.mouseX = mouseFbX_;
@@ -14549,10 +15654,26 @@ int App::run() {
                 ? std::clamp(graphicsSettings_.lodDistanceKm * 1000.0f * 0.96f, 1400.0f, 10200.0f)
                 : std::max(260.0f, static_cast<f32>(graphicsSettings_.renderDistanceChunks + 4) * static_cast<f32>(kChunkSize)));
 
+        placedGroundItemRenderList_.clear();
+        placedGroundItemRenderList_.reserve(groundStorage_.size());
+        for (const PlacedGroundItem& gi : groundStorage_.items()) {
+            placedGroundItemRenderList_.push_back(GroundPlacedItemRenderInstance{
+                gi.worldPos,
+                gi.wallNormal,
+                gi.yawRad,
+                gi.mode,
+                gi.item.tool,
+                gi.item.metal,
+                static_cast<u8>(std::clamp<u16>(gi.item.count, 1U, kMaxGroundFloorPileCount)),
+                gi.slotIndex,
+                gi.paintTipColor,
+            });
+        }
+
         const RenderStats stats = renderer_->renderFrame(
-            registry_, cameraEntity_, fbW, fbH, maskOrigin, dynamicFogEnd, elapsedSec_, skyState, perfMonitor_.stats(), hudWater, hudWind, hudThermo, hotbar_, hudBiome, targetedBlock, targetedSoil, debugLines_, thermalCubes_, campfireRenderList_, logRenderList_, playerRender, fractureRenderVerts_, ghostRenderList_, overlayUi, carvedBlockVerts_, skeletonRenderList_, skeletonDebrisRenderList_, damagePopupRenderList_, placedTorchRenderList_, &fishRenderBuckets_, &birdRenderBuckets_);
+            registry_, cameraEntity_, fbW, fbH, maskOrigin, dynamicFogEnd, elapsedSec_, skyState, perfMonitor_.stats(), hudWater, hudWind, hudThermo, hotbar_, hudBiome, targetedBlock, targetedSoil, debugLines_, thermalCubes_, campfireRenderList_, logRenderList_, playerRender, fractureRenderVerts_, ghostRenderList_, overlayUi, carvedBlockVerts_, skeletonRenderList_, skeletonDebrisRenderList_, damagePopupRenderList_, placedTorchRenderList_, &fishRenderBuckets_, &birdRenderBuckets_, placedGroundItemRenderList_);
         perfMonitor_.update(dt, stats.gpuTimeMs);
-        SDL_GL_SwapWindow(window_.get());
+        renderer_->presentFrame();
 
         titleTimerSec_ += dt;
         if (!config_.smokeTest && titleTimerSec_ >= 0.25f) {
@@ -14573,14 +15694,15 @@ int App::run() {
             smokeElapsed += static_cast<f64>(dt);
             ++smokeFrames;
             if ((stats.chunksDrawn >= 8U && smokeFrames >= 12U) || smokeElapsed >= 4.0) {
-                const GLenum glErr = glGetError();
-                if (glErr != GL_NO_ERROR) {
-                    std::fprintf(stderr, "Smoke test failed: GL error 0x%X\n", glErr);
+                std::string gpuErr;
+                if (!renderer_->checkGpuErrors(gpuErr)) {
+                    std::fprintf(stderr, "Smoke test failed: %s\n", gpuErr.c_str());
                     return 1;
                 }
                 std::printf(
-                    "Smoke test passed (%.2fs, loaded=%zu, chunks=%u, lodTiles=%u, trees=%u, tris=%u, GL_NO_ERROR)\n",
+                    "Smoke test passed (%.2fs, backend=%s, loaded=%zu, chunks=%u, lodTiles=%u, trees=%u, tris=%u, GL_NO_ERROR)\n",
                     smokeElapsed,
+                    renderer_->backendDisplayName(),
                     world_->loadedChunkCount(),
                     stats.chunksDrawn,
                     stats.lodTilesDrawn,

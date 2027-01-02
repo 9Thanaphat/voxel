@@ -33,6 +33,9 @@ struct SurfaceColumn {
     std::array<f32, static_cast<std::size_t>(kChunkArea)> weirdness{};
     std::array<f32, static_cast<std::size_t>(kChunkArea)> forestDensity{};
     std::array<BiomeId, static_cast<std::size_t>(kChunkArea)> biome{};
+    std::array<BiomeId, static_cast<std::size_t>(kChunkArea)> secondaryBiome{};
+    std::array<f32, static_cast<std::size_t>(kChunkArea)> ecotoneBlend{};
+    std::array<f32, static_cast<std::size_t>(kChunkArea)> scorchFactor{};
     std::array<BlockId, static_cast<std::size_t>(kChunkArea)> surfaceBlock{}; // Exact top surface block (depth == 0) for plant/tree rooting!
 
     // Hydrology & flowing water state per (lx, lz) column cell
@@ -114,6 +117,10 @@ struct SurfaceColumn {
                             smooth01(0.42f, 0.64f, m);
         col = col + (glm::vec3{0.38f, 0.58f, 0.26f} - col) * (flowerW * 0.45f);
 
+        // Smooth vibrant tropical emerald shift in hot humid rainforests & bamboo groves
+        const f32 tropW = smooth01(0.56f, 0.74f, t) * smooth01(0.52f, 0.72f, m);
+        col = col + (glm::vec3{0.20f, 0.52f, 0.20f} - col) * (tropW * 0.62f);
+
         // Under dense forest canopy, shift smoothly toward cooler, deeper woodland moss
         const glm::vec3 forestFloor{0.25f, 0.38f, 0.22f};
         return col + (forestFloor - col) * (f * 0.36f);
@@ -123,12 +130,18 @@ struct SurfaceColumn {
         const std::size_t idx = indexOf(
             std::clamp(lx, 0, kChunkSize - 1),
             std::clamp(lz, 0, kChunkSize - 1));
-        return computeContinuousGrassTint(
+        glm::vec3 c = computeContinuousGrassTint(
             temperature[idx],
             moisture[idx],
             weirdness[idx],
             forestDensity[idx],
             surfaceFloatY[idx]);
+        // Volcanic ash-fall & scorched buffer: smoothly dulls grass toward olive-charcoal near volcanic aprons
+        const f32 sc = smooth01(0.08f, 0.65f, scorchFactor[idx]);
+        if (sc > 0.001f) {
+            c = c + (glm::vec3{0.26f, 0.25f, 0.22f} - c) * (sc * 0.72f);
+        }
+        return c;
     }
 
     /// Continuous Climate-Space Soil Tinting (smoothly matches earth/humus/peat/ochre across all biomes).
@@ -227,8 +240,18 @@ struct SurfaceColumn {
         const f32 alpineW = smooth01(55.0f, 115.0f, elevY);
         col = col + (glm::vec3{0.10f, 0.26f, 0.30f} - col) * (alpineW * 0.65f);
 
-        // Coastal shelf turquoise-slate (Ocean/Beach) -> Midnight Abyssal Indigo (1,000m DeepOcean)!
-        if (biomeId == BiomeId::DeepOcean) {
+        // Coastal shelf turquoise-slate (Ocean/Beach), luminous Coral Reef Lagoon, Polar Frozen Ocean -> Abyssal DeepOcean!
+        if (biomeId == BiomeId::CoralReef) {
+            const f32 lagoonW = 0.68f + 0.28f * (1.0f - smooth01(1.0f, 18.0f, depth));
+            const glm::vec3 coralTurq{0.07f, 0.42f, 0.44f};
+            col = col + (coralTurq - col) * lagoonW;
+        } else if (biomeId == BiomeId::FrozenOcean) {
+            const glm::vec3 arcticSea{0.04f, 0.12f, 0.24f};
+            col = col + (arcticSea - col) * 0.78f;
+        } else if (biomeId == BiomeId::MangroveSwamp) {
+            const glm::vec3 brackish{0.10f, 0.22f, 0.17f};
+            col = col + (brackish - col) * 0.72f;
+        } else if (biomeId == BiomeId::DeepOcean) {
             const f32 abyssW = 0.72f + 0.27f * smooth01(36.0f, 260.0f, depth);
             col = col + (glm::vec3{0.018f, 0.055f, 0.135f} - col) * abyssW;
         } else if (biomeId == BiomeId::Ocean || biomeId == BiomeId::RockyCoast || biomeId == BiomeId::Beach) {

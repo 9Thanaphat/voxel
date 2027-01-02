@@ -335,6 +335,22 @@ void ChunkWorld::updateStreaming(
             patched->recomputeSolidCount();
             res.chunk = patched->isAllAir() ? nullptr : std::move(patched);
         }
+        // Overlay any persistent snow-pad accumulation saved for this chunk
+        if (res.chunk) {
+            if (const auto spIt = snowPadEdits_.find(res.coord); spIt != snowPadEdits_.end() && !spIt->second.empty()) {
+                auto patched = std::make_shared<Chunk>(*res.chunk);
+                for (const auto& [localIdx, lvl] : spIt->second) {
+                    const i32 ly = static_cast<i32>(localIdx / static_cast<u16>(kChunkSize * kChunkSize));
+                    const i32 rem = static_cast<i32>(localIdx % static_cast<u16>(kChunkSize * kChunkSize));
+                    const i32 lz = rem / kChunkSize;
+                    const i32 lx = rem % kChunkSize;
+                    if (isSolidBlock(patched->get(lx, ly, lz)) && lvl > 0U) {
+                        patched->setSnowLevel(lx, ly, lz, lvl);
+                    }
+                }
+                res.chunk = std::move(patched);
+            }
+        }
         if (!res.chunk) {
             emptyAirChunks_.insert(res.coord);
             continue;
@@ -631,6 +647,85 @@ BlockId ChunkWorld::getBlock(i32 wx, i32 wy, i32 wz) const noexcept {
     return it->second->get(lx, ly, lz);
 }
 
+u8 ChunkWorld::getSnowLevel(i32 wx, i32 wy, i32 wz) const noexcept {
+    const ChunkCoord cc{
+        floorDiv(wx, kChunkSize),
+        floorDiv(wy, kChunkSize),
+        floorDiv(wz, kChunkSize),
+    };
+    const auto it = chunks_.find(cc);
+    if (it == chunks_.end() || !it->second) {
+        return 0U;
+    }
+    const i32 lx = wx - cc.x * kChunkSize;
+    const i32 ly = wy - cc.y * kChunkSize;
+    const i32 lz = wz - cc.z * kChunkSize;
+    return it->second->getSnowLevel(lx, ly, lz);
+}
+
+bool ChunkWorld::isSkyExposed(i32 wx, i32 wy, i32 wz) const noexcept {
+    const i32 cx = floorDiv(wx, kChunkSize);
+    const i32 cz = floorDiv(wz, kChunkSize);
+    const i32 lx = wx - cx * kChunkSize;
+    const i32 lz = wz - cz * kChunkSize;
+
+    // Determine upper loaded chunk Y bound for this column (terrain + any player builds above!)
+    i32 topCy = floorDiv(wy + 64, kChunkSize);
+    const ColumnCoord col{cx, cz};
+    if (const auto cit = columns_.find(col); cit != columns_.end() && cit->second) {
+        topCy = std::max(topCy, floorDiv(cit->second->maxSurfaceY, kChunkSize) + 2);
+    }
+    if (const auto eit = editedColCyRange_.find(col); eit != editedColCyRange_.end()) {
+        topCy = std::max(topCy, eit->second.second);
+    }
+
+    const i32 startY = wy + 1;
+    const i32 startCy = floorDiv(startY, kChunkSize);
+    const i32 maxCheckCy = std::min(topCy, startCy + 8); // Up to +128m overhead roof check
+    for (i32 cy = startCy; cy <= maxCheckCy; ++cy) {
+        const auto it = chunks_.find(ChunkCoord{cx, cy, cz});
+        if (it == chunks_.end() || !it->second) {
+            continue;
+        }
+        const Chunk& ch = *it->second;
+        const i32 ly0 = (cy == startCy) ? (startY - cy * kChunkSize) : 0;
+        for (i32 ly = ly0; ly < kChunkSize; ++ly) {
+            if (isSolidBlock(ch.get(lx, ly, lz))) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+std::optional<i32> ChunkWorld::findHighestSolidY(i32 wx, i32 wz, i32 minY, i32 maxY) const noexcept {
+    if (minY > maxY) {
+        return std::nullopt;
+    }
+    const i32 cx = floorDiv(wx, kChunkSize);
+    const i32 cz = floorDiv(wz, kChunkSize);
+    const i32 lx = wx - cx * kChunkSize;
+    const i32 lz = wz - cz * kChunkSize;
+    const i32 topCy = floorDiv(maxY, kChunkSize);
+    const i32 botCy = floorDiv(minY, kChunkSize);
+
+    for (i32 cy = topCy; cy >= botCy; --cy) {
+        const auto it = chunks_.find(ChunkCoord{cx, cy, cz});
+        if (it == chunks_.end() || !it->second) {
+            continue;
+        }
+        const Chunk& ch = *it->second;
+        const i32 yHi = std::min(kChunkSize - 1, maxY - cy * kChunkSize);
+        const i32 yLo = std::max(0, minY - cy * kChunkSize);
+        for (i32 ly = yHi; ly >= yLo; --ly) {
+            if (isSolidBlock(ch.get(lx, ly, lz))) {
+                return cy * kChunkSize + ly;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
 bool ChunkWorld::setBlock(
     i32 wx,
     i32 wy,
@@ -657,6 +752,12 @@ bool ChunkWorld::setBlock(
     // Record sparse persistent delta so unloading/reloading chunks or saving the world retains this edit 100%!
     const u16 localIdx = static_cast<u16>((ly * kChunkSize + lz) * kChunkSize + lx);
     blockEdits_[cc][localIdx] = newId;
+    if (newId == BlockId::Air) {
+        if (const auto spIt = snowPadEdits_.find(cc); spIt != snowPadEdits_.end()) {
+            spIt->second.erase(localIdx);
+            if (spIt->second.empty()) snowPadEdits_.erase(spIt);
+        }
+    }
     const ColumnCoord editCol{cc.x, cc.z};
     if (const auto rngIt = editedColCyRange_.find(editCol); rngIt != editedColCyRange_.end()) {
         rngIt->second.first = std::min(rngIt->second.first, cc.y);
@@ -721,7 +822,203 @@ bool ChunkWorld::setBlock(
     if (lz == 0)              rebuildImmediate(ChunkCoord{cc.x, cc.y, cc.z - 1});
     if (lz == kChunkSize - 1) rebuildImmediate(ChunkCoord{cc.x, cc.y, cc.z + 1});
 
+    // Placing any solid block on top of a snow-covered block cleanly clears the buried snow pad underneath
+    if (isSolidBlock(newId) && getSnowLevel(wx, wy - 1, wz) > 0U) {
+        (void)setSnowLevel(wx, wy - 1, wz, 0U, outImmediateMeshes, false);
+    }
+
     return true;
+}
+
+bool ChunkWorld::setSnowLevel(
+    i32 wx,
+    i32 wy,
+    i32 wz,
+    u8 newLevel,
+    std::vector<CompletedChunkMesh>& outImmediateMeshes,
+    bool promoteFullBlockAt100) {
+    const std::vector<SavedSnowPad> one{{wx, wy, wz, newLevel}};
+    const std::size_t beforeMeshes = outImmediateMeshes.size();
+    const u8 prev = getSnowLevel(wx, wy, wz);
+    applySnowPadBatch(one, outImmediateMeshes, promoteFullBlockAt100);
+    return (outImmediateMeshes.size() > beforeMeshes) || (getSnowLevel(wx, wy, wz) != prev);
+}
+
+void ChunkWorld::applySnowPadBatch(
+    const std::vector<SavedSnowPad>& updates,
+    std::vector<CompletedChunkMesh>& outImmediateMeshes,
+    bool promoteFullBlockAt100) {
+    if (updates.empty()) {
+        return;
+    }
+
+    struct PendingPromote {
+        i32 x = 0;
+        i32 y = 0;
+        i32 z = 0;
+    };
+    std::vector<PendingPromote> promotions;
+    std::unordered_map<ChunkCoord, std::shared_ptr<Chunk>, ChunkCoordHash> clonedChunks;
+    std::unordered_set<ChunkCoord, ChunkCoordHash> touchedMeshes;
+
+    for (const SavedSnowPad& u : updates) {
+        const ChunkCoord cc{
+            floorDiv(u.x, kChunkSize),
+            floorDiv(u.y, kChunkSize),
+            floorDiv(u.z, kChunkSize),
+        };
+        const auto chIt = chunks_.find(cc);
+        if (chIt == chunks_.end() || !chIt->second) {
+            continue;
+        }
+        const i32 lx = u.x - cc.x * kChunkSize;
+        const i32 ly = u.y - cc.y * kChunkSize;
+        const i32 lz = u.z - cc.z * kChunkSize;
+
+        std::shared_ptr<Chunk>& editCh = clonedChunks[cc];
+        if (!editCh) {
+            editCh = std::make_shared<Chunk>(*chIt->second);
+        }
+        const BlockId hostId = editCh->get(lx, ly, lz);
+        const u8 clamped = std::min<u8>(u.level, Chunk::kMaxSnowLevel);
+        if (!isSolidBlock(hostId)) {
+            if (clamped == 0U && editCh->setSnowLevel(lx, ly, lz, 0U)) {
+                touchedMeshes.insert(cc);
+            }
+            continue;
+        }
+
+        // Choice 1A: Full solid block reaching 100% (10/10) with Air above promotes into a real BlockId::Snow at y+1!
+        const bool canPromoteFull =
+            promoteFullBlockAt100 &&
+            clamped >= Chunk::kMaxSnowLevel &&
+            isFullBlock(hostId) &&
+            !isHalfYShifted(hostId) &&
+            !isTilledFarmland(hostId) &&
+            !isScaffold(hostId) &&
+            !isSolidBlock(getBlock(u.x, u.y + 1, u.z));
+
+        const u16 localIdx = static_cast<u16>((ly * kChunkSize + lz) * kChunkSize + lx);
+        if (canPromoteFull) {
+            if (editCh->setSnowLevel(lx, ly, lz, 0U)) {
+                touchedMeshes.insert(cc);
+            }
+            if (const auto spIt = snowPadEdits_.find(cc); spIt != snowPadEdits_.end()) {
+                spIt->second.erase(localIdx);
+                if (spIt->second.empty()) snowPadEdits_.erase(spIt);
+            }
+            promotions.push_back(PendingPromote{u.x, u.y + 1, u.z});
+            continue;
+        }
+
+        if (!editCh->setSnowLevel(lx, ly, lz, clamped)) {
+            continue;
+        }
+        if (clamped > 0U) {
+            snowPadEdits_[cc][localIdx] = clamped;
+        } else if (const auto spIt = snowPadEdits_.find(cc); spIt != snowPadEdits_.end()) {
+            spIt->second.erase(localIdx);
+            if (spIt->second.empty()) snowPadEdits_.erase(spIt);
+        }
+
+        touchedMeshes.insert(cc);
+        // Horizontal boundary snow pads affect neighbor seam culling!
+        if (lx == 0)              touchedMeshes.insert(ChunkCoord{cc.x - 1, cc.y, cc.z});
+        if (lx == kChunkSize - 1) touchedMeshes.insert(ChunkCoord{cc.x + 1, cc.y, cc.z});
+        if (lz == 0)              touchedMeshes.insert(ChunkCoord{cc.x, cc.y, cc.z - 1});
+        if (lz == kChunkSize - 1) touchedMeshes.insert(ChunkCoord{cc.x, cc.y, cc.z + 1});
+    }
+
+    // Commit COW cloned chunks into canonical world map
+    for (auto& [cc, chPtr] : clonedChunks) {
+        chunks_[cc] = std::move(chPtr);
+        chunkVersions_[cc] = ++nextChunkVersion_;
+    }
+
+    // Apply any 100%-promoted real BlockId::Snow full blocks (each updates chunk & neighbors cleanly)
+    std::unordered_set<ChunkCoord, ChunkCoordHash> alreadyRebuilt;
+    for (const PendingPromote& pr : promotions) {
+        const std::size_t prevN = outImmediateMeshes.size();
+        (void)setBlock(pr.x, pr.y, pr.z, BlockId::Snow, outImmediateMeshes);
+        for (std::size_t i = prevN; i < outImmediateMeshes.size(); ++i) {
+            alreadyRebuilt.insert(outImmediateMeshes[i].coord);
+        }
+    }
+
+    for (const ChunkCoord& target : touchedMeshes) {
+        if (alreadyRebuilt.contains(target)) {
+            continue;
+        }
+        const auto it = chunks_.find(target);
+        if (it == chunks_.end() || !it->second) {
+            continue;
+        }
+        chunkVersions_[target] = ++nextChunkVersion_;
+        ChunkNeighbors nb{};
+        for (std::size_t i = 0U; i < 6U; ++i) {
+            const ChunkCoord nc{
+                target.x + kFaceOffsets[i].x,
+                target.y + kFaceOffsets[i].y,
+                target.z + kFaceOffsets[i].z,
+            };
+            if (const auto nit = chunks_.find(nc); nit != chunks_.end()) {
+                nb.faces[i] = nit->second;
+            }
+        }
+        const auto colIt = columns_.find(ColumnCoord{target.x, target.z});
+        const SurfaceColumn* colPtr = (colIt != columns_.end() && colIt->second) ? colIt->second.get() : nullptr;
+        ChunkMeshData mesh = buildChunkMesh(*it->second, target, nb, colPtr, carvedVisualBlock_);
+        outImmediateMeshes.push_back(CompletedChunkMesh{target, std::move(mesh)});
+        dirtyMeshes_.erase(target);
+    }
+}
+
+void ChunkWorld::loadSnowPads(const std::vector<SavedSnowPad>& pads) {
+    for (const SavedSnowPad& sp : pads) {
+        const u8 lvl = std::min<u8>(sp.level, Chunk::kMaxSnowLevel);
+        if (lvl == 0U) continue;
+        const ChunkCoord cc{
+            floorDiv(sp.x, kChunkSize),
+            floorDiv(sp.y, kChunkSize),
+            floorDiv(sp.z, kChunkSize),
+        };
+        const i32 lx = sp.x - cc.x * kChunkSize;
+        const i32 ly = sp.y - cc.y * kChunkSize;
+        const i32 lz = sp.z - cc.z * kChunkSize;
+        const u16 localIdx = static_cast<u16>((ly * kChunkSize + lz) * kChunkSize + lx);
+        snowPadEdits_[cc][localIdx] = lvl;
+        if (const auto it = chunks_.find(cc); it != chunks_.end() && it->second) {
+            auto patched = std::make_shared<Chunk>(*it->second);
+            if (isSolidBlock(patched->get(lx, ly, lz)) && patched->setSnowLevel(lx, ly, lz, lvl)) {
+                chunks_[cc] = std::move(patched);
+                chunkVersions_[cc] = ++nextChunkVersion_;
+                dirtyMeshes_.insert(cc);
+            }
+        }
+    }
+}
+
+std::vector<SavedSnowPad> ChunkWorld::exportSnowPads() const {
+    std::vector<SavedSnowPad> out;
+    std::size_t total = 0U;
+    for (const auto& [cc, map] : snowPadEdits_) {
+        total += map.size();
+    }
+    out.reserve(total);
+    for (const auto& [cc, map] : snowPadEdits_) {
+        const i32 bx = cc.x * kChunkSize;
+        const i32 by = cc.y * kChunkSize;
+        const i32 bz = cc.z * kChunkSize;
+        for (const auto& [localIdx, lvl] : map) {
+            if (lvl == 0U) continue;
+            const i32 ly = static_cast<i32>(localIdx / static_cast<u16>(kChunkSize * kChunkSize));
+            const i32 rem = static_cast<i32>(localIdx % static_cast<u16>(kChunkSize * kChunkSize));
+            const i32 lz = rem / kChunkSize;
+            const i32 lx = rem % kChunkSize;
+            out.push_back(SavedSnowPad{bx + lx, by + ly, bz + lz, lvl});
+        }
+    }
+    return out;
 }
 
 void ChunkWorld::loadBlockEdits(const std::vector<SavedBlockEdit>& edits) {

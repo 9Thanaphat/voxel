@@ -103,11 +103,13 @@ void emitLodTreeImpostor(
     if (quality == LodTreeQuality::Low) {
         spawnP *= 0.65f;
     }
-    if (cur.biome == BiomeId::Savanna) spawnP *= 0.30f;
+    if (cur.biome == BiomeId::Savanna || cur.biome == BiomeId::MediterraneanChaparral) spawnP *= 0.30f;
+    else if (cur.biome == BiomeId::SteppePrairie || cur.biome == BiomeId::PolarTundra || cur.biome == BiomeId::ChalkCliffs) spawnP *= 0.10f;
     else if (cur.biome == BiomeId::AlpineTundra || cur.biome == BiomeId::HighlandMoor) spawnP *= 0.20f;
     else if (cur.biome == BiomeId::RockyCoast) spawnP *= 0.24f;
     else if (cur.biome == BiomeId::FlowerValley) spawnP *= 0.40f;
-    else if (cur.biome == BiomeId::RedwoodForest) spawnP = std::min(0.86f, spawnP * 1.25f);
+    else if (cur.biome == BiomeId::RedwoodForest || cur.biome == BiomeId::TropicalRainforest ||
+             cur.biome == BiomeId::BambooForest) spawnP = std::min(0.88f, spawnP * 1.32f);
     if (r0 >= spawnP) {
         return;
     }
@@ -117,8 +119,27 @@ void emitLodTreeImpostor(
     if (cur.biome == BiomeId::RedwoodForest) {
         species = TreeSpecies::Redwood;
         isConifer = true;
+    } else if (cur.biome == BiomeId::TropicalRainforest) {
+        species = (r1 < 0.78f) ? TreeSpecies::JungleGiant : TreeSpecies::Palm;
+    } else if (cur.biome == BiomeId::BambooForest) {
+        species = TreeSpecies::Bamboo;
+        isConifer = true;
+    } else if (cur.biome == BiomeId::MangroveSwamp) {
+        species = TreeSpecies::Mangrove;
+    } else if (cur.biome == BiomeId::DesertOasis) {
+        species = TreeSpecies::Palm;
+    } else if (cur.biome == BiomeId::CherryBlossomGrove) {
+        species = TreeSpecies::Sakura;
+    } else if (cur.biome == BiomeId::BirchForest) {
+        species = TreeSpecies::Birch;
+    } else if (cur.biome == BiomeId::MediterraneanChaparral) {
+        species = (r1 < 0.55f) ? TreeSpecies::Cypress : TreeSpecies::Oak;
+        isConifer = (species == TreeSpecies::Cypress);
+    } else if (cur.biome == BiomeId::KarstPeaks) {
+        species = (r1 < 0.50f) ? TreeSpecies::Oak : TreeSpecies::Bamboo;
     } else if (cur.biome == BiomeId::Taiga || cur.biome == BiomeId::AlpineTundra ||
-               cur.biome == BiomeId::HighlandMoor || cur.biome == BiomeId::RockyCoast) {
+               cur.biome == BiomeId::PolarTundra || cur.biome == BiomeId::HighlandMoor ||
+               cur.biome == BiomeId::RockyCoast) {
         species = TreeSpecies::Pine;
         isConifer = true;
     } else if (cur.biome == BiomeId::Savanna) {

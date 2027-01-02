@@ -52,6 +52,28 @@ struct SavedTorch {
     bool lit = true;
 };
 
+struct SavedSnowPad {
+    i32 x = 0;
+    i32 y = 0;
+    i32 z = 0;
+    u8 level = 0U; // [1..10] = 10%..100% of 1 block
+};
+
+struct SavedGroundItem {
+    glm::ivec3 cellPos{0};
+    glm::ivec3 supportPos{0};
+    glm::ivec3 floorSupportPos{0};
+    glm::ivec3 wallNormal{0, 1, 0};
+    glm::vec3 worldPos{0.0f};
+    f32 yawRad = 0.0f;
+    u8 slotIndex = 0U;
+    u8 mode = 0U; // GroundPlacementMode
+    ToolKind tool = ToolKind::None;
+    MetalType metal = MetalType::Flint;
+    u16 count = 1U;
+    glm::vec3 paintTipColor{0.82f, 0.14f, 0.14f};
+};
+
 struct WorldMetadata {
     std::string id;   // Directory name inside worlds/
     std::string name; // User-facing display name
@@ -83,6 +105,8 @@ struct WorldEditDelta {
     std::vector<u64> felledTreeKeys;
     std::vector<SavedTorch> torches;
     std::vector<SavedPaintFace> paintFaces;
+    std::vector<SavedSnowPad> snowPads;
+    std::vector<SavedGroundItem> groundItems;
 };
 
 /// Parses a numeric seed or hashes an arbitrary non-empty string deterministically into an i32 seed.

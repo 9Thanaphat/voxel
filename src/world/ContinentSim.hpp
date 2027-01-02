@@ -154,6 +154,8 @@ public:
 
     /// Smoothly sampled fields at continent-local block coordinates `(lx, lz)`.
     [[nodiscard]] f32 sampleLakeSurfaceLocal(f32 lx, f32 lz) const noexcept;
+    [[nodiscard]] f32 sampleLakeDistLocal(f32 lx, f32 lz) const noexcept;
+    [[nodiscard]] f32 sampleLakeZoneLocal(f32 lx, f32 lz) const noexcept;
     [[nodiscard]] f32 sampleCoastSignedLocal(f32 lx, f32 lz) const noexcept; // >0 land, <0 ocean
     [[nodiscard]] f32 sampleRiverDistLocal(f32 lx, f32 lz) const noexcept;
     [[nodiscard]] f32 sampleHardnessLocal(f32 lx, f32 lz) const noexcept;
@@ -202,6 +204,7 @@ private:
     std::vector<f32> coastDist_;
     std::vector<f32> coastSigned_;
     std::vector<f32> riverDist_;
+    std::vector<f32> lakeDist_;
     std::array<std::vector<f32>, kLandformKindCount> landformW_{};
 
     std::vector<RiverSegment> segs_;

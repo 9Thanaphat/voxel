@@ -1,7 +1,7 @@
 #pragma once
 
 #include "core/Types.hpp"
-#include "gfx/GlHandle.hpp"
+#include "gfx/GpuMeshToken.hpp"
 #include "world/GrassSystem.hpp"
 #include "world/GroundPropSystem.hpp"
 #include "world/LodWorld.hpp"
@@ -52,15 +52,13 @@ struct ChunkTag {
     ChunkCoord coord{};
 };
 
-/// Move-only GPU buffers for one 16x16x16 chunk (owned on main OpenGL thread).
+/// Move-only backend-agnostic GPU mesh token for one 16x16x16 chunk (owned on main render thread).
 struct ChunkGpuMesh {
-    gl::VertexArray vao;
-    gl::Buffer vbo;
-    gl::Buffer ebo;
+    GpuMeshToken mesh;
     u32 opaqueIndexCount = 0;
     u32 indexCount = 0;
 
-    [[nodiscard]] bool empty() const noexcept { return indexCount == 0; }
+    [[nodiscard]] bool empty() const noexcept { return indexCount == 0 || !mesh; }
 };
 
 struct LodTileTag {
@@ -70,14 +68,12 @@ struct LodTileTag {
     std::vector<LodTreeImpostor> trees;
 };
 
-/// Move-only GPU buffers for one distant LOD terrain tile (owned on main OpenGL thread).
+/// Move-only backend-agnostic GPU mesh token for one distant LOD terrain tile.
 struct LodGpuMesh {
-    gl::VertexArray vao;
-    gl::Buffer vbo;
-    gl::Buffer ebo;
+    GpuMeshToken mesh;
     u32 indexCount = 0;
 
-    [[nodiscard]] bool empty() const noexcept { return indexCount == 0; }
+    [[nodiscard]] bool empty() const noexcept { return indexCount == 0 || !mesh; }
 };
 
 /// Pre-baked procedural 3D model tree entity anchored to a SurfaceColumn (supports chopping, cut notch & felling!).
@@ -120,14 +116,12 @@ struct WaterColumnTag {
     glm::vec3 boundsMax{0.0f};
 };
 
-/// Move-only GPU buffers for one 16x16 column's flowing water & waterfall mesh.
+/// Move-only backend-agnostic GPU mesh token for one 16x16 column's flowing water & waterfall mesh.
 struct WaterGpuMesh {
-    gl::VertexArray vao;
-    gl::Buffer vbo;
-    gl::Buffer ebo;
+    GpuMeshToken mesh;
     u32 indexCount = 0;
 
-    [[nodiscard]] bool empty() const noexcept { return indexCount == 0; }
+    [[nodiscard]] bool empty() const noexcept { return indexCount == 0 || !mesh; }
 };
 
 /// Buoyant floating body affected by river currents, rapids, and waterfalls.

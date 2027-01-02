@@ -21,6 +21,7 @@ uniform float u_NightVis;
 uniform float u_TimeSec;
 uniform vec2 u_CloudDriftXZ;
 uniform vec4 u_UnderwaterParams;
+uniform vec4 u_WeatherParams;
 
 out vec4 o_Color;
 
@@ -85,9 +86,11 @@ float evalStars(vec3 viewDir) {
 }
 
 float hash21(vec2 p) {
-    p = fract(p * vec2(123.34, 456.21));
-    p += dot(p, p + 45.32);
-    return fract(p.x * p.y);
+    // Integer-grid safe hash (zero float32 jitter/shimmer at large cloud world coordinates!)
+    p = mod(p, 256.0);
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
 }
 
 float cloudNoise2D(vec2 p) {
@@ -115,7 +118,7 @@ float cloudFbm(vec2 p) {
 }
 
 float sampleCumulusField(vec2 worldXZ) {
-    vec2 p = (worldXZ - u_CloudDriftXZ) * 0.00095;
+    vec2 p = mod((worldXZ - u_CloudDriftXZ) * 0.00095, 256.0);
 
     // Gentle organic domain warp so clouds billow into natural non-repeating shapes
     vec2 warp = vec2(
@@ -128,8 +131,10 @@ float sampleCumulusField(vec2 worldXZ) {
     float macroMask = cloudNoise2D(p * 0.28 + vec2(41.0, 17.0));
     float combined = baseShape * 0.78 + macroMask * 0.22;
 
-    // Crisp fluffy cumulus threshold
-    return smoothstep(0.52, 0.82, combined);
+    // Crisp fluffy cumulus threshold — lowers smoothly into a dense overcast storm blanket as cloudCover increases!
+    float lo = mix(0.52, 0.24, clamp(u_WeatherParams.x, 0.0, 1.0));
+    float hi = mix(0.82, 0.62, clamp(u_WeatherParams.x, 0.0, 1.0));
+    return smoothstep(lo, hi, combined);
 }
 
 vec4 evalClouds(vec3 viewDir, vec3 skyHorizonCol) {
@@ -177,8 +182,12 @@ vec4 evalClouds(vec3 viewDir, vec3 skyHorizonCol) {
     vec3 cloudShadeCol = mix(shadeNight, shadeDay, dayVis);
 
     vec3 cloudRgb = mix(cloudShadeCol, cloudLitCol, directLight);
+    // Moody slate-grey storm cloud darkening + dramatic lightning illumination inside thunderclouds
+    float stormDark = clamp(u_WeatherParams.x * 0.55 + u_WeatherParams.y * 0.35, 0.0, 0.85);
+    cloudRgb = mix(cloudRgb, cloudRgb * vec3(0.56, 0.60, 0.66), stormDark);
+    cloudRgb += vec3(0.75, 0.82, 1.0) * (u_WeatherParams.w * (0.45 + 0.55 * density));
     // Silver-lining forward scatter around the sun
-    float silverLining = pow(sunDot, 9.0) * 0.45 * dayVis * (1.0 - opticalDepth * 0.65);
+    float silverLining = pow(sunDot, 9.0) * 0.45 * dayVis * (1.0 - opticalDepth * 0.65) * (1.0 - u_WeatherParams.x * 0.85);
     cloudRgb += u_SunDiskColor * silverLining;
 
     // Softly blend distant horizon clouds into sky gradient
@@ -200,9 +209,7 @@ void main() {
     if (u_NightVis > 0.002) {
         float star = evalStars(viewDir);
         finalColor += vec3(star) * u_NightVis;
-
-        vec4 aurora = texture(u_AuroraTex, v_ScreenUv);
-        finalColor += aurora.rgb * u_NightVis;
+        // Aurora disabled for now
     }
 
     // Blend volumetric-style clouds naturally in front of sun/stars/aurora!

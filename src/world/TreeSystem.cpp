@@ -490,8 +490,12 @@ const char* treeSpeciesName(TreeSpecies species) noexcept {
         case TreeSpecies::Acacia:   return "Acacia";
         case TreeSpecies::Willow:   return "Willow";
         case TreeSpecies::Redwood:  return "Redwood";
-        case TreeSpecies::Cypress:  return "Cypress";
-        case TreeSpecies::Deadwood: return "Deadwood";
+        case TreeSpecies::Cypress:     return "Cypress";
+        case TreeSpecies::Deadwood:    return "Deadwood";
+        case TreeSpecies::JungleGiant: return "Jungle Giant";
+        case TreeSpecies::Bamboo:      return "Bamboo";
+        case TreeSpecies::Palm:        return "Palm";
+        case TreeSpecies::Mangrove:    return "Mangrove";
     }
     return "Oak";
 }
@@ -567,6 +571,32 @@ TreePalette treePaletteFor(TreeSpecies species, u32 treeSeed) noexcept {
             p.barkColor = {0.44f, 0.40f, 0.36f}; // Sun-bleached Weathered Grey
             p.foliageLayer = 0.0f;
             p.foliageTint = {0.58f, 0.54f, 0.48f};
+            break;
+        case TreeSpecies::JungleGiant:
+            p.barkColor = {0.29f, 0.23f, 0.16f}; // Damp mossy mahogany rainforest bark
+            p.foliageLayer = 0.0f;
+            p.foliageTint = (v < 0.50f)
+                ? glm::vec3{0.16f, 0.46f, 0.18f}  // Deep Tropical Rainforest Emerald
+                : glm::vec3{0.22f, 0.54f, 0.20f}; // Sunlit Jungle Canopy Green
+            break;
+        case TreeSpecies::Bamboo:
+            p.barkColor = (v < 0.50f)
+                ? glm::vec3{0.34f, 0.54f, 0.22f}  // Vibrant Fresh Bamboo Culm Green
+                : glm::vec3{0.42f, 0.58f, 0.24f}; // Sunlit Golden-Green Bamboo Stalk
+            p.foliageLayer = 0.0f;
+            p.foliageTint = {0.30f, 0.62f, 0.22f}; // Crisp Bamboo Leaf Jade
+            break;
+        case TreeSpecies::Palm:
+            p.barkColor = {0.48f, 0.38f, 0.26f}; // Warm Ringed Sunlit Palm Trunk
+            p.foliageLayer = 0.0f;
+            p.foliageTint = (v < 0.50f)
+                ? glm::vec3{0.28f, 0.54f, 0.20f}  // Tropical Palm Frond Green
+                : glm::vec3{0.36f, 0.58f, 0.22f}; // Sun-drenched Oasis Frond
+            break;
+        case TreeSpecies::Mangrove:
+            p.barkColor = {0.31f, 0.26f, 0.21f}; // Mud-stained Tidal Mangrove Bark
+            p.foliageLayer = 0.0f;
+            p.foliageTint = {0.20f, 0.44f, 0.22f}; // Glossy Coastal Mangrove Canopy
             break;
     }
     return p;
@@ -983,6 +1013,205 @@ struct ColonizationNode {
     return buildSpaceColonizationTree(p, treeSeed ^ 0x7F4A7C15U, growth, scale);
 }
 
+[[nodiscard]] TreeSkeleton buildJungleGiantSkeleton(u32 treeSeed, f32 growth, f32 scale) {
+    ColonizationParams p{};
+    p.shape = CrownShape::FlatUmbrella;
+    p.attractorCount = 115;
+    p.crownHeight = 11.2f;
+    p.crownRadiusXZ = 5.10f;
+    p.crownRadiusY = 2.35f;
+    p.leanX = 0.35f;
+    p.trunkStartY = 7.4f;
+    p.stepLen = 0.68f;
+    p.influenceDist = 4.60f;
+    p.killDist = 0.90f;
+    p.gnarl = 0.22f;
+    p.tropismY = 0.08f;
+    p.tipRadius = 0.055f;
+    p.leafRadiusMin = 0.92f;
+    p.leafRadiusMax = 1.48f;
+    TreeSkeleton skel = buildSpaceColonizationTree(p, treeSeed ^ 0x3C6EF372U, growth, scale * 1.18f);
+
+    // Add 4 dramatic buttress roots flaring out from the lower trunk!
+    u64 rng = splitMix64(static_cast<u64>(treeSeed) ^ 0x99887766ULL);
+    const f32 baseR = std::max(0.28f, skel.trunkColliderRadius * 1.15f);
+    for (int i = 0; i < 4; ++i) {
+        rng = splitMix64(rng);
+        const f32 ang = static_cast<f32>(i) * (kTwoPi * 0.25f) + hashToUnitFloat(rng) * 0.45f;
+        const f32 rootReach = (0.95f + hashToUnitFloat(splitMix64(rng)) * 0.45f) * scale * growth;
+        const f32 rootStartY = (1.65f + hashToUnitFloat(splitMix64(rng ^ 0x1357ULL)) * 0.65f) * scale * growth;
+        const glm::vec3 start{std::cos(ang) * baseR * 0.35f, rootStartY, std::sin(ang) * baseR * 0.35f};
+        const glm::vec3 end{std::cos(ang) * rootReach, -0.15f, std::sin(ang) * rootReach};
+        skel.branches.push_back(TreeBranchSegment{start, end, baseR * 0.42f, baseR * 0.56f, 0U, static_cast<u8>(i)});
+        skel.localBoundsMin = glm::min(skel.localBoundsMin, glm::min(start, end) - glm::vec3{0.35f});
+        skel.localBoundsMax = glm::max(skel.localBoundsMax, glm::max(start, end) + glm::vec3{0.35f});
+    }
+    return skel;
+}
+
+[[nodiscard]] TreeSkeleton buildBambooSkeleton(u32 treeSeed, f32 growth, f32 scale) {
+    TreeSkeleton skel{};
+    u64 rng = splitMix64(static_cast<u64>(treeSeed) ^ 0xB4B00555ULL);
+    const int culmCount = 2 + static_cast<int>(rng % 3U); // 2-4 clustered bamboo stalks!
+    const f32 gScale = growth * scale;
+
+    skel.localBoundsMin = glm::vec3{-1.2f, 0.0f, -1.2f};
+    skel.localBoundsMax = glm::vec3{ 1.2f, 1.0f,  1.2f};
+
+    f32 maxH = 2.0f;
+    for (int c = 0; c < culmCount; ++c) {
+        rng = splitMix64(rng);
+        const f32 cAng = static_cast<f32>(c) * (kTwoPi / static_cast<f32>(culmCount)) + hashToUnitFloat(rng) * 0.7f;
+        rng = splitMix64(rng);
+        const f32 cRad = (culmCount == 1) ? 0.0f : (0.20f + hashToUnitFloat(rng) * 0.34f);
+        rng = splitMix64(rng);
+        const f32 height = (5.2f + hashToUnitFloat(rng) * 3.4f) * gScale;
+        maxH = std::max(maxH, height);
+
+        const f32 leanMag = (0.20f + hashToUnitFloat(splitMix64(rng)) * 0.45f) * gScale;
+        const f32 leanAng = hashToUnitFloat(splitMix64(rng ^ 0x2233ULL)) * kTwoPi;
+        const glm::vec2 leanDir{std::cos(leanAng) * leanMag, std::sin(leanAng) * leanMag};
+
+        constexpr int kSegs = 6;
+        glm::vec3 prev{std::cos(cAng) * cRad, -0.08f, std::sin(cAng) * cRad};
+        const f32 baseR = (0.062f + 0.022f * hashToUnitFloat(splitMix64(rng ^ 0x99AAULL))) * std::max(0.65f, scale * 0.62f);
+
+        for (int s = 1; s <= kSegs; ++s) {
+            const f32 t = static_cast<f32>(s) / static_cast<f32>(kSegs);
+            const f32 bend = t * t;
+            const glm::vec3 next{
+                std::cos(cAng) * cRad + leanDir.x * bend,
+                height * t,
+                std::sin(cAng) * cRad + leanDir.y * bend,
+            };
+            const f32 r0 = baseR * (1.0f - (t - 1.0f / static_cast<f32>(kSegs)) * 0.45f);
+            const f32 r1 = baseR * (1.0f - t * 0.48f);
+            skel.branches.push_back(TreeBranchSegment{prev, next, r0, r1, 0U, static_cast<u8>((c * 7 + s) & 255)});
+            skel.localBoundsMin = glm::min(skel.localBoundsMin, next - glm::vec3{0.4f});
+            skel.localBoundsMax = glm::max(skel.localBoundsMax, next + glm::vec3{0.4f});
+
+            // Delicate feathery bamboo leaf clusters on upper half of each stalk
+            if (s >= 3) {
+                rng = splitMix64(rng);
+                const f32 fAng = hashToUnitFloat(rng) * kTwoPi;
+                const f32 fOff = (0.28f + hashToUnitFloat(splitMix64(rng)) * 0.35f) * gScale;
+                const glm::vec3 fPos = next + glm::vec3{std::cos(fAng) * fOff, 0.12f * gScale, std::sin(fAng) * fOff};
+                const f32 fRad = (0.52f + 0.34f * hashToUnitFloat(splitMix64(rng ^ 0x5511ULL))) * gScale;
+                skel.foliage.push_back(TreeFoliageCluster{
+                    fPos,
+                    glm::vec3{next.x, height * 0.85f, next.z},
+                    fRad,
+                    fAng,
+                    0.78f + 0.22f * t,
+                    static_cast<u8>(s % 3),
+                    static_cast<u8>((c * 13 + s * 5) & 255),
+                });
+                skel.localBoundsMin = glm::min(skel.localBoundsMin, fPos - glm::vec3{fRad});
+                skel.localBoundsMax = glm::max(skel.localBoundsMax, fPos + glm::vec3{fRad});
+            }
+            prev = next;
+        }
+    }
+    skel.trunkColliderRadius = 0.22f * std::max(0.6f, scale * 0.6f);
+    skel.trunkColliderHeight = maxH * 0.82f;
+    return skel;
+}
+
+[[nodiscard]] TreeSkeleton buildPalmSkeleton(u32 treeSeed, f32 growth, f32 scale) {
+    TreeSkeleton skel{};
+    u64 rng = splitMix64(static_cast<u64>(treeSeed) ^ 0x9A13BEEFULL);
+    const f32 gScale = growth * scale;
+    const f32 height = (4.8f + hashToUnitFloat(rng) * 2.4f) * gScale;
+    rng = splitMix64(rng);
+    const f32 leanAng = hashToUnitFloat(rng) * kTwoPi;
+    rng = splitMix64(rng);
+    const f32 leanDist = (0.75f + hashToUnitFloat(rng) * 0.95f) * gScale;
+
+    skel.localBoundsMin = glm::vec3{-2.0f, 0.0f, -2.0f};
+    skel.localBoundsMax = glm::vec3{ 2.0f, height + 1.5f, 2.0f};
+
+    constexpr int kSegs = 7;
+    glm::vec3 prev{0.0f, -0.10f, 0.0f};
+    const f32 baseR = 0.22f * std::max(0.65f, scale * 0.68f);
+    for (int s = 1; s <= kSegs; ++s) {
+        const f32 t = static_cast<f32>(s) / static_cast<f32>(kSegs);
+        // Graceful S-curve coastal palm trunk
+        const f32 curve = std::sin(t * 1.35f) * leanDist;
+        const glm::vec3 next{
+            std::cos(leanAng) * curve,
+            height * t,
+            std::sin(leanAng) * curve,
+        };
+        const f32 r0 = baseR * (1.0f - (t - 1.0f / static_cast<f32>(kSegs)) * 0.42f);
+        const f32 r1 = baseR * (1.0f - t * 0.45f);
+        skel.branches.push_back(TreeBranchSegment{prev, next, r0, r1, 0U, static_cast<u8>(s * 5)});
+        prev = next;
+    }
+
+    // Crown of 8 radiant arching palm fronds drooping outward!
+    const glm::vec3 crownTop = prev;
+    constexpr int kFronds = 8;
+    for (int f = 0; f < kFronds; ++f) {
+        rng = splitMix64(rng);
+        const f32 ang = static_cast<f32>(f) * (kTwoPi / static_cast<f32>(kFronds)) + hashToUnitFloat(rng) * 0.28f;
+        const f32 frondLen = (2.15f + hashToUnitFloat(splitMix64(rng)) * 0.70f) * gScale;
+        const glm::vec3 dirXZ{std::cos(ang), 0.0f, std::sin(ang)};
+        const glm::vec3 mid = crownTop + dirXZ * (frondLen * 0.55f) + glm::vec3{0.0f, 0.48f * gScale, 0.0f};
+        const glm::vec3 tip = crownTop + dirXZ * frondLen + glm::vec3{0.0f, -0.35f * gScale, 0.0f};
+        skel.branches.push_back(TreeBranchSegment{crownTop, mid, baseR * 0.30f, baseR * 0.16f, 1U, static_cast<u8>(f * 17)});
+        skel.branches.push_back(TreeBranchSegment{mid, tip, baseR * 0.16f, baseR * 0.07f, 2U, static_cast<u8>(f * 19)});
+
+        const f32 fRad1 = 0.78f * gScale;
+        const f32 fRad2 = 0.66f * gScale;
+        skel.foliage.push_back(TreeFoliageCluster{mid, crownTop, fRad1, ang, 0.94f, static_cast<u8>(f % 3), static_cast<u8>(f * 23)});
+        skel.foliage.push_back(TreeFoliageCluster{tip, crownTop, fRad2, ang + 0.4f, 0.84f, static_cast<u8>((f + 1) % 3), static_cast<u8>(f * 29)});
+        skel.localBoundsMin = glm::min(skel.localBoundsMin, tip - glm::vec3{fRad2});
+        skel.localBoundsMax = glm::max(skel.localBoundsMax, mid + glm::vec3{fRad1});
+    }
+    skel.trunkColliderRadius = baseR * 1.05f;
+    skel.trunkColliderHeight = height * 0.88f;
+    return skel;
+}
+
+[[nodiscard]] TreeSkeleton buildMangroveSkeleton(u32 treeSeed, f32 growth, f32 scale) {
+    ColonizationParams p{};
+    p.shape = CrownShape::BroadRound;
+    p.attractorCount = 78;
+    p.crownHeight = 5.8f;
+    p.crownRadiusXZ = 3.25f;
+    p.crownRadiusY = 1.95f;
+    p.leanX = 0.45f;
+    p.trunkStartY = 3.0f;
+    p.stepLen = 0.54f;
+    p.influenceDist = 3.40f;
+    p.killDist = 0.78f;
+    p.gnarl = 0.34f;
+    p.tropismY = 0.02f;
+    p.tipRadius = 0.042f;
+    p.leafRadiusMin = 0.76f;
+    p.leafRadiusMax = 1.12f;
+    TreeSkeleton skel = buildSpaceColonizationTree(p, treeSeed ^ 0x4A76E022U, growth, scale * 0.92f);
+
+    // Iconic arching Mangrove prop roots plunging into coastal mud / shallow brackish water!
+    u64 rng = splitMix64(static_cast<u64>(treeSeed) ^ 0x606A0606ULL);
+    const f32 gScale = growth * scale;
+    const int rootCnt = 6;
+    for (int r = 0; r < rootCnt; ++r) {
+        rng = splitMix64(rng);
+        const f32 ang = static_cast<f32>(r) * (kTwoPi / static_cast<f32>(rootCnt)) + hashToUnitFloat(rng) * 0.35f;
+        const f32 attachY = (1.15f + hashToUnitFloat(splitMix64(rng)) * 0.75f) * gScale;
+        const f32 reach = (0.85f + hashToUnitFloat(splitMix64(rng ^ 0x3311ULL)) * 0.65f) * gScale;
+        const glm::vec3 start{0.0f, attachY, 0.0f};
+        const glm::vec3 knee{std::cos(ang) * reach * 0.72f, attachY * 0.55f, std::sin(ang) * reach * 0.72f};
+        const glm::vec3 foot{std::cos(ang) * reach, -0.55f, std::sin(ang) * reach};
+        skel.branches.push_back(TreeBranchSegment{start, knee, 0.085f * gScale, 0.070f * gScale, 0U, static_cast<u8>(r)});
+        skel.branches.push_back(TreeBranchSegment{knee, foot, 0.070f * gScale, 0.055f * gScale, 0U, static_cast<u8>(r + 16)});
+        skel.localBoundsMin = glm::min(skel.localBoundsMin, foot - glm::vec3{0.2f});
+        skel.localBoundsMax = glm::max(skel.localBoundsMax, knee + glm::vec3{0.2f});
+    }
+    return skel;
+}
+
 } // namespace
 
 TreeSkeleton buildDynamicTreeSkeleton(
@@ -1001,8 +1230,12 @@ TreeSkeleton buildDynamicTreeSkeleton(
         case TreeSpecies::Acacia:   return buildAcaciaSkeleton(treeSeed, g, scale);
         case TreeSpecies::Willow:   return buildWillowSkeleton(treeSeed, g, scale);
         case TreeSpecies::Redwood:  return buildRedwoodSkeleton(treeSeed, g, scale);
-        case TreeSpecies::Cypress:  return buildCypressSkeleton(treeSeed, g, scale);
-        case TreeSpecies::Deadwood: return buildDeadwoodSkeleton(treeSeed, g, scale);
+        case TreeSpecies::Cypress:     return buildCypressSkeleton(treeSeed, g, scale);
+        case TreeSpecies::Deadwood:    return buildDeadwoodSkeleton(treeSeed, g, scale);
+        case TreeSpecies::JungleGiant: return buildJungleGiantSkeleton(treeSeed, g, scale);
+        case TreeSpecies::Bamboo:      return buildBambooSkeleton(treeSeed, g, scale);
+        case TreeSpecies::Palm:        return buildPalmSkeleton(treeSeed, g, scale);
+        case TreeSpecies::Mangrove:    return buildMangroveSkeleton(treeSeed, g, scale);
     }
     return buildOakSkeleton(treeSeed, g, scale);
 }
@@ -1011,12 +1244,16 @@ i32 treeMaxHpForGrowth(TreeSpecies species, f32 growth) noexcept {
     const f32 g = clampTreeGrowth(growth);
     f32 base = 4.0f;
     switch (species) {
-        case TreeSpecies::Redwood:  base = 8.0f; break;
-        case TreeSpecies::Pine:     base = 5.0f; break;
-        case TreeSpecies::Maple:    base = 4.5f; break;
-        case TreeSpecies::Willow:   base = 4.5f; break;
-        case TreeSpecies::Deadwood: base = 2.5f; break;
-        default:                    base = 4.0f; break;
+        case TreeSpecies::Redwood:     base = 8.0f; break;
+        case TreeSpecies::JungleGiant: base = 7.5f; break;
+        case TreeSpecies::Pine:        base = 5.0f; break;
+        case TreeSpecies::Maple:       base = 4.5f; break;
+        case TreeSpecies::Willow:      base = 4.5f; break;
+        case TreeSpecies::Mangrove:    base = 4.2f; break;
+        case TreeSpecies::Palm:        base = 3.4f; break;
+        case TreeSpecies::Bamboo:      base = 2.0f; break;
+        case TreeSpecies::Deadwood:    base = 2.5f; break;
+        default:                       base = 4.0f; break;
     }
     return std::max(2, static_cast<i32>(std::lround(1.0f + base * g)) * 2);
 }
@@ -1025,12 +1262,16 @@ i32 treeWoodYieldForGrowth(TreeSpecies species, f32 growth, f32 overallScale) no
     const f32 g = clampTreeGrowth(growth);
     f32 base = 3.8f;
     switch (species) {
-        case TreeSpecies::Redwood:  base = 7.5f; break;
-        case TreeSpecies::Pine:     base = 4.5f; break;
-        case TreeSpecies::Maple:    base = 4.2f; break;
-        case TreeSpecies::Willow:   base = 4.0f; break;
-        case TreeSpecies::Deadwood: base = 2.2f; break;
-        default:                    base = 3.8f; break;
+        case TreeSpecies::Redwood:     base = 7.5f; break;
+        case TreeSpecies::JungleGiant: base = 7.0f; break;
+        case TreeSpecies::Pine:        base = 4.5f; break;
+        case TreeSpecies::Maple:       base = 4.2f; break;
+        case TreeSpecies::Willow:      base = 4.0f; break;
+        case TreeSpecies::Mangrove:    base = 3.8f; break;
+        case TreeSpecies::Palm:        base = 3.2f; break;
+        case TreeSpecies::Bamboo:      base = 2.0f; break;
+        case TreeSpecies::Deadwood:    base = 2.2f; break;
+        default:                       base = 3.8f; break;
     }
     const f32 amount = base * g * std::max(0.5f, overallScale);
     return std::max(1, static_cast<i32>(std::floor(amount)));
@@ -1106,16 +1347,32 @@ std::vector<TreePlacement> generateColumnTrees(
             const f32 slopeVal = column.slope[idx];
             const f32 forestVal = column.forestDensity[idx];
             const BiomeId biome = column.biome[idx];
+            const BiomeId secBiome = column.secondaryBiome[idx];
+            const f32 ecotoneW = column.ecotoneBlend[idx];
+            const f32 scorchVal = column.scorchFactor[idx];
 
             if (column.isSulfideRim[idx] != 0U) {
                 continue;
             }
-            // Allow Swamp Cypress & Willow to root right in shallow calm water (depth <= 0.75m)!
+            // Allow Swamp Cypress/Willow AND Coastal Mangrove to root right in shallow calm water!
             const bool shallowSwampWater = (column.hasWater[idx] != 0U) &&
-                                           (biome == BiomeId::Swamp) &&
-                                           (column.waterDepth[idx] <= 0.75f) &&
+                                           ((biome == BiomeId::Swamp && column.waterDepth[idx] <= 0.75f) ||
+                                            (biome == BiomeId::MangroveSwamp && column.waterDepth[idx] <= 1.25f)) &&
                                            (slopeVal < 0.45f);
-            if (!shallowSwampWater) {
+            // Allow Palm trees to root directly on warm sand in DesertOasis & Tropical Beach!
+            const bool palmSandSpot = (column.hasWater[idx] == 0U) &&
+                                      (baseBlock(column.surfaceBlock[idx]) == BlockId::Sand ||
+                                       baseBlock(column.surfaceBlock[idx]) == BlockId::RedSand) &&
+                                      (biome == BiomeId::DesertOasis ||
+                                       (biome == BiomeId::Beach && column.temperature[idx] > 0.62f)) &&
+                                      (slopeVal < 0.55f);
+            // Allow sparse charred Deadwood snags on VolcanicAsh / BasaltScoria along scorched volcanic aprons!
+            const BlockId topBaseBlk = baseBlock(column.surfaceBlock[idx]);
+            const bool volcanicDeadwoodSpot = (column.hasWater[idx] == 0U) &&
+                                              (topBaseBlk == BlockId::VolcanicAsh || topBaseBlk == BlockId::BasaltScoria) &&
+                                              (scorchVal > 0.16f || biome == BiomeId::VolcanicWasteland) &&
+                                              (slopeVal < 0.72f) && (surfaceY > waterLevel);
+            if (!shallowSwampWater && !palmSandSpot && !volcanicDeadwoodSpot) {
                 if (!isPlantableLandBlock(column.surfaceBlock[idx])) {
                     continue;
                 }
@@ -1123,7 +1380,10 @@ std::vector<TreePlacement> generateColumnTrees(
                     continue;
                 }
                 if (biome == BiomeId::Ocean || biome == BiomeId::DeepOcean ||
-                    biome == BiomeId::Beach || biome == BiomeId::Lake || biome == BiomeId::SnowPeaks) {
+                    biome == BiomeId::CoralReef || biome == BiomeId::FrozenOcean ||
+                    biome == BiomeId::Beach || biome == BiomeId::Lake ||
+                    biome == BiomeId::SnowPeaks || biome == BiomeId::GlacierIceSheet ||
+                    biome == BiomeId::SaltFlats || biome == BiomeId::GeothermalSprings) {
                     continue;
                 }
                 if (surfaceY <= waterLevel || surfaceY >= snowLevel - 4) {
@@ -1140,164 +1400,324 @@ std::vector<TreePlacement> generateColumnTrees(
             const f32 canopy = sampleCanopyDensity(worldSeed, wx, wz); // [0..1] ~82m forest glades
 
             const f32 woodlandMask = smoothstep01(0.26f, 0.64f, forestVal * 0.72f + canopy * 0.28f);
-            f32 baseDensity = 0.05f + woodlandMask * 0.56f;
-            f32 scaleLo = 1.05f;
-            f32 scaleHi = 1.65f;
-            TreeSpecies species = TreeSpecies::Oak;
 
             const f32 mixRoll = hashToUnitFloat(splitMix64(rng ^ 0x517CC1B727220A95ULL));
             const f32 ecotoneRoll = hashToUnitFloat(splitMix64(rng ^ 0xA47E2B19C83D1125ULL));
+            const f32 ecotonePickRoll = hashToUnitFloat(splitMix64(rng ^ 0x3C6EF372FE94F82BULL));
+            const f32 scorchRoll = hashToUnitFloat(splitMix64(rng ^ 0x6A09E667F3BCC908ULL));
             const f32 tempVal = column.temperature[idx];
             const f32 moistVal = column.moisture[idx];
             const f32 weirdVal = column.weirdness[idx];
 
-            switch (biome) {
-                case BiomeId::Desert:
-                case BiomeId::Badlands:
-                    // Arid desert/badlands: extremely rare weathered Deadwood only
-                    baseDensity = 0.012f;
+            struct TreeBiomeProfile {
+                f32 baseDensity = 0.0f;
+                f32 scaleLo = 1.05f;
+                f32 scaleHi = 1.65f;
+                TreeSpecies species = TreeSpecies::Oak;
+            };
+
+            auto evalTreeProfile = [&](BiomeId b) noexcept -> TreeBiomeProfile {
+                TreeBiomeProfile p{};
+                switch (b) {
+                    case BiomeId::Ocean:
+                    case BiomeId::DeepOcean:
+                    case BiomeId::CoralReef:
+                    case BiomeId::FrozenOcean:
+                    case BiomeId::Lake:
+                    case BiomeId::SnowPeaks:
+                    case BiomeId::GlacierIceSheet:
+                    case BiomeId::SaltFlats:
+                        p.baseDensity = 0.0f;
+                        p.species = TreeSpecies::Deadwood;
+                        break;
+                    case BiomeId::GeothermalSprings:
+                        p.baseDensity = 0.03f + canopy * 0.04f;
+                        p.species = (mixRoll < 0.55f) ? TreeSpecies::Deadwood : TreeSpecies::Pine;
+                        p.scaleLo = 0.72f;
+                        p.scaleHi = 1.12f;
+                        break;
+                    case BiomeId::Desert:
+                    case BiomeId::RedDesert:
+                    case BiomeId::Badlands:
+                        p.baseDensity = 0.012f;
+                        p.species = TreeSpecies::Deadwood;
+                        p.scaleLo = 0.72f;
+                        p.scaleHi = 1.08f;
+                        break;
+                    case BiomeId::VolcanicWasteland:
+                        p.baseDensity = 0.024f;
+                        p.species = TreeSpecies::Deadwood;
+                        p.scaleLo = 0.75f;
+                        p.scaleHi = 1.18f;
+                        break;
+                    case BiomeId::TropicalRainforest:
+                        p.baseDensity = 0.34f + woodlandMask * 0.48f;
+                        if (mixRoll < 0.68f) {
+                            p.species = TreeSpecies::JungleGiant;
+                            p.scaleLo = 1.10f;
+                            p.scaleHi = 1.72f;
+                        } else if (mixRoll < 0.86f) {
+                            p.species = TreeSpecies::Palm;
+                            p.scaleLo = 0.95f;
+                            p.scaleHi = 1.45f;
+                        } else {
+                            p.species = TreeSpecies::Bamboo;
+                            p.scaleLo = 0.95f;
+                            p.scaleHi = 1.38f;
+                        }
+                        break;
+                    case BiomeId::BambooForest:
+                        p.baseDensity = 0.46f + woodlandMask * 0.44f;
+                        if (mixRoll < 0.88f) {
+                            p.species = TreeSpecies::Bamboo;
+                            p.scaleLo = 1.00f;
+                            p.scaleHi = 1.55f;
+                        } else {
+                            p.species = (ecotoneRoll < 0.60f) ? TreeSpecies::JungleGiant : TreeSpecies::Maple;
+                            p.scaleLo = 0.95f;
+                            p.scaleHi = 1.35f;
+                        }
+                        break;
+                    case BiomeId::MangroveSwamp:
+                        p.baseDensity = 0.30f + woodlandMask * 0.38f;
+                        p.species = (mixRoll < 0.84f) ? TreeSpecies::Mangrove : TreeSpecies::Palm;
+                        p.scaleLo = 0.92f;
+                        p.scaleHi = 1.42f;
+                        break;
+                    case BiomeId::Beach:
+                        p.baseDensity = (tempVal > 0.62f) ? (0.08f + canopy * 0.14f) : 0.0f;
+                        p.species = TreeSpecies::Palm;
+                        p.scaleLo = 0.92f;
+                        p.scaleHi = 1.42f;
+                        break;
+                    case BiomeId::DesertOasis:
+                        p.baseDensity = 0.28f + canopy * 0.28f;
+                        p.species = (mixRoll < 0.86f) ? TreeSpecies::Palm : TreeSpecies::Acacia;
+                        p.scaleLo = 0.95f;
+                        p.scaleHi = 1.48f;
+                        break;
+                    case BiomeId::CherryBlossomGrove:
+                        p.baseDensity = 0.22f + woodlandMask * 0.38f;
+                        if (mixRoll < 0.84f) {
+                            p.species = TreeSpecies::Sakura;
+                            p.scaleLo = 1.05f;
+                            p.scaleHi = 1.58f;
+                        } else {
+                            p.species = (ecotoneRoll < 0.60f) ? TreeSpecies::Maple : TreeSpecies::Birch;
+                        }
+                        break;
+                    case BiomeId::BirchForest:
+                        p.baseDensity = 0.24f + woodlandMask * 0.42f;
+                        if (mixRoll < 0.86f) {
+                            p.species = TreeSpecies::Birch;
+                            p.scaleLo = 1.02f;
+                            p.scaleHi = 1.58f;
+                        } else {
+                            p.species = TreeSpecies::Oak;
+                        }
+                        break;
+                    case BiomeId::MediterraneanChaparral:
+                        p.baseDensity = 0.09f + canopy * 0.18f;
+                        p.species = (mixRoll < 0.56f) ? TreeSpecies::Cypress : TreeSpecies::Oak;
+                        p.scaleLo = 0.85f;
+                        p.scaleHi = 1.32f;
+                        break;
+                    case BiomeId::SteppePrairie:
+                        p.baseDensity = 0.015f + canopy * 0.035f;
+                        p.species = (tempVal > 0.52f) ? TreeSpecies::Acacia : TreeSpecies::Oak;
+                        p.scaleLo = 0.85f;
+                        p.scaleHi = 1.25f;
+                        break;
+                    case BiomeId::PolarTundra:
+                        p.baseDensity = 0.02f;
+                        p.species = (mixRoll < 0.70f) ? TreeSpecies::Pine : TreeSpecies::Deadwood;
+                        p.scaleLo = 0.55f;
+                        p.scaleHi = 0.86f;
+                        break;
+                    case BiomeId::KarstPeaks:
+                        p.baseDensity = (slopeVal < 0.85f) ? (0.24f + woodlandMask * 0.36f) : 0.0f;
+                        if (mixRoll < 0.48f) {
+                            p.species = TreeSpecies::Oak;
+                        } else if (mixRoll < 0.78f) {
+                            p.species = TreeSpecies::Bamboo;
+                        } else {
+                            p.species = TreeSpecies::Pine;
+                        }
+                        p.scaleLo = 0.88f;
+                        p.scaleHi = 1.38f;
+                        break;
+                    case BiomeId::ChalkCliffs:
+                        p.baseDensity = (slopeVal < 0.45f) ? (0.03f + canopy * 0.06f) : 0.0f;
+                        p.species = TreeSpecies::Oak;
+                        p.scaleLo = 0.78f;
+                        p.scaleHi = 1.18f;
+                        break;
+                    case BiomeId::Savanna:
+                        p.baseDensity = 0.05f + canopy * 0.14f;
+                        p.species = (mixRoll < 0.88f) ? TreeSpecies::Acacia : TreeSpecies::Deadwood;
+                        p.scaleLo = 1.05f;
+                        p.scaleHi = 1.55f;
+                        break;
+                    case BiomeId::Swamp:
+                        p.baseDensity = 0.18f + woodlandMask * 0.34f;
+                        p.species = (mixRoll < 0.62f) ? TreeSpecies::Willow : TreeSpecies::Cypress;
+                        p.scaleLo = 0.95f;
+                        p.scaleHi = 1.48f;
+                        break;
+                    case BiomeId::RedwoodForest: {
+                        const f32 coreW = smoothstep01(0.56f, 0.70f, moistVal) * smoothstep01(0.36f, 0.54f, forestVal);
+                        p.baseDensity = (0.14f + 0.14f * coreW) + woodlandMask * (0.34f + 0.08f * coreW);
+                        const f32 redwoodChance = 0.18f + 0.44f * coreW;
+                        const f32 pineChance = redwoodChance + 0.26f;
+                        if (mixRoll < redwoodChance) {
+                            p.species = TreeSpecies::Redwood;
+                            p.scaleLo = 1.05f + 0.25f * coreW;
+                            p.scaleHi = 1.55f + 0.50f * coreW;
+                        } else if (mixRoll < pineChance) {
+                            p.species = TreeSpecies::Pine;
+                            p.scaleLo = 1.08f;
+                            p.scaleHi = 1.68f;
+                        } else {
+                            p.species = (ecotoneRoll < 0.65f) ? TreeSpecies::Oak : TreeSpecies::Birch;
+                        }
+                        break;
+                    }
+                    case BiomeId::Taiga: {
+                        const f32 coldCore = 1.0f - smoothstep01(0.24f, 0.38f, tempVal);
+                        p.baseDensity = 0.16f + woodlandMask * 0.44f;
+                        if (mixRoll < (0.46f + 0.24f * coldCore)) {
+                            p.species = TreeSpecies::Pine;
+                            p.scaleLo = 1.08f;
+                            p.scaleHi = 1.72f;
+                        } else if (mixRoll < (0.68f + 0.18f * coldCore)) {
+                            p.species = TreeSpecies::Cypress;
+                            p.scaleLo = 1.00f;
+                            p.scaleHi = 1.55f;
+                        } else {
+                            p.species = (ecotoneRoll < 0.70f) ? TreeSpecies::Birch : TreeSpecies::Oak;
+                        }
+                        break;
+                    }
+                    case BiomeId::AlpineTundra:
+                        p.baseDensity = 0.04f + woodlandMask * 0.10f;
+                        p.species = (mixRoll < 0.80f) ? TreeSpecies::Pine : TreeSpecies::Deadwood;
+                        p.scaleLo = 0.65f;
+                        p.scaleHi = 1.02f;
+                        break;
+                    case BiomeId::RockyCoast:
+                        p.baseDensity = (slopeVal < 0.60f) ? (0.04f + woodlandMask * 0.10f) : 0.0f;
+                        p.species = (mixRoll < 0.72f) ? TreeSpecies::Pine : TreeSpecies::Cypress;
+                        p.scaleLo = 0.78f;
+                        p.scaleHi = 1.24f;
+                        break;
+                    case BiomeId::HighlandMoor:
+                        p.baseDensity = 0.02f + woodlandMask * 0.06f;
+                        p.species = (mixRoll < 0.76f) ? TreeSpecies::Pine : TreeSpecies::Deadwood;
+                        p.scaleLo = 0.66f;
+                        p.scaleHi = 1.06f;
+                        break;
+                    case BiomeId::AutumnForest:
+                        p.baseDensity = 0.22f + woodlandMask * 0.42f;
+                        if (mixRoll < 0.62f) {
+                            p.species = TreeSpecies::Maple;
+                            p.scaleLo = 1.05f;
+                            p.scaleHi = 1.62f;
+                        } else if (mixRoll < 0.88f) {
+                            p.species = TreeSpecies::Birch;
+                            p.scaleLo = 1.05f;
+                            p.scaleHi = 1.55f;
+                        } else {
+                            p.species = TreeSpecies::Oak;
+                        }
+                        break;
+                    case BiomeId::FlowerValley:
+                        p.baseDensity = 0.04f + woodlandMask * 0.15f;
+                        if (mixRoll < 0.45f) {
+                            p.species = TreeSpecies::Birch;
+                        } else if (mixRoll < 0.78f) {
+                            p.species = TreeSpecies::Oak;
+                        } else {
+                            p.species = TreeSpecies::Sakura;
+                        }
+                        break;
+                    case BiomeId::TemperateForest: {
+                        p.baseDensity = 0.22f + woodlandMask * 0.44f;
+                        const f32 nearRedwood = smoothstep01(0.51f, 0.63f, moistVal) * smoothstep01(0.36f, 0.52f, forestVal);
+                        const f32 nearTaiga   = 1.0f - smoothstep01(0.33f, 0.44f, tempVal);
+                        const f32 nearAutumn  = smoothstep01(-0.12f, -0.26f, weirdVal);
+                        if (nearRedwood > 0.15f && ecotoneRoll < nearRedwood * 0.32f) {
+                            p.species = (mixRoll < 0.55f) ? TreeSpecies::Pine : TreeSpecies::Redwood;
+                            p.scaleLo = 1.02f;
+                            p.scaleHi = 1.48f;
+                        } else if (nearTaiga > 0.15f && ecotoneRoll < nearTaiga * 0.35f) {
+                            p.species = TreeSpecies::Pine;
+                        } else if (nearAutumn > 0.15f && ecotoneRoll < nearAutumn * 0.42f) {
+                            p.species = TreeSpecies::Maple;
+                        } else if (mixRoll < 0.50f) {
+                            p.species = TreeSpecies::Oak;
+                        } else if (mixRoll < 0.72f) {
+                            p.species = (grove > 0.50f) ? TreeSpecies::Birch : TreeSpecies::Maple;
+                        } else {
+                            p.species = TreeSpecies::Pine;
+                            p.scaleLo = 1.08f;
+                            p.scaleHi = 1.65f;
+                        }
+                        break;
+                    }
+                    case BiomeId::Meadow:
+                    default: {
+                        p.baseDensity = 0.03f + woodlandMask * 0.22f;
+                        const f32 nearRedwood = smoothstep01(0.52f, 0.64f, moistVal);
+                        const f32 nearTaiga   = 1.0f - smoothstep01(0.33f, 0.44f, tempVal);
+                        if ((nearRedwood > 0.20f || nearTaiga > 0.20f) && ecotoneRoll < std::max(nearRedwood, nearTaiga) * 0.36f) {
+                            p.species = TreeSpecies::Pine;
+                        } else if (mixRoll < 0.65f) {
+                            p.species = TreeSpecies::Oak;
+                        } else if (mixRoll < 0.88f) {
+                            p.species = TreeSpecies::Birch;
+                        } else {
+                            p.species = TreeSpecies::Pine;
+                        }
+                        break;
+                    }
+                }
+                return p;
+            };
+
+            TreeBiomeProfile prof = evalTreeProfile(biome);
+            // Soft Ecotone Blending: smoothly interpolates tree density & mixes species across 70-120m borders!
+            if (ecotoneW > 0.01f && secBiome != biome && !shallowSwampWater && !palmSandSpot) {
+                const TreeBiomeProfile secProf = evalTreeProfile(secBiome);
+                prof.baseDensity = prof.baseDensity + (secProf.baseDensity - prof.baseDensity) * ecotoneW;
+                if (ecotonePickRoll < ecotoneW && secProf.baseDensity > 0.005f) {
+                    prof.species = secProf.species;
+                    prof.scaleLo = secProf.scaleLo;
+                    prof.scaleHi = secProf.scaleHi;
+                }
+            }
+
+            f32 baseDensity = prof.baseDensity;
+            f32 scaleLo = prof.scaleLo;
+            f32 scaleHi = prof.scaleHi;
+            TreeSpecies species = prof.species;
+
+            // Volcanic Scorch & Ash-Fall Buffer: forests approaching a volcano thin out, stunt, and char into Deadwood!
+            const f32 scorchFade = smoothstep01(0.08f, 0.78f, scorchVal);
+            if (volcanicDeadwoodSpot) {
+                species = TreeSpecies::Deadwood;
+                baseDensity = std::min(baseDensity, 0.032f);
+                scaleLo = 0.72f;
+                scaleHi = 1.15f;
+            } else if (scorchFade > 0.01f) {
+                baseDensity *= (1.0f - scorchFade * 0.88f);
+                const f32 charProb = smoothstep01(0.14f, 0.62f, scorchVal);
+                if (charProb > 0.01f && scorchRoll < charProb) {
                     species = TreeSpecies::Deadwood;
-                    scaleLo = 0.72f;
-                    scaleHi = 1.08f;
-                    break;
-                case BiomeId::Savanna:
-                    // Open golden savanna with iconic flat-topped Acacia trees
-                    baseDensity = 0.05f + canopy * 0.14f;
-                    species = (mixRoll < 0.88f) ? TreeSpecies::Acacia : TreeSpecies::Deadwood;
-                    scaleLo = 1.05f;
-                    scaleHi = 1.55f;
-                    break;
-                case BiomeId::Swamp:
-                    // Wetland marsh: weeping Willows & dark Cypress
-                    baseDensity = 0.18f + woodlandMask * 0.34f;
-                    species = (mixRoll < 0.62f) ? TreeSpecies::Willow : TreeSpecies::Cypress;
-                    scaleLo = 0.95f;
-                    scaleHi = 1.48f;
-                    break;
-                case BiomeId::RedwoodForest: {
-                    // Towering temperate rainforest Redwoods + Pines, gently mixing with Oaks/Birches along edges!
-                    const f32 coreW = smoothstep01(0.56f, 0.70f, moistVal) * smoothstep01(0.36f, 0.54f, forestVal);
-                    baseDensity = (0.14f + 0.14f * coreW) + woodlandMask * (0.34f + 0.08f * coreW);
-                    const f32 redwoodChance = 0.18f + 0.44f * coreW;
-                    const f32 pineChance = redwoodChance + 0.26f;
-                    if (mixRoll < redwoodChance) {
-                        species = TreeSpecies::Redwood;
-                        scaleLo = 1.05f + 0.25f * coreW;
-                        scaleHi = 1.55f + 0.50f * coreW;
-                    } else if (mixRoll < pineChance) {
-                        species = TreeSpecies::Pine;
-                        scaleLo = 1.08f;
-                        scaleHi = 1.68f;
-                    } else {
-                        species = (ecotoneRoll < 0.65f) ? TreeSpecies::Oak : TreeSpecies::Birch;
-                    }
-                    break;
-                }
-                case BiomeId::Taiga: {
-                    // Cool mountain boreal conifers mingling softly with Birches & Oaks near warmer edges!
-                    const f32 coldCore = 1.0f - smoothstep01(0.24f, 0.38f, tempVal);
-                    baseDensity = 0.16f + woodlandMask * 0.44f;
-                    if (mixRoll < (0.46f + 0.24f * coldCore)) {
-                        species = TreeSpecies::Pine;
-                        scaleLo = 1.08f;
-                        scaleHi = 1.72f;
-                    } else if (mixRoll < (0.68f + 0.18f * coldCore)) {
-                        species = TreeSpecies::Cypress;
-                        scaleLo = 1.00f;
-                        scaleHi = 1.55f;
-                    } else {
-                        species = (ecotoneRoll < 0.70f) ? TreeSpecies::Birch : TreeSpecies::Oak;
-                    }
-                    break;
-                }
-                case BiomeId::AlpineTundra:
-                    // Sparse wind-swept dwarf pines near treeline
-                    baseDensity = 0.04f + woodlandMask * 0.10f;
-                    species = (mixRoll < 0.80f) ? TreeSpecies::Pine : TreeSpecies::Deadwood;
-                    scaleLo = 0.65f;
-                    scaleHi = 1.02f;
-                    break;
-                case BiomeId::RockyCoast:
-                    // Windswept coastal pines perched on flat headland ledges
-                    baseDensity = (slopeVal < 0.60f) ? (0.04f + woodlandMask * 0.10f) : 0.0f;
-                    species = (mixRoll < 0.72f) ? TreeSpecies::Pine : TreeSpecies::Cypress;
-                    scaleLo = 0.78f;
-                    scaleHi = 1.24f;
-                    break;
-                case BiomeId::HighlandMoor:
-                    // Open windswept Scottish/Alpine moorland with rare gnarled pines & deadwood
-                    baseDensity = 0.02f + woodlandMask * 0.06f;
-                    species = (mixRoll < 0.76f) ? TreeSpecies::Pine : TreeSpecies::Deadwood;
-                    scaleLo = 0.66f;
-                    scaleHi = 1.06f;
-                    break;
-                case BiomeId::AutumnForest:
-                    // Vivid golden-crimson Autumn Forest (Maple & Birch stands!)
-                    baseDensity = 0.22f + woodlandMask * 0.42f;
-                    if (mixRoll < 0.62f) {
-                        species = TreeSpecies::Maple;
-                        scaleLo = 1.05f;
-                        scaleHi = 1.62f;
-                    } else if (mixRoll < 0.88f) {
-                        species = TreeSpecies::Birch;
-                        scaleLo = 1.05f;
-                        scaleHi = 1.55f;
-                    } else {
-                        species = TreeSpecies::Oak;
-                    }
-                    break;
-                case BiomeId::FlowerValley:
-                    // Picturesque open flower valley with airy Birch, Oak & pastel Sakura groves!
-                    baseDensity = 0.04f + woodlandMask * 0.15f;
-                    if (mixRoll < 0.45f) {
-                        species = TreeSpecies::Birch;
-                    } else if (mixRoll < 0.78f) {
-                        species = TreeSpecies::Oak;
-                    } else {
-                        species = TreeSpecies::Sakura;
-                    }
-                    break;
-                case BiomeId::TemperateForest: {
-                    // Dense mixed broadleaf woodland — softly interleaves young Pines/Redwoods/Maples near ecotone edges!
-                    baseDensity = 0.22f + woodlandMask * 0.44f;
-                    const f32 nearRedwood = smoothstep01(0.51f, 0.63f, moistVal) * smoothstep01(0.36f, 0.52f, forestVal);
-                    const f32 nearTaiga   = 1.0f - smoothstep01(0.33f, 0.44f, tempVal);
-                    const f32 nearAutumn  = smoothstep01(-0.12f, -0.26f, weirdVal);
-                    if (nearRedwood > 0.15f && ecotoneRoll < nearRedwood * 0.32f) {
-                        species = (mixRoll < 0.55f) ? TreeSpecies::Pine : TreeSpecies::Redwood;
-                        scaleLo = 1.02f;
-                        scaleHi = 1.48f;
-                    } else if (nearTaiga > 0.15f && ecotoneRoll < nearTaiga * 0.35f) {
-                        species = TreeSpecies::Pine;
-                    } else if (nearAutumn > 0.15f && ecotoneRoll < nearAutumn * 0.42f) {
-                        species = TreeSpecies::Maple;
-                    } else if (mixRoll < 0.50f) {
-                        species = TreeSpecies::Oak;
-                    } else if (mixRoll < 0.72f) {
-                        species = (grove > 0.50f) ? TreeSpecies::Birch : TreeSpecies::Maple;
-                    } else {
-                        species = TreeSpecies::Pine;
-                        scaleLo = 1.08f;
-                        scaleHi = 1.65f;
-                    }
-                    break;
-                }
-                case BiomeId::Meadow:
-                default: {
-                    // Open golden-olive sunlit meadows with scattered Oaks, Birches & ecotone fringe pines
-                    baseDensity = 0.03f + woodlandMask * 0.22f;
-                    const f32 nearRedwood = smoothstep01(0.52f, 0.64f, moistVal);
-                    const f32 nearTaiga   = 1.0f - smoothstep01(0.33f, 0.44f, tempVal);
-                    if ((nearRedwood > 0.20f || nearTaiga > 0.20f) && ecotoneRoll < std::max(nearRedwood, nearTaiga) * 0.36f) {
-                        species = TreeSpecies::Pine;
-                    } else if (mixRoll < 0.65f) {
-                        species = TreeSpecies::Oak;
-                    } else if (mixRoll < 0.88f) {
-                        species = TreeSpecies::Birch;
-                    } else {
-                        species = TreeSpecies::Pine;
-                    }
-                    break;
+                    scaleLo *= 0.80f;
+                    scaleHi *= 0.84f;
+                } else {
+                    scaleLo *= (1.0f - scorchFade * 0.26f);
+                    scaleHi *= (1.0f - scorchFade * 0.28f);
                 }
             }
 

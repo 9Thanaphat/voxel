@@ -35,9 +35,13 @@ enum class TreeSpecies : u8 {
     Redwood = 7,
     Cypress = 8,
     Deadwood = 9,
+    JungleGiant = 10,
+    Bamboo = 11,
+    Palm = 12,
+    Mangrove = 13,
 };
 
-constexpr std::size_t kTreeSpeciesCount = 10U;
+constexpr std::size_t kTreeSpeciesCount = 14U;
 
 struct TreePalette {
     glm::vec3 barkColor{0.40f, 0.27f, 0.16f};

@@ -225,24 +225,56 @@ WaterForceSample TerrainGenerator::sampleWaterForce(f32 wx, f32 wz) const {
     if (config_.flatLand) {
         return WaterForceSample{};
     }
-    const ContinentColumnSample cs = continents_->sampleColumn(wx, wz, false);
+    const f32 gx = std::floor(wx);
+    const f32 gz = std::floor(wz);
+    const ContinentColumnSample cs = continents_->sampleColumn(gx, gz, true);
     WaterForceSample ws = cs.water;
     const f32 riverInf = std::max({
         (ws.hasWater || ws.isInlandLake) ? 1.0f : 0.0f,
         ws.bankBlend,
         ws.riparianFactor});
-    const RavineSample rv = ravines_.sampleColumn(wx, wz, cs.macroGroundY, cs.contProxy, riverInf);
+    const RavineSample rv = ravines_.sampleColumn(gx, gz, cs.macroGroundY, cs.contProxy, riverInf);
+
+    f32 hC = cs.finalGroundY;
+    if (rv.inRavine || rv.inSinkhole || rv.inSulfidePool) {
+        hC = rv.hasNaturalBridge ? std::min(hC, rv.bridgeTopY) : std::min(hC, rv.floorY);
+    }
+
     if (rv.hasPoolWater && (!ws.hasWater || rv.poolType == WaterPoolType::SulfideAcid || rv.inSinkhole)) {
         ws.hasWater = true;
         ws.waterSurfaceY = rv.poolWaterY;
         ws.carvedBedY = rv.floorY;
         ws.bankBlend = 1.0f;
-        ws.depth = std::max(0.35f, rv.poolWaterY - rv.floorY);
+        ws.depth = std::max(0.35f, rv.poolWaterY - hC);
         ws.poolType = rv.poolType;
-        ws.foam = (rv.poolType == WaterPoolType::SulfideAcid) ? (0.28f + 0.32f * rv.acidIntensity01) : 0.12f;
+        ws.foam = (rv.poolType == WaterPoolType::SulfideAcid) ? (0.28f + 0.34f * rv.acidIntensity01) : 0.14f;
         ws.flowVelocity = glm::vec3{0.05f, 0.0f, 0.04f};
     } else if (ws.hasWater && cs.coastSignedM < 0.0f && !ws.isRiver && !ws.isInlandLake && !ws.isPerchedLake) {
         ws.poolType = WaterPoolType::SaltWater;
+    }
+
+    // Match generateColumn's exact physical voxel-water clearance invariant so dry shoreline /
+    // SulfideAcid rim blocks never falsely claim `hasWater = true` (which previously blocked DynamicWaterSystem!).
+    if (ws.hasWater) {
+        const f32 floorH = std::floor(hC);
+        const f32 frac = hC - floorH;
+        i32 sy = static_cast<i32>(floorH);
+        u8 topIsSlab = 0U;
+        if (frac < 0.10f) {
+            sy -= 1;
+        } else if (frac <= 0.55f) {
+            topIsSlab = 1U;
+        }
+        const u8 finalSlab = (rv.inRavine || rv.inSinkhole) ? 0U : topIsSlab;
+        const f32 voxelTopY = static_cast<f32>(sy) + ((finalSlab != 0U) ? 0.5f : 1.0f);
+        const f32 actualClearance = ws.waterSurfaceY - voxelTopY;
+        if (actualClearance <= 0.12f) {
+            ws.hasWater = false;
+            ws.depth = 0.0f;
+            ws.foam = 0.0f;
+        } else {
+            ws.depth = actualClearance;
+        }
     }
     return ws;
 }
@@ -420,7 +452,10 @@ void TerrainGenerator::sampleLodGrid(
             const BiomeId biome = cs.primaryBiome;
 
             const bool steepCliff = (slope > 0.92f) || (ws.gorgeWallFactor > 0.35f);
-            const bool isDryArid = (biome == BiomeId::Desert || biome == BiomeId::Badlands);
+            const bool isDryArid = (biome == BiomeId::Desert || biome == BiomeId::RedDesert ||
+                                    biome == BiomeId::Badlands || biome == BiomeId::SaltFlats ||
+                                    biome == BiomeId::VolcanicWasteland || biome == BiomeId::GeothermalSprings ||
+                                    biome == BiomeId::GlacierIceSheet);
 
             LodSample s{};
             s.surfaceY = sy;
@@ -435,11 +470,70 @@ void TerrainGenerator::sampleLodGrid(
             s.canGrowTree = (!ws.hasWater && !steepCliff && !isDryArid && !rv.inSulfideRim &&
                              !rv.inRavine && !rv.inSinkhole &&
                              biome != BiomeId::SnowPeaks && biome != BiomeId::Ocean &&
-                             biome != BiomeId::DeepOcean && biome != BiomeId::Beach && biome != BiomeId::Lake &&
+                             biome != BiomeId::DeepOcean && biome != BiomeId::CoralReef &&
+                             biome != BiomeId::FrozenOcean && biome != BiomeId::Beach &&
+                             biome != BiomeId::Lake &&
                              sy > config_.seaLevelY) ? 1U : 0U;
 
             const glm::vec3 grassCol = SurfaceColumn::computeContinuousGrassTint(
                 cs.temp01, cs.moist01, cs.weirdness, cs.forest01, effH);
+
+            auto resolveBiomeLodColor = [&](BiomeId b) -> std::pair<glm::vec3, glm::vec3> {
+                if (b == BiomeId::Beach) {
+                    if (cs.temp01 < 0.32f) return {glm::vec3{0.50f, 0.50f, 0.49f}, glm::vec3{0.42f, 0.42f, 0.41f}};
+                    if (cs.temp01 > 0.56f && cs.moist01 < 0.34f) return {glm::vec3{0.74f, 0.46f, 0.30f}, glm::vec3{0.62f, 0.38f, 0.24f}};
+                    return {glm::vec3{0.82f, 0.76f, 0.58f}, glm::vec3{0.70f, 0.64f, 0.48f}};
+                }
+                if (b == BiomeId::Badlands || cs.canyonWeight > 0.45f) {
+                    const i32 foldOff = static_cast<i32>(noise_->strataFold.GetNoise(wx, wz) * 14.0f);
+                    const i32 band = (((sy + foldOff) % 14) + 14) % 14;
+                    if (band < 4) return {glm::vec3{0.66f, 0.36f, 0.24f}, glm::vec3{0.58f, 0.30f, 0.20f}};
+                    if (band < 8) return {glm::vec3{0.80f, 0.58f, 0.30f}, glm::vec3{0.68f, 0.48f, 0.24f}};
+                    if (band < 11) return {glm::vec3{0.74f, 0.50f, 0.30f}, glm::vec3{0.64f, 0.42f, 0.24f}};
+                    return {glm::vec3{0.56f, 0.28f, 0.20f}, glm::vec3{0.48f, 0.23f, 0.17f}};
+                }
+                if (b == BiomeId::SaltFlats) return {glm::vec3{0.91f, 0.90f, 0.87f}, glm::vec3{0.80f, 0.78f, 0.74f}};
+                if (b == BiomeId::RedDesert) {
+                    return {steepCliff ? glm::vec3{0.64f, 0.32f, 0.20f} : glm::vec3{0.76f, 0.38f, 0.24f}, glm::vec3{0.58f, 0.28f, 0.18f}};
+                }
+                if (b == BiomeId::DesertOasis) return {glm::vec3{0.26f, 0.56f, 0.24f}, glm::vec3{0.72f, 0.64f, 0.44f}};
+                if (b == BiomeId::VolcanicWasteland) return {glm::vec3{0.20f, 0.19f, 0.21f}, glm::vec3{0.15f, 0.14f, 0.16f}};
+                if (b == BiomeId::GeothermalSprings) return {glm::vec3{0.72f, 0.65f, 0.48f}, glm::vec3{0.58f, 0.49f, 0.36f}};
+                if (b == BiomeId::GlacierIceSheet) return {glm::vec3{0.68f, 0.84f, 0.94f}, glm::vec3{0.48f, 0.68f, 0.82f}};
+                if (b == BiomeId::PolarTundra) return {glm::vec3{0.62f, 0.66f, 0.64f}, glm::vec3{0.42f, 0.44f, 0.44f}};
+                if (b == BiomeId::ChalkCliffs) return {steepCliff ? glm::vec3{0.88f, 0.87f, 0.82f} : grassCol * 0.78f, glm::vec3{0.84f, 0.83f, 0.78f}};
+                if (b == BiomeId::KarstPeaks) return {steepCliff ? glm::vec3{0.58f, 0.58f, 0.54f} : glm::vec3{0.22f, 0.48f, 0.24f}, glm::vec3{0.48f, 0.48f, 0.45f}};
+                if (b == BiomeId::MangroveSwamp) return {glm::vec3{0.24f, 0.28f, 0.20f}, glm::vec3{0.22f, 0.19f, 0.16f}};
+                if (b == BiomeId::Desert) {
+                    return {steepCliff ? glm::vec3{0.74f, 0.65f, 0.48f} : glm::vec3{0.80f, 0.73f, 0.54f},
+                            steepCliff ? glm::vec3{0.64f, 0.56f, 0.40f} : glm::vec3{0.70f, 0.63f, 0.45f}};
+                }
+                if (b == BiomeId::RockyCoast) return {steepCliff ? glm::vec3{0.28f, 0.30f, 0.33f} : grassCol * 0.70f, glm::vec3{0.24f, 0.26f, 0.29f}};
+                if (b == BiomeId::SnowPeaks) {
+                    if (slope > 0.92f) {
+                        return {(sy >= 155) ? glm::vec3{0.60f, 0.74f, 0.84f} : glm::vec3{0.46f, 0.44f, 0.43f}, glm::vec3{0.36f, 0.35f, 0.36f}};
+                    }
+                    return {glm::vec3{0.86f, 0.89f, 0.93f}, glm::vec3{0.52f, 0.52f, 0.54f}};
+                }
+                if (steepCliff) {
+                    if (cs.karstWeight > 0.35f || b == BiomeId::Meadow ||
+                        b == BiomeId::FlowerValley || b == BiomeId::TemperateForest) {
+                        return {glm::vec3{0.62f, 0.61f, 0.57f}, glm::vec3{0.52f, 0.51f, 0.47f}};
+                    }
+                    if (b == BiomeId::HighlandMoor || b == BiomeId::AlpineTundra) {
+                        return {glm::vec3{0.56f, 0.51f, 0.48f}, glm::vec3{0.46f, 0.42f, 0.40f}};
+                    }
+                    if (b == BiomeId::RedwoodForest || b == BiomeId::Taiga) {
+                        return {glm::vec3{0.34f, 0.40f, 0.32f}, glm::vec3{0.30f, 0.34f, 0.29f}};
+                    }
+                    return {glm::vec3{0.44f, 0.42f, 0.40f}, glm::vec3{0.36f, 0.34f, 0.33f}};
+                }
+                if (b == BiomeId::HighlandMoor) return {glm::vec3{0.42f, 0.43f, 0.29f}, glm::vec3{0.44f, 0.38f, 0.33f}};
+                if (b == BiomeId::Swamp) {
+                    return {(sy <= config_.seaLevelY + 2) ? glm::vec3{0.26f, 0.24f, 0.21f} : grassCol * 0.72f, glm::vec3{0.25f, 0.22f, 0.19f}};
+                }
+                return {grassCol * 0.74f, glm::vec3{0.40f, 0.32f, 0.24f}};
+            };
 
             if (ws.hasWater) {
                 const glm::vec3 waterCol = SurfaceColumn::computeContinuousWaterTint(
@@ -463,80 +557,32 @@ void TerrainGenerator::sampleLodGrid(
             } else if (rv.inSinkhole || (cs.chalkWeight > 0.35f && steepCliff)) {
                 s.topColor = glm::vec3{0.84f, 0.83f, 0.78f}; // White Chalk cliffs / cenotes
                 s.sideColor = glm::vec3{0.74f, 0.73f, 0.68f};
-            } else if (cs.volcanicWeight > 0.40f && (steepCliff || sy > 52)) {
-                s.topColor = glm::vec3{0.24f, 0.24f, 0.26f}; // Dark Volcanic Basalt
-                s.sideColor = glm::vec3{0.19f, 0.19f, 0.21f};
             } else if (rv.inRavine || ws.gorgeWallFactor > 0.35f) {
                 s.topColor = glm::vec3{0.34f, 0.36f, 0.40f};
                 s.sideColor = glm::vec3{0.28f, 0.29f, 0.32f};
             } else if (ws.pointBarFactor > 0.40f) {
                 s.topColor = glm::vec3{0.70f, 0.66f, 0.54f};
                 s.sideColor = glm::vec3{0.58f, 0.54f, 0.44f};
-            } else if (biome == BiomeId::Beach) {
-                if (cs.temp01 < 0.32f) {
-                    s.topColor = glm::vec3{0.50f, 0.50f, 0.49f};
-                    s.sideColor = glm::vec3{0.42f, 0.42f, 0.41f};
-                } else if (cs.temp01 > 0.56f && cs.moist01 < 0.34f) {
-                    s.topColor = glm::vec3{0.74f, 0.46f, 0.30f};
-                    s.sideColor = glm::vec3{0.62f, 0.38f, 0.24f};
-                } else {
-                    s.topColor = glm::vec3{0.82f, 0.76f, 0.58f};
-                    s.sideColor = glm::vec3{0.70f, 0.64f, 0.48f};
-                }
-            } else if (biome == BiomeId::Badlands || cs.canyonWeight > 0.45f) {
-                const i32 foldOff = static_cast<i32>(noise_->strataFold.GetNoise(wx, wz) * 14.0f);
-                const i32 band = (((sy + foldOff) % 14) + 14) % 14;
-                if (band < 4) {
-                    s.topColor = glm::vec3{0.66f, 0.36f, 0.24f};
-                    s.sideColor = glm::vec3{0.58f, 0.30f, 0.20f};
-                } else if (band < 8) {
-                    s.topColor = glm::vec3{0.80f, 0.58f, 0.30f};
-                    s.sideColor = glm::vec3{0.68f, 0.48f, 0.24f};
-                } else if (band < 11) {
-                    s.topColor = glm::vec3{0.74f, 0.50f, 0.30f};
-                    s.sideColor = glm::vec3{0.64f, 0.42f, 0.24f};
-                } else {
-                    s.topColor = glm::vec3{0.56f, 0.28f, 0.20f};
-                    s.sideColor = glm::vec3{0.48f, 0.23f, 0.17f};
-                }
-            } else if (biome == BiomeId::Desert) {
-                s.topColor = steepCliff ? glm::vec3{0.74f, 0.65f, 0.48f} : glm::vec3{0.80f, 0.73f, 0.54f};
-                s.sideColor = steepCliff ? glm::vec3{0.64f, 0.56f, 0.40f} : glm::vec3{0.70f, 0.63f, 0.45f};
-            } else if (biome == BiomeId::RockyCoast) {
-                s.topColor = steepCliff ? glm::vec3{0.28f, 0.30f, 0.33f} : grassCol * 0.70f;
-                s.sideColor = glm::vec3{0.24f, 0.26f, 0.29f};
-            } else if (biome == BiomeId::SnowPeaks) {
-                if (slope > 0.92f) {
-                    s.topColor = (sy >= 155) ? glm::vec3{0.60f, 0.74f, 0.84f} : glm::vec3{0.46f, 0.44f, 0.43f};
-                    s.sideColor = glm::vec3{0.36f, 0.35f, 0.36f};
-                } else {
-                    s.topColor = glm::vec3{0.86f, 0.89f, 0.93f};
-                    s.sideColor = glm::vec3{0.52f, 0.52f, 0.54f};
-                }
-            } else if (steepCliff) {
-                if (cs.karstWeight > 0.35f || biome == BiomeId::Meadow ||
-                    biome == BiomeId::FlowerValley || biome == BiomeId::TemperateForest) {
-                    s.topColor = glm::vec3{0.62f, 0.61f, 0.57f};
-                    s.sideColor = glm::vec3{0.52f, 0.51f, 0.47f};
-                } else if (biome == BiomeId::HighlandMoor || biome == BiomeId::AlpineTundra) {
-                    s.topColor = glm::vec3{0.56f, 0.51f, 0.48f};
-                    s.sideColor = glm::vec3{0.46f, 0.42f, 0.40f};
-                } else if (biome == BiomeId::RedwoodForest || biome == BiomeId::Taiga) {
-                    s.topColor = glm::vec3{0.34f, 0.40f, 0.32f};
-                    s.sideColor = glm::vec3{0.30f, 0.34f, 0.29f};
-                } else {
-                    s.topColor = glm::vec3{0.44f, 0.42f, 0.40f};
-                    s.sideColor = glm::vec3{0.36f, 0.34f, 0.33f};
-                }
-            } else if (biome == BiomeId::HighlandMoor) {
-                s.topColor = glm::vec3{0.42f, 0.43f, 0.29f};
-                s.sideColor = glm::vec3{0.44f, 0.38f, 0.33f};
-            } else if (biome == BiomeId::Swamp) {
-                s.topColor = (sy <= config_.seaLevelY + 2) ? glm::vec3{0.26f, 0.24f, 0.21f} : grassCol * 0.72f;
-                s.sideColor = glm::vec3{0.25f, 0.22f, 0.19f};
             } else {
-                s.topColor = grassCol * 0.74f;
-                s.sideColor = glm::vec3{0.40f, 0.32f, 0.24f};
+                // Soft Ecotone Color Blending between Primary & Secondary Biomes (ZERO knife-edge LOD/Map seams!)
+                auto [tCol, sCol] = resolveBiomeLodColor(biome);
+                if (cs.ecotoneBlend01 > 0.01f && cs.secondaryBiome != biome) {
+                    const auto [tCol2, sCol2] = resolveBiomeLodColor(cs.secondaryBiome);
+                    tCol = tCol + (tCol2 - tCol) * cs.ecotoneBlend01;
+                    sCol = sCol + (sCol2 - sCol) * cs.ecotoneBlend01;
+                }
+                // Smooth ash-fall & scorched basalt transition wrapping volcanic flanks organically into neighboring land
+                const f32 ashMix = smoothstepF(0.10f, 0.78f, cs.scorchFactor01) * 0.65f;
+                if (ashMix > 0.005f && biome != BiomeId::VolcanicWasteland && biome != BiomeId::GeothermalSprings) {
+                    tCol = tCol + (glm::vec3{0.23f, 0.22f, 0.23f} - tCol) * ashMix;
+                    sCol = sCol + (glm::vec3{0.18f, 0.17f, 0.19f} - sCol) * ashMix;
+                }
+                // Softly suppress distant LOD trees across scorched volcanic aprons too!
+                if (cs.scorchFactor01 > 0.42f) {
+                    s.canGrowTree = 0U;
+                }
+                s.topColor = tCol;
+                s.sideColor = sCol;
             }
             outSamples[static_cast<std::size_t>(gx + gz * gridCount)] = s;
         }
@@ -564,6 +610,9 @@ SurfaceColumn TerrainGenerator::generateSurfaceColumn(ColumnCoord coord) const {
         col.weirdness.fill(0.0f);
         col.forestDensity.fill(0.0f);
         col.biome.fill(BiomeId::Meadow);
+        col.secondaryBiome.fill(BiomeId::Meadow);
+        col.ecotoneBlend.fill(0.0f);
+        col.scorchFactor.fill(0.0f);
         col.surfaceBlock.fill(BlockId::Grass);
         col.hasWater.fill(0U);
         col.isRiverBed.fill(0U);
@@ -696,7 +745,8 @@ SurfaceColumn TerrainGenerator::generateSurfaceColumn(ColumnCoord coord) const {
             const f32 aspectZ = (slope > 0.05f) ? (-dz / std::sqrt(dx * dx + dz * dz + 1.0f)) : 0.0f;
 
             BiomeId biome = cs.primaryBiome;
-            if (!ws.hasWater && (biome == BiomeId::Ocean || biome == BiomeId::DeepOcean)) {
+            if (!ws.hasWater && (biome == BiomeId::Ocean || biome == BiomeId::DeepOcean ||
+                                 biome == BiomeId::CoralReef || biome == BiomeId::FrozenOcean)) {
                 biome = (cs.temp01 < 0.32f && slope > 0.72f) ? BiomeId::RockyCoast : BiomeId::Beach;
             }
             col.surfaceY[idx] = sy;
@@ -713,6 +763,9 @@ SurfaceColumn TerrainGenerator::generateSurfaceColumn(ColumnCoord coord) const {
                 ? 0.0f
                 : cs.forest01;
             col.biome[idx] = biome;
+            col.secondaryBiome[idx] = cs.secondaryBiome;
+            col.ecotoneBlend[idx] = cs.ecotoneBlend01;
+            col.scorchFactor[idx] = cs.scorchFactor01;
             col.hasWater[idx] = ws.hasWater ? 1U : 0U;
             col.isRiverBed[idx] = (ws.isRiver || ws.bankBlend > 0.45f) ? 1U : 0U;
             col.isRiverBrook[idx] = ws.isStream ? 1U : 0U;
@@ -733,6 +786,16 @@ SurfaceColumn TerrainGenerator::generateSurfaceColumn(ColumnCoord coord) const {
             const bool isRiverB = (col.isRiverBed[idx] != 0U);
             const bool isSteep = (slope > 0.92f) || (ws.gorgeWallFactor > 0.35f);
             const f32 bJit = noise_->detail.GetNoise(wx * 2.2f, wz * 2.2f);
+            // Coherent organic multi-scale dither across the 70-120m ecotone zone (matches generateChunk 1:1!)
+            const f32 ecotoneDither = std::clamp(
+                0.5f + 0.38f * noise_->detail.GetNoise(wx * 0.65f + 3.1f, wz * 0.65f - 7.7f)
+                     + 0.16f * (static_cast<f32>(pHash) / 100.0f - 0.5f),
+                0.02f, 0.98f);
+            const BiomeId matBiome = (!ws.hasWater && cs.ecotoneBlend01 > 0.02f &&
+                                      cs.secondaryBiome != biome && ecotoneDither < cs.ecotoneBlend01)
+                ? cs.secondaryBiome
+                : biome;
+            const f32 ashFallProb = smoothstepF(0.18f, 0.72f, cs.scorchFactor01) * 0.78f;
             BlockId topId = BlockId::Grass;
             if (rv.inSulfideRim || rv.inSulfidePool || ws.poolType == WaterPoolType::SulfideAcid) {
                 topId = (ws.poolType == WaterPoolType::SulfideAcid || rv.acidRimFactor01 > 0.68f)
@@ -746,24 +809,50 @@ SurfaceColumn TerrainGenerator::generateSurfaceColumn(ColumnCoord coord) const {
                 topId = ws.hasWater ? BlockId::WetMossyCobble : BlockId::Slate;
             } else if (ws.hasWater) {
                 if (biome == BiomeId::DeepOcean) topId = BlockId::Basalt;
+                else if (biome == BiomeId::CoralReef) topId = BlockId::Sand;
+                else if (biome == BiomeId::FrozenOcean) topId = (pHash < 55U) ? BlockId::Gravel : BlockId::Slate;
+                else if (biome == BiomeId::MangroveSwamp || biome == BiomeId::Swamp) topId = BlockId::Mud;
+                else if (biome == BiomeId::GeothermalSprings) topId = BlockId::Travertine;
                 else if (ws.isPlungePool) topId = BlockId::WetMossyCobble;
                 else if (ws.isStream) topId = BlockId::RiverPebbles;
                 else if (ws.pointBarFactor > 0.35f) topId = (pHash < 58U) ? BlockId::RiverPebbles : BlockId::Sand;
-                else if (biome == BiomeId::Swamp) topId = BlockId::Mud;
-                else if (biome == BiomeId::Desert) topId = BlockId::Sand;
+                else if (biome == BiomeId::Desert || biome == BiomeId::DesertOasis) topId = BlockId::Sand;
+                else if (biome == BiomeId::RedDesert) topId = BlockId::RedSand;
                 else if (slope > 0.70f) topId = BlockId::RiverPebbles;
                 else if (biome == BiomeId::Ocean) topId = (ws.depth < 12.0f) ? BlockId::Sand : BlockId::Gravel;
                 else if (biome == BiomeId::Lake || isRiverB) topId = (pHash < 42U) ? BlockId::RiverPebbles : ((pHash < 74U) ? BlockId::AlluvialSilt : BlockId::Clay);
                 else topId = BlockId::RiverPebbles;
-            } else if (biome == BiomeId::Beach) {
+            } else if (matBiome == BiomeId::SaltFlats) {
+                topId = BlockId::SaltCrust;
+            } else if (matBiome == BiomeId::VolcanicWasteland) {
+                topId = isSteep ? BlockId::Basalt : ((pHash < 58U) ? BlockId::VolcanicAsh : BlockId::BasaltScoria);
+            } else if (matBiome == BiomeId::GeothermalSprings) {
+                topId = (pHash < 68U) ? BlockId::Travertine : ((pHash < 86U) ? BlockId::SulfurCrust : BlockId::BasaltScoria);
+            } else if (ashFallProb > 0.04f && ecotoneDither < ashFallProb) {
+                topId = (pHash < 52U) ? BlockId::VolcanicAsh : ((pHash < 82U) ? BlockId::BasaltScoria : BlockId::DryDirt);
+            } else if (matBiome == BiomeId::GlacierIceSheet) {
+                topId = (slope > 0.58f || pHash < 54U) ? BlockId::PackedGlacierIce : ((pHash < 78U) ? BlockId::Ice : BlockId::Snow);
+            } else if (matBiome == BiomeId::PolarTundra) {
+                topId = (pHash < 42U) ? BlockId::Snow : ((pHash < 74U) ? BlockId::HeatherGrass : BlockId::Gravel);
+            } else if (matBiome == BiomeId::RedDesert) {
+                topId = isSteep ? BlockId::RedSandstone : BlockId::RedSand;
+            } else if (matBiome == BiomeId::DesertOasis) {
+                topId = (pHash < 76U) ? BlockId::Grass : BlockId::Sand;
+            } else if (matBiome == BiomeId::ChalkCliffs) {
+                topId = (isSteep || slope > 0.55f) ? BlockId::Chalk : BlockId::Grass;
+            } else if (matBiome == BiomeId::KarstPeaks) {
+                topId = (isSteep || slope > 0.72f) ? BlockId::Limestone : BlockId::Grass;
+            } else if (matBiome == BiomeId::MangroveSwamp) {
+                topId = (pHash < 68U) ? BlockId::Mud : BlockId::Clay;
+            } else if (matBiome == BiomeId::Beach) {
                 topId = (cs.temp01 < 0.32f) ? BlockId::RiverPebbles : BlockId::Sand;
-            } else if (biome == BiomeId::Badlands || cs.canyonWeight > 0.45f) {
+            } else if (matBiome == BiomeId::Badlands || cs.canyonWeight > 0.45f) {
                 topId = BlockId::Terracotta;
-            } else if (biome == BiomeId::Desert) {
+            } else if (matBiome == BiomeId::Desert) {
                 topId = isSteep ? BlockId::Sandstone : BlockId::Sand;
-            } else if (biome == BiomeId::RockyCoast) {
+            } else if (matBiome == BiomeId::RockyCoast) {
                 topId = (!isSteep && slope < 0.58f && sy > config_.seaLevelY + 6 && pHash >= 30U) ? BlockId::Grass : BlockId::Basalt;
-            } else if (biome == BiomeId::SnowPeaks) {
+            } else if (matBiome == BiomeId::SnowPeaks) {
                 topId = (slope < (0.88f - curvature * 0.35f + bJit * 0.14f)) ? BlockId::Snow : BlockId::Slate;
             } else if (isSteep) {
                 topId = (cs.karstWeight > 0.40f) ? BlockId::Limestone : BlockId::Slate;
@@ -919,7 +1008,10 @@ std::shared_ptr<const Chunk> TerrainGenerator::generateCubicChunk(
             const f32 slope = column.slope[cIdx];
             const f32 curv = column.curvature[cIdx];
             const f32 fDens = column.forestDensity[cIdx];
-            const BiomeId biome = column.biome[cIdx];
+            const BiomeId primaryBiomeCol = column.biome[cIdx];
+            const BiomeId secBiomeCol = column.secondaryBiome[cIdx];
+            const f32 ecotoneBlendCol = column.ecotoneBlend[cIdx];
+            const f32 scorchCol = column.scorchFactor[cIdx];
 
             const bool submerged = (column.hasWater[cIdx] != 0U);
             const bool riverBed = (column.isRiverBed[cIdx] != 0U);
@@ -960,6 +1052,21 @@ std::shared_ptr<const Chunk> TerrainGenerator::generateCubicChunk(
             const i32 effectiveTopY = (isRavineOrSink && rv.hasNaturalBridge)
                 ? std::max(surfY, static_cast<i32>(std::floor(rv.bridgeTopY)))
                 : surfY;
+            // Floating Arctic Pack-Ice Floes & Miniature Icebergs on FrozenOcean!
+            if (primaryBiomeCol == BiomeId::FrozenOcean && submerged && column.waterDepth[cIdx] > 1.5f) {
+                const f32 floeN = noise_->detail.GetNoise(wxF * 0.55f + 19.3f, wzF * 0.55f - 11.7f);
+                if (floeN > 0.14f) {
+                    const i32 iceTopY = config_.seaLevelY + ((floeN > 0.44f) ? static_cast<i32>((floeN - 0.42f) * 10.0f) : 0);
+                    const i32 iceBotY = config_.seaLevelY - ((floeN > 0.44f) ? 2 : 0);
+                    for (i32 wyIce = std::max(baseY, iceBotY); wyIce <= std::min(baseY + kChunkSize - 1, iceTopY); ++wyIce) {
+                        const BlockId iceBlk = (wyIce == iceTopY && floeN > 0.50f)
+                            ? BlockId::Snow
+                            : ((floeN > 0.34f) ? BlockId::PackedGlacierIce : BlockId::Ice);
+                        chunk->set(lx, wyIce - baseY, lz, iceBlk);
+                    }
+                }
+            }
+
             const i32 maxLocalY = std::min(kChunkSize - 1, effectiveTopY - baseY);
             if (maxLocalY < 0) {
                 continue;
@@ -970,6 +1077,17 @@ std::shared_ptr<const Chunk> TerrainGenerator::generateCubicChunk(
             const f32 borderJitter = noise_->detail.GetNoise(wxF * 2.2f, wzF * 2.2f);
             const i32 foldShift = static_cast<i32>(noise_->strataFold.GetNoise(wxF, wzF) * 14.0f);
             const u32 patchHash = static_cast<u32>((wxI * 73856093) ^ (wzI * 19349663)) % 100U;
+            // Coherent organic multi-scale ecotone dither (matches generateSurfaceColumn 1:1!)
+            const f32 ecotoneDither = std::clamp(
+                0.5f + 0.38f * noise_->detail.GetNoise(wxF * 0.65f + 3.1f, wzF * 0.65f - 7.7f)
+                     + 0.16f * (static_cast<f32>(patchHash) / 100.0f - 0.5f),
+                0.02f, 0.98f);
+            const BiomeId biome = (!submerged && ecotoneBlendCol > 0.02f &&
+                                   secBiomeCol != primaryBiomeCol && ecotoneDither < ecotoneBlendCol)
+                ? secBiomeCol
+                : primaryBiomeCol;
+            const f32 ashFallProb = smoothstepF(0.18f, 0.72f, scorchCol) * 0.78f;
+            const bool ashDustedSurface = (!submerged && ashFallProb > 0.04f && ecotoneDither < ashFallProb);
 
             for (i32 ly = 0; ly <= maxLocalY; ++ly) {
                 const i32 wy = baseY + ly;
@@ -1109,6 +1227,62 @@ std::shared_ptr<const Chunk> TerrainGenerator::generateCubicChunk(
                         else if (band < 12) id = BlockId::Sandstone;
                         else id = BlockId::Shale;
                     }
+                } else if (biome == BiomeId::SaltFlats) {
+                    id = (depth <= 2) ? BlockId::SaltCrust : ((depth <= 6) ? BlockId::Clay : BlockId::Stone);
+                } else if (biome == BiomeId::VolcanicWasteland) {
+                    if (depth == 0 && !steepCliff) {
+                        id = (patchHash < 58U) ? BlockId::VolcanicAsh : BlockId::BasaltScoria;
+                    } else if (depth <= 3) {
+                        id = (patchHash < 55U) ? BlockId::BasaltScoria : BlockId::Basalt;
+                    } else {
+                        id = BlockId::Basalt;
+                    }
+                } else if (biome == BiomeId::GeothermalSprings) {
+                    if (depth <= 2) {
+                        id = (patchHash < 72U) ? BlockId::Travertine : ((patchHash < 88U) ? BlockId::SulfurCrust : BlockId::BasaltScoria);
+                    } else {
+                        id = BlockId::Basalt;
+                    }
+                } else if (ashDustedSurface && depth <= 2) {
+                    id = (depth == 0)
+                        ? ((patchHash < 52U) ? BlockId::VolcanicAsh : ((patchHash < 82U) ? BlockId::BasaltScoria : BlockId::DryDirt))
+                        : ((patchHash < 65U) ? BlockId::BasaltScoria : BlockId::Basalt);
+                } else if (biome == BiomeId::GlacierIceSheet) {
+                    if (depth == 0 && slope <= 0.58f && patchHash >= 78U) {
+                        id = BlockId::Snow;
+                    } else if (depth <= 8) {
+                        id = ((strataY & 3) == 0) ? BlockId::Ice : BlockId::PackedGlacierIce;
+                    } else {
+                        id = BlockId::Slate;
+                    }
+                } else if (biome == BiomeId::PolarTundra) {
+                    if (depth == 0 && !steepCliff) {
+                        id = (patchHash < 42U) ? BlockId::Snow : ((patchHash < 74U) ? BlockId::HeatherGrass : BlockId::Gravel);
+                    } else if (depth <= 3) {
+                        id = BlockId::Gravel;
+                    } else {
+                        id = BlockId::Slate;
+                    }
+                } else if (biome == BiomeId::RedDesert) {
+                    if (steepCliff || isOverhangRock) {
+                        id = (depth <= 7) ? BlockId::RedSandstone : BlockId::Stone;
+                    } else if (depth <= 3) {
+                        id = BlockId::RedSand;
+                    } else if (depth <= 10) {
+                        id = BlockId::RedSandstone;
+                    } else {
+                        id = BlockId::Stone;
+                    }
+                } else if (biome == BiomeId::DesertOasis) {
+                    id = (depth == 0) ? ((patchHash < 76U) ? BlockId::Grass : BlockId::Sand)
+                                      : ((depth <= 3) ? BlockId::Dirt : BlockId::Sandstone);
+                } else if (biome == BiomeId::ChalkCliffs) {
+                    id = (depth == 0 && !steepCliff && slope <= 0.55f) ? BlockId::Grass
+                                                                      : ((depth <= 14) ? BlockId::Chalk : BlockId::Limestone);
+                } else if (biome == BiomeId::KarstPeaks) {
+                    id = (depth == 0 && !steepCliff && slope <= 0.72f) ? BlockId::Grass : BlockId::Limestone;
+                } else if (biome == BiomeId::MangroveSwamp) {
+                    id = (depth <= 1) ? BlockId::Mud : ((depth <= 4) ? BlockId::Clay : BlockId::Stone);
                 } else if (biome == BiomeId::Desert) {
                     if (steepCliff || isOverhangRock) {
                         id = (depth <= 7) ? BlockId::Sandstone : BlockId::Stone;
@@ -1135,8 +1309,8 @@ std::shared_ptr<const Chunk> TerrainGenerator::generateCubicChunk(
                     }
                 } else if (biome == BiomeId::SnowPeaks) {
                     // Realistic slope- & curvature-driven snow retention + PackedGlacierIce cirques + natural dark alpine rock!
-                    // Uses broad geological rock masses (no horizontal zebra stripes on tall 350m+ cliffs!)
-                    const bool snowHolds = !isOverhangRock && (slope < (0.88f - curv * 0.35f + borderJitter * 0.14f));
+                    // Steep jagged arêtes & convex rock ribs shed snow, revealing dark Slate/Basalt/Granite mountain faces.
+                    const bool snowHolds = !isOverhangRock && (slope < (0.72f - curv * 0.42f + borderJitter * 0.14f));
                     const f32 rockMass = noise_->strataFold.GetNoise(wxF * 0.65f, static_cast<f32>(wy) * 0.35f, wzF * 0.65f);
                     if (!snowHolds) {
                         if (wy >= 175 && depth <= 4 && slope < 1.25f && rockMass > 0.28f) {

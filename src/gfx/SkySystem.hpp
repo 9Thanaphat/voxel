@@ -55,6 +55,9 @@ struct SkyFrameState {
 
     // Active seasonal simulation state (drives GPU foliage/grass/terrain/shadow shaders + HUD)
     SeasonFrameState season{};
+
+    // Dynamic weather state: x=cloudCover01, y=precipIntensity01, z=wetness01, w=thunderFlash01
+    glm::vec4 weatherParams{0.0f, 0.0f, 0.0f, 0.0f};
 };
 
 class SkyCycle {
@@ -78,7 +81,9 @@ public:
     [[nodiscard]] bool isPaused() const noexcept { return !autoTick_; }
     [[nodiscard]] f32 timeSec() const noexcept { return timeSec_; }
     [[nodiscard]] const SkyTimeSettings& settings() const noexcept { return settings_; }
-    [[nodiscard]] SkyFrameState evaluate(const SeasonFrameState& season = {}) const noexcept;
+    [[nodiscard]] SkyFrameState evaluate(
+        const SeasonFrameState& season = {},
+        const glm::vec4& weatherParams = glm::vec4{0.0f}) const noexcept;
 
 private:
     struct ColorStop {

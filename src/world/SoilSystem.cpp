@@ -115,7 +115,9 @@ SoilData SoilSystem::sampleNaturalSoil(
     i32 wz,
     BlockId blockId,
     BiomeId biome,
-    bool nearWater) noexcept {
+    bool nearWater,
+    f32 rainWetness01,
+    bool skyExposed) noexcept {
     const SoilBaseline base = baselineForBlock(blockId);
 
     f32 n = base.n;
@@ -127,26 +129,46 @@ SoilData SoilSystem::sampleNaturalSoil(
     // Regional biome ecological shift
     switch (biome) {
         case BiomeId::FlowerValley:
+        case BiomeId::CherryBlossomGrove:
             n += 8.0f; p += 7.0f; k += 5.0f; moist += 8.0f;
             break;
+        case BiomeId::TropicalRainforest:
+        case BiomeId::BambooForest:
+        case BiomeId::KarstPeaks:
+            n += 12.0f; p += 8.0f; k += 8.0f; ph -= 0.3f; moist += 22.0f;
+            break;
         case BiomeId::Swamp:
+        case BiomeId::MangroveSwamp:
             n += 10.0f; p += 5.0f; ph -= 0.4f; moist += 26.0f;
+            break;
+        case BiomeId::DesertOasis:
+            n += 10.0f; p += 8.0f; moist += 28.0f;
             break;
         case BiomeId::RedwoodForest:
         case BiomeId::Taiga:
+        case BiomeId::BirchForest:
             ph -= 0.35f; moist += 10.0f;
             break;
         case BiomeId::Desert:
+        case BiomeId::RedDesert:
         case BiomeId::Badlands:
+        case BiomeId::SaltFlats:
         case BiomeId::Beach:
             n -= 8.0f; p -= 4.0f; ph += 0.45f; moist -= 28.0f;
             break;
         case BiomeId::Savanna:
+        case BiomeId::MediterraneanChaparral:
+        case BiomeId::SteppePrairie:
             n -= 5.0f; ph += 0.25f; moist -= 18.0f;
             break;
         case BiomeId::HighlandMoor:
         case BiomeId::AlpineTundra:
+        case BiomeId::PolarTundra:
             n -= 6.0f; ph -= 0.45f; moist += 12.0f;
+            break;
+        case BiomeId::VolcanicWasteland:
+        case BiomeId::GeothermalSprings:
+            p += 12.0f; k += 14.0f; ph -= 0.65f; moist -= 10.0f;
             break;
         default:
             break;
@@ -158,6 +180,13 @@ SoilData SoilSystem::sampleNaturalSoil(
         p += 8.0f;
         k += 6.0f;
         moist += 32.0f;
+    }
+
+    // Live rain hydration on open-sky soil (sheltered indoor / cave soil stays dry!)
+    if (skyExposed && rainWetness01 > 0.005f &&
+        biome != BiomeId::Desert && biome != BiomeId::RedDesert &&
+        biome != BiomeId::Badlands && biome != BiomeId::SaltFlats) {
+        moist += 42.0f * std::clamp(rainWetness01, 0.0f, 1.0f);
     }
 
     // Coarse 8-block patch + fine per-block micro variation for natural soil heterogeneity
@@ -179,12 +208,19 @@ SoilData SoilSystem::getSoil(
     i32 wz,
     BlockId blockId,
     BiomeId biome,
-    bool nearWater) const noexcept {
+    bool nearWater,
+    bool skyExposed) const noexcept {
     const glm::ivec3 pos{wx, wy, wz};
     if (const auto it = overrides_.find(pos); it != overrides_.end()) {
-        return decode(it->second, true);
+        SoilData d = decode(it->second, true);
+        if (skyExposed && rainWetness01_ > 0.005f &&
+            biome != BiomeId::Desert && biome != BiomeId::Badlands) {
+            d.moisture = std::min(100.0f, d.moisture + 24.0f * rainWetness01_);
+            d.moistureLabel = moistureLabelFor(d.moisture);
+        }
+        return d;
     }
-    return sampleNaturalSoil(wx, wy, wz, blockId, biome, nearWater);
+    return sampleNaturalSoil(wx, wy, wz, blockId, biome, nearWater, rainWetness01_, skyExposed);
 }
 
 void SoilSystem::setSoil(const glm::ivec3& pos, f32 n, f32 p, f32 k, f32 ph, f32 moisture) {

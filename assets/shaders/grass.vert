@@ -59,18 +59,24 @@ void main() {
         (-s * a_Pos.x + c * a_Pos.z) * widthScale * distScale);
 
     // Real-time directional wind wave anchored at roots (a_Pos.y == 0), strongest at tips
+    // Precision-safe fixed-axis wrapped phase (zero whipping when windDir drifts at far world XZ!)
+    const float kTwoPi = 6.28318530718;
+    const vec2 kW0 = vec2( 0.8660,  0.5000);
+    const vec2 kW1 = vec2(-0.5000,  0.8660);
     vec2 windDir = (length(u_WindDirAndSpeed.xy) > 1e-4) ? normalize(u_WindDirAndSpeed.xy) : vec2(1.0, 0.0);
     vec2 windPerp = vec2(-windDir.y, windDir.x);
-    float windScale = clamp(u_WindDirAndSpeed.z / 8.5, 0.06, 2.5);
+    float windScale = clamp(u_WindDirAndSpeed.z / 8.5, 0.06, 2.3);
 
     float tipW = a_Pos.y * a_Pos.y;
-    float travelPhase = dot(basePos.xz, windDir) * 0.24 - u_TimeSec * 2.15 + phase;
-    float gust = 0.65 + 0.35 * sin(dot(basePos.xz, windDir) * 0.055 - u_TimeSec * 0.95);
-    float baseAmp = (0.07 + 0.075 * height) * windScale * gust * tipW * distScale;
+    float p0 = dot(basePos.xz, kW0);
+    float travelPhase = (p0 - 24.0 * floor(p0 / 24.0)) * (kTwoPi / 24.0) - mod(u_TimeSec * 1.95, kTwoPi) + phase;
+    float p1 = dot(basePos.xz, kW1);
+    float gust = 0.65 + 0.35 * sin((p1 - 76.0 * floor(p1 / 76.0)) * (kTwoPi / 76.0) - mod(u_TimeSec * 0.85, kTwoPi));
+    float baseAmp = (0.065 + 0.070 * height) * windScale * gust * tipW * distScale;
 
     float lean = baseAmp * 0.62;
     float osc = sin(travelPhase) * baseAmp;
-    float crossOsc = cos(travelPhase * 0.83) * baseAmp * 0.42;
+    float crossOsc = cos(travelPhase * 0.83) * baseAmp * 0.38;
     vec2 airBendXZ = windDir * (lean + osc) + windPerp * crossOsc;
 
     // Underwater & river-rooted flora sway modes via a_WaterFlow.z:
@@ -96,7 +102,8 @@ void main() {
 
         float worldY = basePos.y + a_Pos.y * height;
         float phaseJit = 0.25 * sin(phase);
-        float kPhase = dot(basePos.xz, flowDir) * 0.18 + worldY * 0.65 - u_TimeSec * (1.35 + min(effSpd, 1.8) * 0.70) + phaseJit;
+        float pk = dot(basePos.xz, kW0);
+        float kPhase = (pk - 34.0 * floor(pk / 34.0)) * (kTwoPi / 34.0) + worldY * 0.65 - mod(u_TimeSec * 1.85, kTwoPi) + phaseJit;
         float steadyLean = (0.30 + 0.28 * (1.0 - exp(-effSpd * 1.1))) * distScale;
         float swayA = sin(kPhase) * 0.22 * distScale;
         float swayB = cos(kPhase * 0.72 + 1.1) * 0.07 * distScale;
@@ -107,7 +114,8 @@ void main() {
             vec2 rawFlow = a_WaterFlow.xy;
             float flowSpd = length(rawFlow);
             vec2 flowDir = (flowSpd > 0.03) ? (rawFlow / flowSpd) : windDir;
-            float fanWave = 0.55 + 0.45 * sin(dot(basePos.xz, flowDir) * 0.25 - u_TimeSec * 1.45 + 0.20 * sin(phase));
+            float pf = dot(basePos.xz, kW0);
+            float fanWave = 0.55 + 0.45 * sin((pf - 25.0 * floor(pf / 25.0)) * (kTwoPi / 25.0) - mod(u_TimeSec * 1.45, kTwoPi) + 0.20 * sin(phase));
             bendXZ = flowDir * (0.065 * fanWave * tipW * distScale);
         } else {
             bendXZ = vec2(0.0);
@@ -131,13 +139,14 @@ void main() {
         // Coherent steady downstream drag lean (every plant streams cleanly in the same current direction!)
         float downstreamLean = (0.26 + 0.44 * height) * (1.0 - exp(-effSpd * 1.25)) * stalkCurve * distScale;
 
-        // Synchronized traveling current pulses (tiny per-plant phase jitter keeps whole meadow flowing together!)
+        // Synchronized traveling current pulses (constant frequency -> zero phase whip when wind changes!)
         float phaseJit = 0.22 * sin(phase);
-        float waveRate = 1.55 + effSpd * 1.75;
-        float cPhase = dot(basePos.xz, flowDir) * 0.34 - u_TimeSec * waveRate + phaseJit;
+        float pc = dot(basePos.xz, kW0);
+        float cPhase = (pc - 18.0 * floor(pc / 18.0)) * (kTwoPi / 18.0) - mod(u_TimeSec * 2.25, kTwoPi) + phaseJit;
         float frondWave = sin(cPhase - a_Pos.y * 2.2);
         float eddyWave = cos(cPhase * 0.78 + a_Pos.y * 1.6 + 1.1);
-        float surge = 0.78 + 0.22 * sin(dot(basePos.xz, flowDir) * 0.11 - u_TimeSec * (0.80 + effSpd * 0.45));
+        float ps = dot(basePos.xz, kW1);
+        float surge = 0.78 + 0.22 * sin((ps - 52.0 * floor(ps / 52.0)) * (kTwoPi / 52.0) - mod(u_TimeSec * 1.05, kTwoPi));
 
         float oscAmp = (0.075 + 0.115 * height) * flowNorm * surge * stalkCurve * distScale;
         vec2 waterBendXZ = flowDir * (downstreamLean + frondWave * oscAmp * 0.85)

@@ -18,24 +18,42 @@ struct BiomeClimateProfile {
 
 [[nodiscard]] constexpr BiomeClimateProfile climateForBiome(BiomeId biome) noexcept {
     switch (biome) {
-        case BiomeId::Desert:          return {31.0f, 13.0f};
-        case BiomeId::Badlands:        return {27.5f, 11.5f};
-        case BiomeId::Savanna:         return {25.0f,  9.0f};
-        case BiomeId::Swamp:           return {21.5f,  4.5f};
-        case BiomeId::FlowerValley:    return {19.5f,  6.5f};
-        case BiomeId::Meadow:          return {18.0f,  6.5f};
-        case BiomeId::TemperateForest: return {16.5f,  5.5f};
-        case BiomeId::AutumnForest:    return {12.5f,  6.0f};
-        case BiomeId::RedwoodForest:   return {13.5f,  4.5f};
-        case BiomeId::Ocean:           return {15.5f,  3.5f};
-        case BiomeId::DeepOcean:       return {13.5f,  2.5f};
-        case BiomeId::Beach:           return {19.0f,  4.5f};
-        case BiomeId::Lake:            return {16.0f,  4.0f};
-        case BiomeId::RockyCoast:      return {14.0f,  4.5f};
-        case BiomeId::HighlandMoor:    return {10.5f,  6.5f};
-        case BiomeId::Taiga:           return { 5.0f,  7.0f};
-        case BiomeId::AlpineTundra:    return {-2.0f,  8.0f};
-        case BiomeId::SnowPeaks:       return {-12.5f, 8.5f};
+        case BiomeId::Desert:                 return {31.0f, 13.0f};
+        case BiomeId::RedDesert:              return {33.5f, 13.5f};
+        case BiomeId::SaltFlats:              return {29.5f, 14.5f};
+        case BiomeId::DesertOasis:            return {26.5f,  9.0f};
+        case BiomeId::VolcanicWasteland:      return {30.0f,  7.5f};
+        case BiomeId::GeothermalSprings:      return {24.5f,  5.5f};
+        case BiomeId::TropicalRainforest:     return {28.5f,  4.0f};
+        case BiomeId::MangroveSwamp:          return {27.5f,  4.0f};
+        case BiomeId::CoralReef:              return {25.5f,  3.0f};
+        case BiomeId::BambooForest:           return {23.0f,  5.5f};
+        case BiomeId::Badlands:               return {27.5f, 11.5f};
+        case BiomeId::Savanna:                return {25.0f,  9.0f};
+        case BiomeId::MediterraneanChaparral: return {23.5f,  7.5f};
+        case BiomeId::Swamp:                  return {21.5f,  4.5f};
+        case BiomeId::KarstPeaks:             return {20.5f,  5.5f};
+        case BiomeId::FlowerValley:           return {19.5f,  6.5f};
+        case BiomeId::CherryBlossomGrove:     return {17.5f,  6.0f};
+        case BiomeId::Meadow:                 return {18.0f,  6.5f};
+        case BiomeId::SteppePrairie:          return {17.0f,  8.5f};
+        case BiomeId::TemperateForest:        return {16.5f,  5.5f};
+        case BiomeId::BirchForest:            return {13.5f,  6.0f};
+        case BiomeId::ChalkCliffs:            return {15.0f,  4.5f};
+        case BiomeId::AutumnForest:           return {12.5f,  6.0f};
+        case BiomeId::RedwoodForest:          return {13.5f,  4.5f};
+        case BiomeId::Ocean:                  return {15.5f,  3.5f};
+        case BiomeId::DeepOcean:              return {13.5f,  2.5f};
+        case BiomeId::Beach:                  return {19.0f,  4.5f};
+        case BiomeId::Lake:                   return {16.0f,  4.0f};
+        case BiomeId::RockyCoast:             return {14.0f,  4.5f};
+        case BiomeId::HighlandMoor:           return {10.5f,  6.5f};
+        case BiomeId::Taiga:                  return { 5.0f,  7.0f};
+        case BiomeId::AlpineTundra:           return {-2.0f,  8.0f};
+        case BiomeId::PolarTundra:            return {-6.5f,  6.5f};
+        case BiomeId::FrozenOcean:            return {-9.0f,  4.0f};
+        case BiomeId::SnowPeaks:              return {-12.5f, 8.5f};
+        case BiomeId::GlacierIceSheet:        return {-17.5f, 7.0f};
     }
     return {18.0f, 6.5f};
 }
@@ -74,8 +92,13 @@ f32 ThermoSystem::sampleAmbientTempC(
     const f32 diurnalWave = std::sin((timeOfDay01 - 0.104f) * kTwoPi);
     const f32 solarDirectBonus = std::max(0.0f, sunElev) * 2.2f;
 
-    // Tropical/arid deserts experience gentler seasonal cooling than temperate/boreal biomes
-    const f32 seasonLatScale = (biome == BiomeId::Desert || biome == BiomeId::Savanna) ? 0.55f : 1.0f;
+    // Tropical/geothermal/arid zones experience gentler seasonal swings than temperate/boreal biomes
+    const f32 seasonLatScale =
+        (biome == BiomeId::TropicalRainforest || biome == BiomeId::MangroveSwamp ||
+         biome == BiomeId::CoralReef || biome == BiomeId::GeothermalSprings)
+            ? 0.25f
+            : ((biome == BiomeId::Desert || biome == BiomeId::RedDesert ||
+                biome == BiomeId::SaltFlats || biome == BiomeId::Savanna) ? 0.55f : 1.0f);
     f32 outdoorTemp = prof.baseTempC + seasonTempOffsetC * seasonLatScale - lapseCooling +
                       diurnalWave * prof.diurnalAmpC + solarDirectBonus;
 

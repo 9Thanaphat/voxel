@@ -57,7 +57,11 @@ public:
     [[nodiscard]] DynamicWaterSample sampleWaterAt(const glm::vec3& pos) const noexcept;
 
     /// Builds a single GPU-ready `WaterMeshData` using the exact same `WaterVertex` format as Macro Water.
-    [[nodiscard]] WaterMeshData buildMesh(const SampleBlockFn& sampleBlock) const;
+    /// When `sampleMacroWater` is supplied, culls interior walls facing Macro Lakes/Rivers/Oceans and
+    /// stitches top surface heights flush with the macro water surface!
+    [[nodiscard]] WaterMeshData buildMesh(
+        const SampleBlockFn& sampleBlock,
+        const SampleMacroWaterFn& sampleMacroWater = {}) const;
 
 private:
     struct Ivec3Hash {
@@ -72,8 +76,9 @@ private:
     struct Cell {
         u8 level = 0U;          // 1..8 (8 = full block / falling waterfall / canal head)
         u16 canalDist = 65535U; // Distance in blocks from Macro Water feeder (enables damming & draining!)
-        bool falling = false;   // True when fed from directly above (renders waterfall foam!)
-        f32 macroSurfY = 0.0f;  // Reference surface Y for seamless height match with Ocean/River
+        bool falling = false;   // True when plunging through open air (renders waterfall foam!)
+        f32 macroSurfY = 0.0f;  // Reference surface Y for seamless height match with Ocean/River/Lake
+        WaterPoolType poolType = WaterPoolType::FreshWater;
     };
 
     void enqueue(const glm::ivec3& pos);

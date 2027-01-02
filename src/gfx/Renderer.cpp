@@ -1,10 +1,16 @@
-#include "gfx/Renderer.hpp"
+﻿#include "gfx/Renderer.hpp"
 
 #include "gfx/Shader.hpp"
 #include "gfx/TextureLoader.hpp"
+#include "gfx/UiGeometryBuilder.hpp"
+#if defined(VOXEL_HAS_VULKAN) && VOXEL_HAS_VULKAN
+#include "gfx/vk/VkContext.hpp"
+#include "gfx/vk/VkRenderer.hpp"
+#endif
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
+#include <SDL3/SDL.h>
 
 #include <algorithm>
 #include <array>
@@ -12,8 +18,10 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 
 namespace voxel {
@@ -341,490 +349,26 @@ u32 uploadInstances(InstancedTreeMesh& mesh, const std::vector<T>& data) {
     return static_cast<u32>(data.size());
 }
 
-/// Compact 5x7 pixel-art bitmap glyph rows (5 bits per row, MSB = left pixel).
-[[nodiscard]] std::array<u8, 7> glyph5x7(char rawCh) noexcept {
-    const char ch = static_cast<char>(std::toupper(static_cast<unsigned char>(rawCh)));
-    switch (ch) {
-        case '0': return {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E};
-        case '1': return {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E};
-        case '2': return {0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F};
-        case '3': return {0x1F, 0x02, 0x04, 0x06, 0x01, 0x11, 0x0E};
-        case '4': return {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02};
-        case '5': return {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E};
-        case '6': return {0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E};
-        case '7': return {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08};
-        case '8': return {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E};
-        case '9': return {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C};
-        case 'A': return {0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11};
-        case 'B': return {0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E};
-        case 'C': return {0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E};
-        case 'D': return {0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C};
-        case 'E': return {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F};
-        case 'F': return {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10};
-        case 'G': return {0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F};
-        case 'H': return {0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11};
-        case 'I': return {0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E};
-        case 'J': return {0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C};
-        case 'K': return {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11};
-        case 'L': return {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F};
-        case 'M': return {0x11, 0x1B, 0x15, 0x11, 0x11, 0x11, 0x11};
-        case 'N': return {0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11};
-        case 'O': return {0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E};
-        case 'P': return {0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10};
-        case 'Q': return {0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D};
-        case 'R': return {0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11};
-        case 'S': return {0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E};
-        case 'T': return {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04};
-        case 'U': return {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E};
-        case 'V': return {0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04};
-        case 'W': return {0x11, 0x11, 0x11, 0x11, 0x15, 0x1B, 0x11};
-        case 'X': return {0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11};
-        case 'Y': return {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04};
-        case 'Z': return {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F};
-        case '/': return {0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10};
-        case '-': return {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00};
-        case '.': return {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C};
-        case ',': return {0x00, 0x00, 0x00, 0x00, 0x04, 0x04, 0x08};
-        case ':': return {0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00};
-        case '%': return {0x19, 0x1A, 0x04, 0x04, 0x0B, 0x13, 0x00};
-        case '(': return {0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02};
-        case ')': return {0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08};
-        case '[': return {0x0E, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0E};
-        case ']': return {0x0E, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0E};
-        case '+': return {0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00};
-        case '|': return {0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04};
-        case '!': return {0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04};
-        case '?': return {0x0E, 0x11, 0x01, 0x06, 0x04, 0x00, 0x04};
-        case '&': return {0x0C, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0D};
-        case '_': return {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F};
-        default:  return {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
-    }
-}
-
-void pushUiRect(std::vector<UiVertex>& verts, f32 x, f32 y, f32 w, f32 h, const glm::vec4& color) {
-    const glm::vec2 p0{x, y};
-    const glm::vec2 p1{x + w, y};
-    const glm::vec2 p2{x + w, y + h};
-    const glm::vec2 p3{x, y + h};
-    verts.push_back(UiVertex{p0, color});
-    verts.push_back(UiVertex{p2, color});
-    verts.push_back(UiVertex{p1, color});
-    verts.push_back(UiVertex{p0, color});
-    verts.push_back(UiVertex{p3, color});
-    verts.push_back(UiVertex{p2, color});
-}
-
-void pushUiBorderRect(std::vector<UiVertex>& verts, f32 x, f32 y, f32 w, f32 h, f32 t, const glm::vec4& color) {
-    pushUiRect(verts, x, y, w, t, color);
-    pushUiRect(verts, x, y + h - t, w, t, color);
-    pushUiRect(verts, x, y + t, t, h - t * 2.0f, color);
-    pushUiRect(verts, x + w - t, y + t, t, h - t * 2.0f, color);
-}
-
-void pushUiText(
-    std::vector<UiVertex>& verts,
-    f32 x,
-    f32 y,
-    f32 pixelScale,
-    std::string_view text,
-    const glm::vec4& color) {
-    f32 cursorX = x;
-    const f32 advance = 6.0f * pixelScale;
-    for (const char ch : text) {
-        if (ch != ' ') {
-            const auto rows = glyph5x7(ch);
-            for (int r = 0; r < 7; ++r) {
-                const u8 bits = rows[static_cast<std::size_t>(r)];
-                if (bits == 0U) {
-                    continue;
-                }
-                // Merge horizontal lit pixel runs per scanline (~2.5x fewer UI vertices!)
-                int c = 0;
-                while (c < 5) {
-                    if ((bits & static_cast<u8>(1U << (4 - c))) == 0U) {
-                        ++c;
-                        continue;
-                    }
-                    const int runStart = c;
-                    while (c < 5 && (bits & static_cast<u8>(1U << (4 - c))) != 0U) {
-                        ++c;
-                    }
-                    pushUiRect(
-                        verts,
-                        cursorX + static_cast<f32>(runStart) * pixelScale,
-                        y + static_cast<f32>(r) * pixelScale,
-                        static_cast<f32>(c - runStart) * pixelScale,
-                        pixelScale,
-                        color);
-                }
-            }
-        }
-        cursorX += advance;
-    }
-}
-
-[[nodiscard]] f32 measureUiTextWidth(std::string_view text, f32 pixelScale) noexcept {
-    if (text.empty()) {
-        return 0.0f;
-    }
-    return static_cast<f32>(text.size()) * 6.0f * pixelScale - pixelScale;
-}
-
-/// Draws a crisp 2D monochrome directional arrow centered at `center` pointing in unit screen-space `dir`.
-void pushUiWindArrow(
-    std::vector<UiVertex>& verts,
-    const glm::vec2& center,
-    f32 radius,
-    glm::vec2 dir,
-    const glm::vec4& arrowColor,
-    const glm::vec4& ringColor) {
-    const f32 len = glm::length(dir);
-    if (len < 1e-4f) {
-        dir = glm::vec2{0.0f, -1.0f};
-    } else {
-        dir /= len;
-    }
-    const glm::vec2 perp{-dir.y, dir.x};
-
-    // Subtle monochrome compass frame around the arrow
-    const f32 boxHalf = radius + 2.0f;
-    pushUiBorderRect(verts, center.x - boxHalf, center.y - boxHalf, boxHalf * 2.0f, boxHalf * 2.0f, 1.0f, ringColor);
-
-    // Rotated arrow shaft (tail to neck)
-    const glm::vec2 tail = center - dir * (radius * 0.72f);
-    const glm::vec2 neck = center + dir * (radius * 0.16f);
-    const glm::vec2 halfW = perp * 1.35f;
-    const glm::vec2 s0 = tail - halfW;
-    const glm::vec2 s1 = tail + halfW;
-    const glm::vec2 s2 = neck + halfW;
-    const glm::vec2 s3 = neck - halfW;
-    verts.push_back(UiVertex{s0, arrowColor});
-    verts.push_back(UiVertex{s2, arrowColor});
-    verts.push_back(UiVertex{s1, arrowColor});
-    verts.push_back(UiVertex{s0, arrowColor});
-    verts.push_back(UiVertex{s3, arrowColor});
-    verts.push_back(UiVertex{s2, arrowColor});
-
-    // Crisp triangular arrowhead
-    const glm::vec2 tip = center + dir * (radius * 0.86f);
-    const glm::vec2 headBase = center + dir * (radius * 0.02f);
-    const glm::vec2 headL = headBase - perp * (radius * 0.56f);
-    const glm::vec2 headR = headBase + perp * (radius * 0.56f);
-    verts.push_back(UiVertex{tip, arrowColor});
-    verts.push_back(UiVertex{headL, arrowColor});
-    verts.push_back(UiVertex{headR, arrowColor});
-}
-
-struct BlockIconTiles {
-    i32 topTile = 3;
-    i32 sideTile = 3;
-    glm::vec3 topTint{1.0f};
-    glm::vec3 sideOverlayTint{1.0f};
-    bool hasGrassSideOverlay = false;
-};
-
-[[nodiscard]] BlockIconTiles iconTilesForBlock(BlockId rawId) noexcept {
-    switch (baseBlock(rawId)) {
-        case BlockId::Grass:           return {0, 1, {0.48f, 0.74f, 0.30f}, {0.48f, 0.74f, 0.30f}, true};
-        case BlockId::Dirt:            return {3, 3, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::Subsoil:         return {4, 4, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::Gravel:          return {5, 5, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::Sand:            return {6, 6, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::Stone:           return {7, 7, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::DeepStone:       return {8, 8, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::Snow:            return {9, 9, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::Clay:            return {10, 10, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::Podzol:          return {11, 3, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::ForestLitter:    return {12, 3, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::Mud:             return {13, 13, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::DryDirt:         return {14, 14, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::RedSand:         return {15, 15, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::Sandstone:       return {16, 16, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::RedSandstone:    return {17, 17, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::Terracotta:      return {18, 18, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::Limestone:       return {19, 19, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::MossyStone:      return {20, 20, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::Ice:             return {21, 21, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::OakLog:          return {22, 22, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::PineLog:         return {23, 23, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::BirchLog:        return {24, 24, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::OakLeaves:       return {25, 25, {0.36f, 0.62f, 0.25f}, {}, false};
-        case BlockId::PineLeaves:      return {26, 26, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::AutumnLeaves:    return {27, 27, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::Granite:         return {28, 28, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::Basalt:          return {29, 29, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::OchreTerracotta: return {30, 30, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::HeatherGrass:      return {31, 1, {1.0f, 1.0f, 1.0f}, {0.42f, 0.50f, 0.26f}, true};
-        case BlockId::StoneBrick:        return {32, 32, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::CrackedStoneBrick: return {33, 33, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::Farmland:          return {34, 3, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::OakPlanks:         return {35, 35, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::PinePlanks:        return {36, 36, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::MapleLog:          return {37, 37, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::SakuraLog:         return {38, 38, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::AcaciaLog:         return {39, 39, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::WillowLog:         return {40, 40, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::RedwoodLog:        return {41, 41, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::CypressLog:        return {42, 42, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::DeadwoodLog:       return {43, 43, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::Scaffold:          return {35, 22, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::CopperOre:         return {44, 44, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::RiverPebbles:      return {45, 45, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::AlluvialSilt:      return {46, 46, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::Slate:             return {47, 47, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::Shale:             return {48, 48, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::Chalk:             return {49, 49, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::Scree:             return {50, 50, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::PackedGlacierIce:  return {51, 51, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::WetMossyCobble:    return {52, 52, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::SulfurCrust:       return {53, 53, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::Travertine:        return {54, 54, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::BasaltScoria:      return {55, 55, {1.0f, 1.0f, 1.0f}, {}, false};
-        case BlockId::Air:             break;
-    }
-    return {3, 3, {1.0f, 1.0f, 1.0f}, {}, false};
-}
-
-void pushUiTexturedQuad(
-    std::vector<UiVertex>& verts,
-    const glm::vec2& p0,
-    const glm::vec2& p1,
-    const glm::vec2& p2,
-    const glm::vec2& p3,
-    const glm::vec2& uv0,
-    const glm::vec2& uv1,
-    const glm::vec2& uv2,
-    const glm::vec2& uv3,
-    const glm::vec4& color) {
-    verts.push_back(UiVertex{p0, color, uv0});
-    verts.push_back(UiVertex{p2, color, uv2});
-    verts.push_back(UiVertex{p1, color, uv1});
-    verts.push_back(UiVertex{p0, color, uv0});
-    verts.push_back(UiVertex{p3, color, uv3});
-    verts.push_back(UiVertex{p2, color, uv2});
-}
-
-void pushUiThickSegment(
-    std::vector<UiVertex>& verts,
-    const glm::vec2& a,
-    const glm::vec2& b,
-    f32 thickness,
-    const glm::vec4& color) {
-    const glm::vec2 diff = b - a;
-    const f32 len = std::sqrt(diff.x * diff.x + diff.y * diff.y);
-    if (len < 1e-4f) {
+#ifndef NDEBUG
+void GLAD_API_PTR glDebugCallback(
+    GLenum source,
+    GLenum type,
+    GLuint id,
+    GLenum severity,
+    GLsizei length,
+    const GLchar* message,
+    const void* userParam) {
+    (void)source;
+    (void)type;
+    (void)id;
+    (void)length;
+    (void)userParam;
+    if (severity == GL_DEBUG_SEVERITY_NOTIFICATION) {
         return;
     }
-    const glm::vec2 perp{-diff.y / len * (thickness * 0.5f), diff.x / len * (thickness * 0.5f)};
-    const glm::vec2 p0 = a - perp;
-    const glm::vec2 p1 = a + perp;
-    const glm::vec2 p2 = b + perp;
-    const glm::vec2 p3 = b - perp;
-    verts.push_back(UiVertex{p0, color});
-    verts.push_back(UiVertex{p2, color});
-    verts.push_back(UiVertex{p1, color});
-    verts.push_back(UiVertex{p0, color});
-    verts.push_back(UiVertex{p3, color});
-    verts.push_back(UiVertex{p2, color});
+    std::fprintf(stderr, "[GL DEBUG] %s\n", message);
 }
-
-void pushUiAnnularWedge(
-    std::vector<UiVertex>& verts,
-    const glm::vec2& center,
-    f32 rIn,
-    f32 rOut,
-    f32 startAng,
-    f32 endAng,
-    i32 segments,
-    const glm::vec4& fillColor,
-    const glm::vec4& borderColor,
-    f32 borderThick) {
-    const i32 segs = std::max(4, segments);
-    for (i32 i = 0; i < segs; ++i) {
-        const f32 t0 = static_cast<f32>(i) / static_cast<f32>(segs);
-        const f32 t1 = static_cast<f32>(i + 1) / static_cast<f32>(segs);
-        const f32 a0 = startAng + (endAng - startAng) * t0;
-        const f32 a1 = startAng + (endAng - startAng) * t1;
-        const glm::vec2 d0{std::cos(a0), std::sin(a0)};
-        const glm::vec2 d1{std::cos(a1), std::sin(a1)};
-        const glm::vec2 i0 = center + d0 * rIn;
-        const glm::vec2 o0 = center + d0 * rOut;
-        const glm::vec2 o1 = center + d1 * rOut;
-        const glm::vec2 i1 = center + d1 * rIn;
-
-        verts.push_back(UiVertex{i0, fillColor});
-        verts.push_back(UiVertex{o1, fillColor});
-        verts.push_back(UiVertex{o0, fillColor});
-        verts.push_back(UiVertex{i0, fillColor});
-        verts.push_back(UiVertex{i1, fillColor});
-        verts.push_back(UiVertex{o1, fillColor});
-
-        pushUiThickSegment(verts, o0, o1, borderThick, borderColor);
-        pushUiThickSegment(verts, i0, i1, std::max(1.0f, borderThick * 0.75f), borderColor);
-    }
-    const glm::vec2 dStart{std::cos(startAng), std::sin(startAng)};
-    const glm::vec2 dEnd{std::cos(endAng), std::sin(endAng)};
-    pushUiThickSegment(verts, center + dStart * rIn, center + dStart * rOut, borderThick, borderColor);
-    pushUiThickSegment(verts, center + dEnd * rIn, center + dEnd * rOut, borderThick, borderColor);
-}
-
-void pushUiCircle(
-    std::vector<UiVertex>& verts,
-    const glm::vec2& center,
-    f32 radius,
-    i32 segments,
-    const glm::vec4& fillColor,
-    const glm::vec4& borderColor,
-    f32 borderThick) {
-    constexpr f32 kTwoPi = 6.28318530718f;
-    const i32 segs = std::max(8, segments);
-    for (i32 i = 0; i < segs; ++i) {
-        const f32 a0 = kTwoPi * static_cast<f32>(i) / static_cast<f32>(segs);
-        const f32 a1 = kTwoPi * static_cast<f32>(i + 1) / static_cast<f32>(segs);
-        const glm::vec2 p0 = center + glm::vec2{std::cos(a0), std::sin(a0)} * radius;
-        const glm::vec2 p1 = center + glm::vec2{std::cos(a1), std::sin(a1)} * radius;
-        verts.push_back(UiVertex{center, fillColor});
-        verts.push_back(UiVertex{p0, fillColor});
-        verts.push_back(UiVertex{p1, fillColor});
-        if (borderThick > 0.0f && borderColor.a > 0.0f) {
-            pushUiThickSegment(verts, p0, p1, borderThick, borderColor);
-        }
-    }
-}
-
-/// Draws a crisp 3D Isometric Mini-Block textured directly from block_atlas.png
-/// supporting Full Blocks, Slabs, Centered Walls, Side-Flush Vertical Slabs, 2-Step Stairs, and 45-deg Roofs!
-void pushUiIsometricBlockIcon(
-    std::vector<UiVertex>& verts,
-    const glm::vec2& center,
-    f32 radius,
-    BlockId rawId) {
-    if (!isSolidBlock(rawId)) {
-        return;
-    }
-    constexpr f32 kAtlasMaterials = 56.0f;
-    constexpr f32 kVariantGrid = 3.0f;
-    constexpr f32 kTileU = 1.0f / (kAtlasMaterials * kVariantGrid);
-    constexpr f32 kTileV = 1.0f / kVariantGrid;
-
-    const BlockIconTiles info = iconTilesForBlock(rawId);
-    const f32 dx = radius * 0.866f;
-    const f32 dy = radius * 0.46f;
-    const f32 h = radius * 0.98f;
-    const f32 yBias = isBottomSlab(rawId) ? (radius * 0.16f) : 0.0f;
-
-    auto iso = [&](f32 lx, f32 ly, f32 lz) noexcept -> glm::vec2 {
-        const f32 cx0 = lx - 0.5f;
-        const f32 cy0 = ly - 0.5f;
-        const f32 cz0 = lz - 0.5f;
-        return glm::vec2{
-            center.x + (cx0 - cz0) * dx,
-            center.y + (cx0 + cz0) * dy - cy0 * h + yBias,
-        };
-    };
-
-    auto tileUvRect = [&](i32 tileIndex, f32 lu0, f32 lu1, f32 lv0, f32 lv1) noexcept -> std::array<glm::vec2, 4> {
-        const f32 baseU = static_cast<f32>(tileIndex) * kVariantGrid * kTileU;
-        const f32 u0 = baseU + lu0 * kTileU;
-        const f32 u1 = baseU + lu1 * kTileU;
-        const f32 v0 = lv0 * kTileV;
-        const f32 v1 = lv1 * kTileV;
-        return {{{u0, v1}, {u1, v1}, {u1, v0}, {u0, v0}}};
-    };
-
-    const glm::vec3 sideTint = (baseBlock(rawId) == BlockId::OakLeaves) ? info.topTint : glm::vec3{1.0f};
-
-    auto drawIsoBox = [&](const BlockLocalBounds& bx) {
-        const glm::vec2 bot  = iso(bx.maxX, bx.minY, bx.maxZ);
-        const glm::vec2 botL = iso(bx.minX, bx.minY, bx.maxZ);
-        const glm::vec2 botR = iso(bx.maxX, bx.minY, bx.minZ);
-        const glm::vec2 mid  = iso(bx.maxX, bx.maxY, bx.maxZ);
-        const glm::vec2 topL = iso(bx.minX, bx.maxY, bx.maxZ);
-        const glm::vec2 topR = iso(bx.maxX, bx.maxY, bx.minZ);
-        const glm::vec2 topB = iso(bx.minX, bx.maxY, bx.minZ);
-
-        const f32 hSpan = std::max(0.1f, bx.maxY - bx.minY);
-        const auto uvTop = tileUvRect(info.topTile, bx.minX, bx.maxX, bx.minZ, bx.maxZ);
-        const auto uvLeft = tileUvRect(info.sideTile, bx.minX, bx.maxX, 0.0f, hSpan);
-        const auto uvRight = tileUvRect(info.sideTile, 1.0f - bx.maxZ, 1.0f - bx.minZ, 0.0f, hSpan);
-
-        pushUiTexturedQuad(verts, mid, topR, topB, topL, uvTop[0], uvTop[1], uvTop[2], uvTop[3], glm::vec4{info.topTint * 1.02f, 1.0f});
-        pushUiTexturedQuad(verts, botL, bot, mid, topL, uvLeft[0], uvLeft[1], uvLeft[2], uvLeft[3], glm::vec4{sideTint * 0.80f, 1.0f});
-        pushUiTexturedQuad(verts, bot, botR, topR, mid, uvRight[0], uvRight[1], uvRight[2], uvRight[3], glm::vec4{sideTint * 0.64f, 1.0f});
-
-        if (info.hasGrassSideOverlay) {
-            const auto uvOverL = tileUvRect(2, bx.minX, bx.maxX, 0.0f, hSpan);
-            const auto uvOverR = tileUvRect(2, 1.0f - bx.maxZ, 1.0f - bx.minZ, 0.0f, hSpan);
-            pushUiTexturedQuad(verts, botL, bot, mid, topL, uvOverL[0], uvOverL[1], uvOverL[2], uvOverL[3], glm::vec4{info.sideOverlayTint * 0.82f, 1.0f});
-            pushUiTexturedQuad(verts, bot, botR, topR, mid, uvOverR[0], uvOverR[1], uvOverR[2], uvOverR[3], glm::vec4{info.sideOverlayTint * 0.66f, 1.0f});
-        }
-    };
-
-    // 1) 4-Tier Voxel Stepped Roof 3D Isometric Icon (bottom-to-top painter's order!)
-    if (isRoof(rawId)) {
-        drawIsoBox(BlockLocalBounds{0.0f, 0.00f, 0.00f, 1.0f, 0.25f, 1.00f});
-        drawIsoBox(BlockLocalBounds{0.0f, 0.25f, 0.00f, 1.0f, 0.50f, 0.75f});
-        drawIsoBox(BlockLocalBounds{0.0f, 0.50f, 0.00f, 1.0f, 0.75f, 0.50f});
-        drawIsoBox(BlockLocalBounds{0.0f, 0.75f, 0.00f, 1.0f, 1.00f, 0.25f});
-        return;
-    }
-
-    // 2) 2-Step Stair 3D Isometric Icon (back tall step + front half step, painter's order!)
-    if (isStair(rawId)) {
-        drawIsoBox(BlockLocalBounds{0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.5f});
-        drawIsoBox(BlockLocalBounds{0.0f, 0.0f, 0.5f, 1.0f, 0.5f, 1.0f});
-        return;
-    }
-
-    // 2.5) Sculpted 3D Plowed Farmland Icon (recessed earth base + 4 raised furrow ridges, back-to-front!)
-    if (isTilledFarmland(rawId)) {
-        drawIsoBox(BlockLocalBounds{0.0f, 0.0f, 0.0f, 1.0f, 0.84f, 1.0f});
-        for (i32 r = 0; r < 4; ++r) {
-            const f32 z0 = static_cast<f32>(r) * 0.25f + 0.075f;
-            const f32 z1 = static_cast<f32>(r) * 0.25f + 0.215f;
-            drawIsoBox(BlockLocalBounds{0.0f, 0.84f, z0, 1.0f, 0.96f, z1});
-        }
-        return;
-    }
-
-    // 3) Full, Slab, Centered Wall, Pillar, Side-Flush Vertical Slab
-    const BlockLocalBounds b = blockLocalBounds(rawId);
-    const bool showVoxelFrame = isWall(rawId) || isPillar(rawId) || isVertSlab(rawId);
-
-    if (showVoxelFrame) {
-        const glm::vec4 ghostBack{1.0f, 1.0f, 1.0f, 0.18f};
-        const glm::vec2 g000 = iso(0.0f, 0.0f, 0.0f);
-        const glm::vec2 g100 = iso(1.0f, 0.0f, 0.0f);
-        const glm::vec2 g001 = iso(0.0f, 0.0f, 1.0f);
-        const glm::vec2 g010 = iso(0.0f, 1.0f, 0.0f);
-        const glm::vec2 g110 = iso(1.0f, 1.0f, 0.0f);
-        const glm::vec2 g011 = iso(0.0f, 1.0f, 1.0f);
-        pushUiThickSegment(verts, g000, g100, 1.0f, ghostBack);
-        pushUiThickSegment(verts, g000, g001, 1.0f, ghostBack);
-        pushUiThickSegment(verts, g000, g010, 1.0f, ghostBack);
-        pushUiThickSegment(verts, g010, g110, 1.0f, ghostBack);
-        pushUiThickSegment(verts, g010, g011, 1.0f, ghostBack);
-    }
-
-    drawIsoBox(b);
-
-    if (showVoxelFrame) {
-        const glm::vec4 ghostFront{1.0f, 1.0f, 1.0f, 0.28f};
-        const glm::vec2 g101 = iso(1.0f, 0.0f, 1.0f);
-        const glm::vec2 g001 = iso(0.0f, 0.0f, 1.0f);
-        const glm::vec2 g100 = iso(1.0f, 0.0f, 0.0f);
-        const glm::vec2 g111 = iso(1.0f, 1.0f, 1.0f);
-        const glm::vec2 g011 = iso(0.0f, 1.0f, 1.0f);
-        const glm::vec2 g110 = iso(1.0f, 1.0f, 0.0f);
-        pushUiThickSegment(verts, g101, g001, 1.0f, ghostFront);
-        pushUiThickSegment(verts, g101, g100, 1.0f, ghostFront);
-        pushUiThickSegment(verts, g101, g111, 1.0f, ghostFront);
-        pushUiThickSegment(verts, g111, g011, 1.0f, ghostFront);
-        pushUiThickSegment(verts, g111, g110, 1.0f, ghostFront);
-        pushUiThickSegment(verts, g001, g011, 1.0f, ghostFront);
-        pushUiThickSegment(verts, g100, g110, 1.0f, ghostFront);
-    }
-}
+#endif
 
 struct Frustum {
     std::array<glm::vec4, 6> planes{};
@@ -879,6 +423,7 @@ struct Frustum {
         glGetUniformLocation(programId, "u_PointLightColor[0]"),
         glGetUniformLocation(programId, "u_SeasonParams"),
         glGetUniformLocation(programId, "u_SeasonWeights"),
+        glGetUniformLocation(programId, "u_WeatherParams"),
     };
 }
 
@@ -936,6 +481,9 @@ void uploadSkyUniforms(
         const glm::vec4 sw = sky.season.shaderWeights();
         glProgramUniform4fv(programId, locs.seasonWeights, 1, glm::value_ptr(sw));
     }
+    if (locs.weatherParams >= 0) {
+        glProgramUniform4fv(programId, locs.weatherParams, 1, glm::value_ptr(sky.weatherParams));
+    }
 }
 
 [[nodiscard]] gl::Texture uploadSkyVolume3D(i32 size, const std::vector<u8>& data) {
@@ -954,7 +502,80 @@ void uploadSkyUniforms(
 
 } // namespace
 
-Renderer::Renderer(const std::filesystem::path& assetsDir) {
+GraphicsBootstrap prepareGraphicsBackend(GraphicsBackend requested) {
+    GraphicsBootstrap out{};
+    out.requestedBackend = requested;
+#if defined(VOXEL_HAS_VULKAN) && VOXEL_HAS_VULKAN
+    if (requested != GraphicsBackend::OpenGL) {
+        const auto probe = vk::probeVulkan13Support();
+        if (probe.supported) {
+            out.resolvedBackend = GraphicsBackend::Vulkan;
+            out.windowFlags = SDL_WINDOW_VULKAN;
+            return out;
+        }
+        out.fallbackNotice =
+            "Vulkan 1.3 unavailable (" + probe.reason + "); falling back to OpenGL 4.6 DSA.";
+    }
+#else
+    if (requested == GraphicsBackend::Vulkan) {
+        out.fallbackNotice = "Vulkan backend disabled at build time; falling back to OpenGL 4.6 DSA.";
+    }
+#endif
+    out.resolvedBackend = GraphicsBackend::OpenGL;
+    out.windowFlags = SDL_WINDOW_OPENGL;
+
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 6);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+#ifndef NDEBUG
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_DEBUG_FLAG);
+#endif
+    return out;
+}
+
+std::unique_ptr<IRenderer> createRenderer(
+    GraphicsBackend resolvedBackend,
+    SDL_Window* window,
+    const std::filesystem::path& assetsDir) {
+#if defined(VOXEL_HAS_VULKAN) && VOXEL_HAS_VULKAN
+    if (resolvedBackend == GraphicsBackend::Vulkan) {
+        return std::make_unique<vk::VkRenderer>(window, assetsDir);
+    }
+#else
+    (void)resolvedBackend;
+#endif
+    return std::make_unique<Renderer>(window, assetsDir);
+}
+
+Renderer::Renderer(SDL_Window* window, const std::filesystem::path& assetsDir)
+    : window_(window),
+      glContext_(window) {
+    if (!SDL_GL_MakeCurrent(window_, glContext_.get())) {
+        throw std::runtime_error(std::string("SDL_GL_MakeCurrent failed: ") + SDL_GetError());
+    }
+    SDL_GL_SetSwapInterval(0); // Uncapped by default (use /vsync off|adaptive|on in console)
+
+    const int glVer = gladLoadGL(reinterpret_cast<GLADloadfunc>(SDL_GL_GetProcAddress));
+    if (glVer == 0) {
+        throw std::runtime_error("Failed to initialize OpenGL 4.6 via GLAD");
+    }
+
+#ifndef NDEBUG
+    glEnable(GL_DEBUG_OUTPUT);
+    glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
+    glDebugMessageCallback(glDebugCallback, nullptr);
+#endif
+
+    const auto* gpuRenderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+    const auto* gpuVersion = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+    gpuDeviceName_ = gpuRenderer ? gpuRenderer : "unknown";
+    std::printf(
+        "OpenGL initialized: %s | %s\n",
+        gpuDeviceName_.c_str(),
+        gpuVersion ? gpuVersion : "unknown");
+
     // Procedural Skybox (4-stop gradient + sun + 3D-Voronoi twinkling stars + 25% res Aurora FBO)
     skyProgram_ = gl::loadShaderProgram(
         assetsDir / "shaders" / "sky.vert",
@@ -973,6 +594,7 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
     locSkyTimeSec_ = glGetUniformLocation(skyProgram_.id(), "u_TimeSec");
     locSkyCloudDrift_ = glGetUniformLocation(skyProgram_.id(), "u_CloudDriftXZ");
     locSkyUnderwater_ = glGetUniformLocation(skyProgram_.id(), "u_UnderwaterParams");
+    locSkyWeather_ = glGetUniformLocation(skyProgram_.id(), "u_WeatherParams");
 
     auroraProgram_ = gl::loadShaderProgram(
         assetsDir / "shaders" / "sky.vert",
@@ -2343,109 +1965,211 @@ Renderer::Renderer(const std::filesystem::path& assetsDir) {
     glVertexArrayAttribFormat(shardVao_.id(), 2, 2, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(ShardVertex, uv)));
     glVertexArrayAttribBinding(shardVao_.id(), 2, 0);
 
+    // Bake crisp anti-aliased TrueType UI Font Atlas (512x512 RGBA8, linear filtering)
+    uiFont_.init(assetsDir);
+    uiFontTex_ = gl::createTexture(GL_TEXTURE_2D);
+    glTextureStorage2D(
+        uiFontTex_.id(),
+        1,
+        GL_RGBA8,
+        static_cast<GLsizei>(uiFont_.width()),
+        static_cast<GLsizei>(uiFont_.height()));
+    glTextureSubImage2D(
+        uiFontTex_.id(),
+        0,
+        0,
+        0,
+        static_cast<GLsizei>(uiFont_.width()),
+        static_cast<GLsizei>(uiFont_.height()),
+        GL_RGBA,
+        GL_UNSIGNED_BYTE,
+        uiFont_.rgbaPixels().data());
+    glTextureParameteri(uiFontTex_.id(), GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTextureParameteri(uiFontTex_.id(), GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTextureParameteri(uiFontTex_.id(), GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTextureParameteri(uiFontTex_.id(), GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_CULL_FACE);
     glCullFace(GL_BACK);
     glFrontFace(GL_CCW);
 }
 
-ChunkGpuMesh Renderer::uploadChunkMesh(const ChunkMeshData& meshData) const {
+i32 Renderer::setVsyncMode(i32 mode) noexcept {
+    if (mode == 0) {
+        SDL_GL_SetSwapInterval(0);
+        return 0;
+    }
+    if (mode < 0) {
+        if (SDL_GL_SetSwapInterval(-1)) {
+            return -1;
+        }
+        SDL_GL_SetSwapInterval(1);
+        return 1;
+    }
+    SDL_GL_SetSwapInterval(1);
+    return 1;
+}
+
+void Renderer::presentFrame() noexcept {
+    if (window_ != nullptr) {
+        SDL_GL_SwapWindow(window_);
+    }
+}
+
+bool Renderer::captureFramebufferRgb(int width, int height, std::vector<u8>& outTopDownRgb) const {
+    if (width <= 0 || height <= 0) {
+        return false;
+    }
+    const std::size_t rowBytes = static_cast<std::size_t>(width) * 3U;
+    const std::size_t totalBytes = rowBytes * static_cast<std::size_t>(height);
+    std::vector<u8> rawRgb(totalBytes);
+    outTopDownRgb.resize(totalBytes);
+
+    glFinish();
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, width, height, GL_RGB, GL_UNSIGNED_BYTE, rawRgb.data());
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+
+    for (int row = 0; row < height; ++row) {
+        const std::size_t srcRow = static_cast<std::size_t>(height - 1 - row) * rowBytes;
+        const std::size_t dstRow = static_cast<std::size_t>(row) * rowBytes;
+        std::memcpy(outTopDownRgb.data() + dstRow, rawRgb.data() + srcRow, rowBytes);
+    }
+    return true;
+}
+
+bool Renderer::checkGpuErrors(std::string& outError) const {
+    const GLenum glErr = glGetError();
+    if (glErr == GL_NO_ERROR) {
+        outError.clear();
+        return true;
+    }
+    char buf[64]{};
+    std::snprintf(buf, sizeof(buf), "GL error 0x%X", static_cast<unsigned>(glErr));
+    outError = buf;
+    return false;
+}
+
+void Renderer::releaseMesh(u64 meshId) noexcept {
+    if (meshId != 0ULL) {
+        pooledMeshes_.erase(meshId);
+    }
+}
+
+const Renderer::GlPooledMesh* Renderer::lookupMesh(u64 meshId) const noexcept {
+    if (meshId == 0ULL) {
+        return nullptr;
+    }
+    const auto it = pooledMeshes_.find(meshId);
+    return (it != pooledMeshes_.end()) ? &it->second : nullptr;
+}
+
+ChunkGpuMesh Renderer::uploadChunkMesh(const ChunkMeshData& meshData) {
     ChunkGpuMesh gpu{};
     if (meshData.empty()) {
         return gpu;
     }
 
-    gpu.vao = gl::createVertexArray();
-    gpu.vbo = gl::createBuffer();
-    gpu.ebo = gl::createBuffer();
+    GlPooledMesh pooled{};
+    pooled.vao = gl::createVertexArray();
+    pooled.vbo = gl::createBuffer();
+    pooled.ebo = gl::createBuffer();
 
     glNamedBufferStorage(
-        gpu.vbo.id(),
+        pooled.vbo.id(),
         static_cast<GLsizeiptr>(meshData.vertices.size() * sizeof(ChunkVertex)),
         meshData.vertices.data(),
         0);
     glNamedBufferStorage(
-        gpu.ebo.id(),
+        pooled.ebo.id(),
         static_cast<GLsizeiptr>(meshData.indices.size() * sizeof(u32)),
         meshData.indices.data(),
         0);
 
-    glVertexArrayVertexBuffer(gpu.vao.id(), 0, gpu.vbo.id(), 0, static_cast<GLsizei>(sizeof(ChunkVertex)));
-    glVertexArrayElementBuffer(gpu.vao.id(), gpu.ebo.id());
+    glVertexArrayVertexBuffer(pooled.vao.id(), 0, pooled.vbo.id(), 0, static_cast<GLsizei>(sizeof(ChunkVertex)));
+    glVertexArrayElementBuffer(pooled.vao.id(), pooled.ebo.id());
 
-    glEnableVertexArrayAttrib(gpu.vao.id(), 0);
-    glVertexArrayAttribFormat(gpu.vao.id(), 0, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(ChunkVertex, pos)));
-    glVertexArrayAttribBinding(gpu.vao.id(), 0, 0);
+    glEnableVertexArrayAttrib(pooled.vao.id(), 0);
+    glVertexArrayAttribFormat(pooled.vao.id(), 0, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(ChunkVertex, pos)));
+    glVertexArrayAttribBinding(pooled.vao.id(), 0, 0);
 
-    glEnableVertexArrayAttrib(gpu.vao.id(), 1);
-    glVertexArrayAttribFormat(gpu.vao.id(), 1, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(ChunkVertex, normal)));
-    glVertexArrayAttribBinding(gpu.vao.id(), 1, 0);
+    glEnableVertexArrayAttrib(pooled.vao.id(), 1);
+    glVertexArrayAttribFormat(pooled.vao.id(), 1, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(ChunkVertex, normal)));
+    glVertexArrayAttribBinding(pooled.vao.id(), 1, 0);
 
-    glEnableVertexArrayAttrib(gpu.vao.id(), 2);
-    glVertexArrayAttribFormat(gpu.vao.id(), 2, 2, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(ChunkVertex, uv)));
-    glVertexArrayAttribBinding(gpu.vao.id(), 2, 0);
+    glEnableVertexArrayAttrib(pooled.vao.id(), 2);
+    glVertexArrayAttribFormat(pooled.vao.id(), 2, 2, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(ChunkVertex, uv)));
+    glVertexArrayAttribBinding(pooled.vao.id(), 2, 0);
 
-    glEnableVertexArrayAttrib(gpu.vao.id(), 3);
-    glVertexArrayAttribFormat(gpu.vao.id(), 3, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(ChunkVertex, biomeColor)));
-    glVertexArrayAttribBinding(gpu.vao.id(), 3, 0);
+    glEnableVertexArrayAttrib(pooled.vao.id(), 3);
+    glVertexArrayAttribFormat(pooled.vao.id(), 3, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(ChunkVertex, biomeColor)));
+    glVertexArrayAttribBinding(pooled.vao.id(), 3, 0);
 
-    glEnableVertexArrayAttrib(gpu.vao.id(), 4);
-    glVertexArrayAttribFormat(gpu.vao.id(), 4, 1, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(ChunkVertex, tintMode)));
-    glVertexArrayAttribBinding(gpu.vao.id(), 4, 0);
+    glEnableVertexArrayAttrib(pooled.vao.id(), 4);
+    glVertexArrayAttribFormat(pooled.vao.id(), 4, 1, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(ChunkVertex, tintMode)));
+    glVertexArrayAttribBinding(pooled.vao.id(), 4, 0);
 
-    glEnableVertexArrayAttrib(gpu.vao.id(), 5);
-    glVertexArrayAttribFormat(gpu.vao.id(), 5, 1, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(ChunkVertex, ao)));
-    glVertexArrayAttribBinding(gpu.vao.id(), 5, 0);
+    glEnableVertexArrayAttrib(pooled.vao.id(), 5);
+    glVertexArrayAttribFormat(pooled.vao.id(), 5, 1, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(ChunkVertex, ao)));
+    glVertexArrayAttribBinding(pooled.vao.id(), 5, 0);
 
+    const u64 meshId = nextMeshId_++;
+    pooledMeshes_.emplace(meshId, std::move(pooled));
+    gpu.mesh = GpuMeshToken{this, meshId};
     gpu.opaqueIndexCount = meshData.opaqueIndexCount;
     gpu.indexCount = static_cast<u32>(meshData.indices.size());
     return gpu;
 }
 
-LodGpuMesh Renderer::uploadLodMesh(const LodMeshData& meshData) const {
+LodGpuMesh Renderer::uploadLodMesh(const LodMeshData& meshData) {
     LodGpuMesh gpu{};
     if (meshData.empty()) {
         return gpu;
     }
 
-    gpu.vao = gl::createVertexArray();
-    gpu.vbo = gl::createBuffer();
-    gpu.ebo = gl::createBuffer();
+    GlPooledMesh pooled{};
+    pooled.vao = gl::createVertexArray();
+    pooled.vbo = gl::createBuffer();
+    pooled.ebo = gl::createBuffer();
 
     glNamedBufferStorage(
-        gpu.vbo.id(),
+        pooled.vbo.id(),
         static_cast<GLsizeiptr>(meshData.vertices.size() * sizeof(LodVertex)),
         meshData.vertices.data(),
         0);
     glNamedBufferStorage(
-        gpu.ebo.id(),
+        pooled.ebo.id(),
         static_cast<GLsizeiptr>(meshData.indices.size() * sizeof(u32)),
         meshData.indices.data(),
         0);
 
-    glVertexArrayVertexBuffer(gpu.vao.id(), 0, gpu.vbo.id(), 0, static_cast<GLsizei>(sizeof(LodVertex)));
-    glVertexArrayElementBuffer(gpu.vao.id(), gpu.ebo.id());
+    glVertexArrayVertexBuffer(pooled.vao.id(), 0, pooled.vbo.id(), 0, static_cast<GLsizei>(sizeof(LodVertex)));
+    glVertexArrayElementBuffer(pooled.vao.id(), pooled.ebo.id());
 
-    glEnableVertexArrayAttrib(gpu.vao.id(), 0);
-    glVertexArrayAttribFormat(gpu.vao.id(), 0, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(LodVertex, pos)));
-    glVertexArrayAttribBinding(gpu.vao.id(), 0, 0);
+    glEnableVertexArrayAttrib(pooled.vao.id(), 0);
+    glVertexArrayAttribFormat(pooled.vao.id(), 0, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(LodVertex, pos)));
+    glVertexArrayAttribBinding(pooled.vao.id(), 0, 0);
 
-    glEnableVertexArrayAttrib(gpu.vao.id(), 1);
-    glVertexArrayAttribFormat(gpu.vao.id(), 1, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(LodVertex, normal)));
-    glVertexArrayAttribBinding(gpu.vao.id(), 1, 0);
+    glEnableVertexArrayAttrib(pooled.vao.id(), 1);
+    glVertexArrayAttribFormat(pooled.vao.id(), 1, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(LodVertex, normal)));
+    glVertexArrayAttribBinding(pooled.vao.id(), 1, 0);
 
-    glEnableVertexArrayAttrib(gpu.vao.id(), 2);
-    glVertexArrayAttribFormat(gpu.vao.id(), 2, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(LodVertex, color)));
-    glVertexArrayAttribBinding(gpu.vao.id(), 2, 0);
+    glEnableVertexArrayAttrib(pooled.vao.id(), 2);
+    glVertexArrayAttribFormat(pooled.vao.id(), 2, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(LodVertex, color)));
+    glVertexArrayAttribBinding(pooled.vao.id(), 2, 0);
 
-    glEnableVertexArrayAttrib(gpu.vao.id(), 3);
-    glVertexArrayAttribFormat(gpu.vao.id(), 3, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(LodVertex, waterMeta)));
-    glVertexArrayAttribBinding(gpu.vao.id(), 3, 0);
+    glEnableVertexArrayAttrib(pooled.vao.id(), 3);
+    glVertexArrayAttribFormat(pooled.vao.id(), 3, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(LodVertex, waterMeta)));
+    glVertexArrayAttribBinding(pooled.vao.id(), 3, 0);
 
-    glEnableVertexArrayAttrib(gpu.vao.id(), 4);
-    glVertexArrayAttribFormat(gpu.vao.id(), 4, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(LodVertex, detailMeta)));
-    glVertexArrayAttribBinding(gpu.vao.id(), 4, 0);
+    glEnableVertexArrayAttrib(pooled.vao.id(), 4);
+    glVertexArrayAttribFormat(pooled.vao.id(), 4, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(LodVertex, detailMeta)));
+    glVertexArrayAttribBinding(pooled.vao.id(), 4, 0);
 
+    const u64 meshId = nextMeshId_++;
+    pooledMeshes_.emplace(meshId, std::move(pooled));
+    gpu.mesh = GpuMeshToken{this, meshId};
     gpu.indexCount = static_cast<u32>(meshData.indices.size());
     return gpu;
 }
@@ -2492,58 +2216,62 @@ void Renderer::applyGraphicsSettings(const GraphicsSettings& settings) {
     }
 }
 
-WaterGpuMesh Renderer::uploadWaterMesh(const WaterMeshData& meshData) const {
+WaterGpuMesh Renderer::uploadWaterMesh(const WaterMeshData& meshData) {
     WaterGpuMesh gpu{};
     if (meshData.empty()) {
         return gpu;
     }
 
-    gpu.vao = gl::createVertexArray();
-    gpu.vbo = gl::createBuffer();
-    gpu.ebo = gl::createBuffer();
+    GlPooledMesh pooled{};
+    pooled.vao = gl::createVertexArray();
+    pooled.vbo = gl::createBuffer();
+    pooled.ebo = gl::createBuffer();
 
     glNamedBufferStorage(
-        gpu.vbo.id(),
+        pooled.vbo.id(),
         static_cast<GLsizeiptr>(meshData.vertices.size() * sizeof(WaterVertex)),
         meshData.vertices.data(),
         0);
     glNamedBufferStorage(
-        gpu.ebo.id(),
+        pooled.ebo.id(),
         static_cast<GLsizeiptr>(meshData.indices.size() * sizeof(u32)),
         meshData.indices.data(),
         0);
 
-    glVertexArrayVertexBuffer(gpu.vao.id(), 0, gpu.vbo.id(), 0, static_cast<GLsizei>(sizeof(WaterVertex)));
-    glVertexArrayElementBuffer(gpu.vao.id(), gpu.ebo.id());
+    glVertexArrayVertexBuffer(pooled.vao.id(), 0, pooled.vbo.id(), 0, static_cast<GLsizei>(sizeof(WaterVertex)));
+    glVertexArrayElementBuffer(pooled.vao.id(), pooled.ebo.id());
 
-    glEnableVertexArrayAttrib(gpu.vao.id(), 0);
-    glVertexArrayAttribFormat(gpu.vao.id(), 0, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(WaterVertex, pos)));
-    glVertexArrayAttribBinding(gpu.vao.id(), 0, 0);
+    glEnableVertexArrayAttrib(pooled.vao.id(), 0);
+    glVertexArrayAttribFormat(pooled.vao.id(), 0, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(WaterVertex, pos)));
+    glVertexArrayAttribBinding(pooled.vao.id(), 0, 0);
 
-    glEnableVertexArrayAttrib(gpu.vao.id(), 1);
-    glVertexArrayAttribFormat(gpu.vao.id(), 1, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(WaterVertex, normal)));
-    glVertexArrayAttribBinding(gpu.vao.id(), 1, 0);
+    glEnableVertexArrayAttrib(pooled.vao.id(), 1);
+    glVertexArrayAttribFormat(pooled.vao.id(), 1, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(WaterVertex, normal)));
+    glVertexArrayAttribBinding(pooled.vao.id(), 1, 0);
 
-    glEnableVertexArrayAttrib(gpu.vao.id(), 2);
-    glVertexArrayAttribFormat(gpu.vao.id(), 2, 2, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(WaterVertex, flowVel)));
-    glVertexArrayAttribBinding(gpu.vao.id(), 2, 0);
+    glEnableVertexArrayAttrib(pooled.vao.id(), 2);
+    glVertexArrayAttribFormat(pooled.vao.id(), 2, 2, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(WaterVertex, flowVel)));
+    glVertexArrayAttribBinding(pooled.vao.id(), 2, 0);
 
-    glEnableVertexArrayAttrib(gpu.vao.id(), 3);
-    glVertexArrayAttribFormat(gpu.vao.id(), 3, 1, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(WaterVertex, depth)));
-    glVertexArrayAttribBinding(gpu.vao.id(), 3, 0);
+    glEnableVertexArrayAttrib(pooled.vao.id(), 3);
+    glVertexArrayAttribFormat(pooled.vao.id(), 3, 1, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(WaterVertex, depth)));
+    glVertexArrayAttribBinding(pooled.vao.id(), 3, 0);
 
-    glEnableVertexArrayAttrib(gpu.vao.id(), 4);
-    glVertexArrayAttribFormat(gpu.vao.id(), 4, 1, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(WaterVertex, foam)));
-    glVertexArrayAttribBinding(gpu.vao.id(), 4, 0);
+    glEnableVertexArrayAttrib(pooled.vao.id(), 4);
+    glVertexArrayAttribFormat(pooled.vao.id(), 4, 1, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(WaterVertex, foam)));
+    glVertexArrayAttribBinding(pooled.vao.id(), 4, 0);
 
-    glEnableVertexArrayAttrib(gpu.vao.id(), 5);
-    glVertexArrayAttribFormat(gpu.vao.id(), 5, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(WaterVertex, waterTint)));
-    glVertexArrayAttribBinding(gpu.vao.id(), 5, 0);
+    glEnableVertexArrayAttrib(pooled.vao.id(), 5);
+    glVertexArrayAttribFormat(pooled.vao.id(), 5, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(WaterVertex, waterTint)));
+    glVertexArrayAttribBinding(pooled.vao.id(), 5, 0);
 
-    glEnableVertexArrayAttrib(gpu.vao.id(), 6);
-    glVertexArrayAttribFormat(gpu.vao.id(), 6, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(WaterVertex, oceanWaveMeta)));
-    glVertexArrayAttribBinding(gpu.vao.id(), 6, 0);
+    glEnableVertexArrayAttrib(pooled.vao.id(), 6);
+    glVertexArrayAttribFormat(pooled.vao.id(), 6, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(WaterVertex, oceanWaveMeta)));
+    glVertexArrayAttribBinding(pooled.vao.id(), 6, 0);
 
+    const u64 meshId = nextMeshId_++;
+    pooledMeshes_.emplace(meshId, std::move(pooled));
+    gpu.mesh = GpuMeshToken{this, meshId};
     gpu.indexCount = static_cast<u32>(meshData.indices.size());
     return gpu;
 }
@@ -2739,7 +2467,8 @@ RenderStats Renderer::renderFrame(
     std::span<const FloatingCombatTextRender> floatingCombatTexts,
     std::span<const PlacedTorchRenderInstance> placedTorches,
     const std::array<std::vector<FishRenderInstance>, kFishArchetypeCount>* fishBuckets,
-    const std::array<std::vector<BirdRenderInstance>, kBirdArchetypeCount>* birdBuckets) {
+    const std::array<std::vector<BirdRenderInstance>, kBirdArchetypeCount>* birdBuckets,
+    std::span<const GroundPlacedItemRenderInstance> placedGroundItems) {
     RenderStats stats{};
 
     // Non-stalling readback of GPU timer from 2 frames ago + start timing current frame
@@ -2771,10 +2500,18 @@ RenderStats Renderer::renderFrame(
     const glm::mat4 projMat = camera.projectionMatrix(aspect);
     const glm::mat4 viewMat = camera.viewMatrix(camTransform);
     const glm::mat4 viewProj = projMat * viewMat;
-    const glm::mat4 invRotViewProj = glm::inverse(projMat * glm::mat4(glm::mat3(viewMat)));
+    // Exact analytic sky ray-basis matrix (zero glm::inverse / near-far float32 cancellation -> rock-solid sky!)
+    const glm::mat3 invRotView = glm::transpose(glm::mat3(viewMat));
+    const f32 tanHalfY = std::tan(glm::radians(camera.fovDeg) * 0.5f);
+    const f32 tanHalfX = tanHalfY * aspect;
+    glm::mat4 invRotViewProj{0.0f};
+    invRotViewProj[0] = glm::vec4(invRotView[0] * tanHalfX, 0.0f);
+    invRotViewProj[1] = glm::vec4(invRotView[1] * tanHalfY, 0.0f);
+    invRotViewProj[2] = glm::vec4(-invRotView[2],           0.0f);
+    invRotViewProj[3] = glm::vec4(0.0f, 0.0f, 0.0f,         1.0f);
     const Frustum frustum = Frustum::fromViewProj(viewProj);
     const glm::vec3 sunDir = sky.shadowLightDir;
-    const glm::vec3 chunkExtent{static_cast<f32>(kChunkSize)};
+    const glm::vec3 chunkExtent{static_cast<f32>(kChunkSize), static_cast<f32>(kChunkSize) + 1.05f, static_cast<f32>(kChunkSize)};
 
     // Texel-snapped orthographic directional shadow frustum (260m x 260m centered ahead of camera: sharper + faster!)
     constexpr f32 kShadowHalfExtent = 130.0f;
@@ -2811,13 +2548,14 @@ RenderStats Renderer::renderFrame(
             0.91f +
             0.05f * std::sin(timeSec * 9.7f) +
             0.04f * std::cos(timeSec * 17.3f);
-        const glm::vec3 rightVec = glm::normalize(glm::cross(camFwd, glm::vec3{0.0f, 1.0f, 0.0f}));
+        const glm::vec3 rawRight = glm::cross(camFwd, glm::vec3{0.0f, 1.0f, 0.0f});
+        const glm::vec3 rightVec = (glm::dot(rawRight, rawRight) > 1e-5f) ? glm::normalize(rawRight) : glm::vec3{1.0f, 0.0f, 0.0f};
         const glm::vec3 torchPos = playerState.hideHead
             ? (camTransform.position + camFwd * 0.55f + rightVec * 0.28f - glm::vec3{0.0f, 0.06f, 0.0f})
-            : (playerState.worldPos + glm::vec3{0.0f, 1.42f, 0.0f} + camFwd * 0.42f + rightVec * 0.30f);
+            : (playerState.worldPos + glm::vec3{0.0f, 1.48f, 0.0f} + camFwd * 0.42f + rightVec * 0.30f);
         const std::size_t outIdx = static_cast<std::size_t>(pointLights.count);
-        pointLights.posRadius[outIdx] = glm::vec4{torchPos, 13.5f * (0.96f + 0.04f * flicker)};
-        pointLights.color[outIdx] = glm::vec4{glm::vec3{2.85f, 1.28f, 0.40f} * flicker, 1.0f};
+        pointLights.posRadius[outIdx] = glm::vec4{torchPos, 18.5f * (0.96f + 0.04f * flicker)};
+        pointLights.color[outIdx] = glm::vec4{glm::vec3{5.40f, 2.65f, 0.96f} * flicker, 1.0f};
         ++pointLights.count;
     }
     if (playerState.fireAction != FireActionKind::None &&
@@ -2885,8 +2623,8 @@ RenderStats Renderer::renderFrame(
                     0.62f + 0.03f * std::sin(timeSec * 14.5f + phase),
                     0.025f * std::cos(timeSec * 9.8f + phase),
                 };
-                const f32 radius = 16.0f * (0.95f + 0.05f * flicker);
-                const glm::vec3 lightRgb = glm::vec3{3.20f, 1.38f, 0.44f} * (flicker * stageBoost);
+                const f32 radius = 19.5f * (0.95f + 0.05f * flicker);
+                const glm::vec3 lightRgb = glm::vec3{4.60f, 2.10f, 0.72f} * (flicker * stageBoost);
                 const std::size_t outIdx = static_cast<std::size_t>(pointLights.count);
                 pointLights.posRadius[outIdx] = glm::vec4{lightPos, radius};
                 pointLights.color[outIdx] = glm::vec4{lightRgb, 1.0f};
@@ -2899,16 +2637,16 @@ RenderStats Renderer::renderFrame(
                     0.06f * std::sin(timeSec * 10.4f + phase) +
                     0.04f * std::cos(timeSec * 19.2f + phase * 1.4f);
                 const glm::vec3 tipOffset = (pt.attachNormal.y > 0)
-                    ? glm::vec3{0.0f, 0.66f, 0.0f}
+                    ? glm::vec3{0.0f, 0.68f, 0.0f}
                     : glm::vec3{
                           static_cast<f32>(pt.attachNormal.x) * 0.24f,
-                          0.48f,
+                          0.50f,
                           static_cast<f32>(pt.attachNormal.z) * 0.24f,
                       };
                 const glm::vec3 lightPos = pt.worldPos + tipOffset;
                 const std::size_t outIdx = static_cast<std::size_t>(pointLights.count);
-                pointLights.posRadius[outIdx] = glm::vec4{lightPos, 12.5f * (0.96f + 0.04f * flicker)};
-                pointLights.color[outIdx] = glm::vec4{glm::vec3{2.70f, 1.22f, 0.38f} * flicker, 1.0f};
+                pointLights.posRadius[outIdx] = glm::vec4{lightPos, 17.5f * (0.96f + 0.04f * flicker)};
+                pointLights.color[outIdx] = glm::vec4{glm::vec3{5.10f, 2.48f, 0.88f} * flicker, 1.0f};
                 ++pointLights.count;
             }
         }
@@ -3295,9 +3033,13 @@ RenderStats Renderer::renderFrame(
         if (!lightFrustum.intersectsAabb(worldOrigin - glm::vec3{0.0f, 0.5f, 0.0f}, worldOrigin + chunkExtent)) {
             continue;
         }
+        const GlPooledMesh* pm = lookupMesh(gpuMesh.mesh.id());
+        if (pm == nullptr) {
+            continue;
+        }
         const glm::mat4 model = glm::translate(glm::mat4{1.0f}, worldOrigin);
         glProgramUniformMatrix4fv(shadowBlockProgram_.id(), locShadowBlockModel_, 1, GL_FALSE, glm::value_ptr(model));
-        glBindVertexArray(gpuMesh.vao.id());
+        glBindVertexArray(pm->vao.id());
         glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(gpuMesh.opaqueIndexCount), GL_UNSIGNED_INT, nullptr);
     }
 
@@ -3311,7 +3053,7 @@ RenderStats Renderer::renderFrame(
                 locShadowTreeWind_,
                 hudWind.globalFlowDirXZ.x,
                 hudWind.globalFlowDirXZ.y,
-                hudWind.localSpeedMs);
+                hudWind.globalSpeedMs);
         }
         if (locShadowTreeSeasonParams_ >= 0) {
             const glm::vec4 sp = sky.season.shaderParams();
@@ -3412,10 +3154,14 @@ RenderStats Renderer::renderFrame(
             ++stats.chunksCulled;
             continue;
         }
+        const GlPooledMesh* pm = lookupMesh(gpuMesh.mesh.id());
+        if (pm == nullptr) {
+            continue;
+        }
         const glm::vec3 d = (worldOrigin + glm::vec3{8.0f}) - camTransform.position;
         visibleChunks.push_back(VisibleChunkDraw{
             worldOrigin,
-            gpuMesh.vao.id(),
+            pm->vao.id(),
             gpuMesh.opaqueIndexCount,
             gpuMesh.indexCount,
             d.x * d.x + d.y * d.y + d.z * d.z,
@@ -3516,10 +3262,14 @@ RenderStats Renderer::renderFrame(
             if (!frustum.intersectsAabb(tag.boundsMin, tag.boundsMax)) {
                 continue;
             }
+            const GlPooledMesh* pm = lookupMesh(gpuMesh.mesh.id());
+            if (pm == nullptr) {
+                continue;
+            }
             const glm::vec3 center = (tag.boundsMin + tag.boundsMax) * 0.5f;
             const glm::vec3 d = center - camTransform.position;
             visibleLod.push_back(VisibleLodDraw{
-                gpuMesh.vao.id(),
+                pm->vao.id(),
                 gpuMesh.indexCount,
                 d.x * d.x + d.y * d.y + d.z * d.z,
             });
@@ -3756,7 +3506,7 @@ RenderStats Renderer::renderFrame(
                 locTreeWind_,
                 hudWind.globalFlowDirXZ.x,
                 hudWind.globalFlowDirXZ.y,
-                hudWind.localSpeedMs);
+                hudWind.globalSpeedMs);
         }
         if (locTreePlayerBend_ >= 0) {
             const glm::vec4 bend = playerState.visible
@@ -3813,7 +3563,7 @@ RenderStats Renderer::renderFrame(
                 locGrassWind_,
                 hudWind.globalFlowDirXZ.x,
                 hudWind.globalFlowDirXZ.y,
-                hudWind.localSpeedMs);
+                hudWind.globalSpeedMs);
         }
         if (locGrassPlayerBend_ >= 0) {
             const glm::vec4 bend = playerState.visible
@@ -3840,6 +3590,7 @@ RenderStats Renderer::renderFrame(
     const bool drawSkeletonDebris = !skeletonDebris.empty() && !skeletonBoneMeshes_.empty() && static_cast<bool>(skeletonTex_);
     const bool drawPlacedTorches = !placedTorches.empty() &&
         (toolModels_[static_cast<std::size_t>(ToolKind::TorchLit)].handleMesh.indexCount > 0U);
+    const bool drawPlacedGroundItems = !placedGroundItems.empty();
     const bool drawShards = !fractureShards.empty();
     const bool hasSolidGhostBase = std::any_of(
         ghostBlueprints.begin(),
@@ -3853,6 +3604,7 @@ RenderStats Renderer::renderFrame(
         drawSkeletons ||
         drawSkeletonDebris ||
         drawPlacedTorches ||
+        drawPlacedGroundItems ||
         drawShards ||
         (hasSolidGhostBase && campfireMeshes_[2].indexCount > 0U)) {
         glUseProgram(propProgram_.id());
@@ -3983,7 +3735,17 @@ RenderStats Renderer::renderFrame(
                 !useCombatPose &&
                 (playerState.heldItem.tool == ToolKind::FishingRod) &&
                 (playerState.fishing.state != FishingState::Idle);
+            const bool useTorchHoldPose =
+                !useFireActionAnim &&
+                !useEquipAnim &&
+                !useCombatPose &&
+                !useFishingPose &&
+                playerState.heldItem.isTool() &&
+                (playerState.heldItem.tool == ToolKind::TorchLit ||
+                 playerState.heldItem.tool == ToolKind::TorchUnlit) &&
+                (playerState.swingProgress01 <= 0.0f);
             const f32 combatBlendW = useCombatPose ? std::clamp(playerState.combatPose.blendWeight, 0.0f, 1.0f) : 0.0f;
+            f32 rightArmDampen = 0.0f;
             f32 equipDampen = 0.0f;
             f32 equipWristPitchDeg = 0.0f;
             f32 equipWristRollDeg = 0.0f;
@@ -4055,9 +3817,9 @@ RenderStats Renderer::renderFrame(
                     equipWristPitchDeg = -18.0f - 32.0f * snap;
                     equipWristRollDeg  = 24.0f * snap;
                 } else {
-                    // TorchDip: smoothly reach out and hold/dip the torch head right into the fire source for 1.5s!
+                    // TorchDip: smoothly reach out and hold/dip the torch head steadily into the fire source for 1.5s!
                     const f32 ease = std::clamp(p / 0.22f, 0.0f, 1.0f);
-                    const f32 sway = std::sin(timeSec * 5.2f) * 2.5f;
+
                     const f32 fpsPitch = playerState.hideHead
                         ? std::clamp(playerState.headPitchDeg * 0.45f, -35.0f, 35.0f)
                         : 0.0f;
@@ -4068,7 +3830,7 @@ RenderStats Renderer::renderFrame(
                     };
                     overrides[overrideCount++] = BbPoseOverride{
                         "arm_upper_r",
-                        glm::vec3{66.0f * ease + fpsPitch + sway, 14.0f * ease, -6.0f * ease},
+                        glm::vec3{66.0f * ease + fpsPitch, 14.0f * ease, -6.0f * ease},
                         glm::vec3{0.0f, -0.02f * ease, -0.10f * ease},
                     };
                     overrides[overrideCount++] = BbPoseOverride{
@@ -4076,7 +3838,7 @@ RenderStats Renderer::renderFrame(
                         glm::vec3{22.0f * ease, 0.0f, 0.0f},
                         glm::vec3{0.0f},
                     };
-                    equipWristPitchDeg = -34.0f * ease + sway;
+                    equipWristPitchDeg = -34.0f * ease;
                     equipWristRollDeg  = 12.0f * ease;
                 }
             } else if (useEquipAnim) {
@@ -4234,6 +3996,39 @@ RenderStats Renderer::renderFrame(
                     };
                     equipWristPitchDeg = -36.0f + biteJolt * 0.5f;
                 }
+            } else if (useTorchHoldPose) {
+                // Steady upright torch-bearer hold: completely cancels right-arm walk/run/idle swing & torso sway
+                const f32 uprightScale = 1.0f - std::max({
+                    std::clamp(playerState.proneBlend, 0.0f, 1.0f),
+                    std::clamp(playerState.swimBlend, 0.0f, 1.0f),
+                    std::clamp(playerState.climbBlend, 0.0f, 1.0f)});
+                rightArmDampen = uprightScale;
+                if (playerState.hideHead) {
+                    const f32 pitchAssist = std::clamp(playerState.headPitchDeg * 0.35f, -20.0f, 26.0f);
+                    overrides[overrideCount++] = BbPoseOverride{
+                        "arm_upper_r",
+                        glm::vec3{(44.0f + pitchAssist) * uprightScale, 4.0f * uprightScale, -6.0f * uprightScale},
+                        glm::vec3{0.0f},
+                    };
+                    overrides[overrideCount++] = BbPoseOverride{
+                        "arm_lower_r",
+                        glm::vec3{28.0f * uprightScale, 0.0f, 0.0f},
+                        glm::vec3{0.0f},
+                    };
+                    equipWristPitchDeg = (-6.0f - pitchAssist * 0.65f) * uprightScale;
+                } else {
+                    overrides[overrideCount++] = BbPoseOverride{
+                        "arm_upper_r",
+                        glm::vec3{48.0f * uprightScale, 4.0f * uprightScale, -4.0f * uprightScale},
+                        glm::vec3{0.0f},
+                    };
+                    overrides[overrideCount++] = BbPoseOverride{
+                        "arm_lower_r",
+                        glm::vec3{28.0f * uprightScale, 0.0f, 0.0f},
+                        glm::vec3{0.0f},
+                    };
+                    equipWristPitchDeg = -10.0f * uprightScale;
+                }
             } else if (playerState.hideHead) {
                 // True-FPS Vintage Story feel: raise arm with camera pitch, yielding cleanly to two-handed actions, prone & swimming!
                 const f32 p = std::clamp(playerState.swingProgress01, 0.0f, 1.0f);
@@ -4276,6 +4071,7 @@ RenderStats Renderer::renderFrame(
             pose.actionAnim = playerState.actionAnim;
             pose.swingProgress01 = playerState.swingProgress01;
             pose.upperBodyDampen01 = std::max(combatBlendW, equipDampen);
+            pose.rightArmDampen01 = rightArmDampen;
             pose.overrides = std::span<const BbPoseOverride>(overrides.data(), overrideCount);
 
             const bool useFemaleRig =
@@ -4353,10 +4149,10 @@ RenderStats Renderer::renderFrame(
                         isFlintOnlyTool(playerState.heldItem.tool) ? MetalType::Flint : playerState.heldItem.metal);
 
                     // Procedural wrist pitch & blade roll synced 1:1 with FireAction, EquipAnim, FishingPose, CombatAnimPose, or harvesting clips
-                    f32 wristPitchDeg = (useFireActionAnim || useEquipAnim || useFishingPose)
+                    f32 wristPitchDeg = (useFireActionAnim || useEquipAnim || useFishingPose || useTorchHoldPose)
                         ? equipWristPitchDeg
                         : (useCombatPose ? (playerState.combatPose.weaponPitchDeg * combatBlendW) : 0.0f);
-                    f32 wristRollDeg  = (useFireActionAnim || useEquipAnim || useFishingPose)
+                    f32 wristRollDeg  = (useFireActionAnim || useEquipAnim || useFishingPose || useTorchHoldPose)
                         ? equipWristRollDeg
                         : (useCombatPose ? (playerState.combatPose.weaponRollDeg * combatBlendW) : 0.0f);
                     if (playerState.swingProgress01 > 0.0f) {
@@ -4493,6 +4289,7 @@ RenderStats Renderer::renderFrame(
                         if (locPropTintColor_ >= 0) {
                             glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
                         }
+                        glProgramUniform1f(propProgram_.id(), locPropLit_, 0.0f);
                         const FishingRenderState& fs = playerState.fishing;
                         const glm::vec2 bendXZ = fs.rodBendLocalXZ;
                         constexpr std::array<f32, 4> kBendWeights{{0.0f, 0.16f, 0.34f, 0.50f}};
@@ -4590,7 +4387,8 @@ RenderStats Renderer::renderFrame(
                             if (locPropTintColor_ >= 0) {
                                 if (playerState.heldItem.tool == ToolKind::TorchLit) {
                                     const f32 fl = 0.90f + 0.10f * std::sin(timeSec * 19.0f);
-                                    glProgramUniform3f(propProgram_.id(), locPropTintColor_, 2.10f * fl, 1.15f * fl, 0.30f * fl);
+                                    glProgramUniform1f(propProgram_.id(), locPropLit_, 1.0f);
+                                    glProgramUniform3f(propProgram_.id(), locPropTintColor_, 2.65f * fl, 1.48f * fl, 0.42f * fl);
                                 } else if (playerState.heldItem.tool == ToolKind::TorchUnlit) {
                                     glProgramUniform3f(propProgram_.id(), locPropTintColor_, 0.30f, 0.25f, 0.22f);
                                 } else if (playerState.heldItem.tool == ToolKind::Paintbrush) {
@@ -4618,6 +4416,7 @@ RenderStats Renderer::renderFrame(
                         if (locPropTintColor_ >= 0) {
                             glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
                         }
+                        glProgramUniform1f(propProgram_.id(), locPropLit_, 0.0f);
                     }
                 }
             }
@@ -4822,6 +4621,71 @@ RenderStats Renderer::renderFrame(
             }
         }
 
+        if (drawPlacedGroundItems) {
+            if (locPropCharAmount_ >= 0) {
+                glProgramUniform1f(propProgram_.id(), locPropCharAmount_, 0.0f);
+            }
+            std::vector<glm::mat4> itemMats;
+            itemMats.reserve(16U);
+            for (const GroundPlacedItemRenderInstance& gi : placedGroundItems) {
+                const glm::vec3 bMin = gi.worldPos - glm::vec3{0.65f, 0.15f, 0.65f};
+                const glm::vec3 bMax = gi.worldPos + glm::vec3{0.65f, 1.35f, 0.65f};
+                if (!frustum.intersectsAabb(bMin, bMax)) {
+                    continue;
+                }
+                const std::size_t idx = static_cast<std::size_t>(gi.tool);
+                if (idx >= toolModels_.size()) continue;
+                const ToolGpuModel& tm = toolModels_[idx];
+                if (tm.handleMesh.indexCount == 0U && tm.bladeMesh.indexCount == 0U) continue;
+                const bool hasTex = static_cast<bool>(tm.texture);
+                glBindTextureUnit(0, hasTex ? tm.texture.id() : whiteTex_.id());
+                const MetalMaterialInfo mi = metalMaterialInfo(isFlintOnlyTool(gi.tool) ? MetalType::Flint : gi.metal);
+
+                itemMats.clear();
+                appendPlacedGroundItemMatrices(gi, tm.boundsMin, tm.boundsMax, itemMats);
+                for (const glm::mat4& mat : itemMats) {
+                    glProgramUniformMatrix4fv(propProgram_.id(), locPropModel_, 1, GL_FALSE, glm::value_ptr(mat));
+                    if (tm.handleMesh.indexCount > 0U) {
+                        glProgramUniform1f(propProgram_.id(), locPropLit_, 0.0f);
+                        if (locPropTintColor_ >= 0) {
+                            const glm::vec3 ht = hasTex ? glm::vec3{1.0f} : glm::vec3{0.46f, 0.30f, 0.16f};
+                            glProgramUniform3fv(propProgram_.id(), locPropTintColor_, 1, glm::value_ptr(ht));
+                        }
+                        glBindVertexArray(tm.handleMesh.vao.id());
+                        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(tm.handleMesh.indexCount), GL_UNSIGNED_INT, nullptr);
+                        stats.trianglesDrawn += tm.handleMesh.indexCount / 3U;
+                    }
+                    if (tm.bladeMesh.indexCount > 0U) {
+                        glm::vec3 bladeCol = mi.bladeColor;
+                        f32 bladeLit = 0.0f;
+                        if (gi.tool == ToolKind::TorchLit) {
+                            const f32 fl = 0.90f + 0.10f * std::sin(timeSec * 19.0f);
+                            bladeCol = glm::vec3{2.65f * fl, 1.48f * fl, 0.42f * fl};
+                            bladeLit = 1.0f;
+                        } else if (gi.tool == ToolKind::TorchUnlit) {
+                            bladeCol = glm::vec3{0.30f, 0.25f, 0.22f};
+                        } else if (gi.tool == ToolKind::Paintbrush) {
+                            bladeCol = gi.paintTipColor;
+                        } else if (hasTex && (isFlintOnlyTool(gi.tool) || isFireStarterTool(gi.tool))) {
+                            bladeCol = glm::vec3{1.0f};
+                        } else if (hasTex) {
+                            bladeCol = glm::min(glm::vec3(1.45f), mi.bladeColor * 1.28f);
+                        }
+                        glProgramUniform1f(propProgram_.id(), locPropLit_, bladeLit);
+                        if (locPropTintColor_ >= 0) {
+                            glProgramUniform3fv(propProgram_.id(), locPropTintColor_, 1, glm::value_ptr(bladeCol));
+                        }
+                        glBindVertexArray(tm.bladeMesh.vao.id());
+                        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(tm.bladeMesh.indexCount), GL_UNSIGNED_INT, nullptr);
+                        stats.trianglesDrawn += tm.bladeMesh.indexCount / 3U;
+                    }
+                }
+            }
+            glProgramUniform1f(propProgram_.id(), locPropLit_, 0.0f);
+            if (locPropTintColor_ >= 0) {
+                glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
+            }
+        }
         if (drawPlacedTorches) {
             const ToolGpuModel& tm = toolModels_[static_cast<std::size_t>(ToolKind::TorchLit)];
             const bool hasTex = static_cast<bool>(tm.texture);
@@ -4867,8 +4731,10 @@ RenderStats Renderer::renderFrame(
                         if (pt.lit) {
                             const f32 ph = pt.worldPos.x * 2.3f + pt.worldPos.z * 1.7f;
                             const f32 fl = 0.90f + 0.10f * std::sin(timeSec * 18.0f + ph);
-                            glProgramUniform3f(propProgram_.id(), locPropTintColor_, 2.15f * fl, 1.18f * fl, 0.30f * fl);
+                            glProgramUniform1f(propProgram_.id(), locPropLit_, 1.0f);
+                            glProgramUniform3f(propProgram_.id(), locPropTintColor_, 2.65f * fl, 1.48f * fl, 0.42f * fl);
                         } else {
+                            glProgramUniform1f(propProgram_.id(), locPropLit_, 0.0f);
                             glProgramUniform3f(propProgram_.id(), locPropTintColor_, 0.30f, 0.25f, 0.22f);
                         }
                     }
@@ -4941,7 +4807,7 @@ RenderStats Renderer::renderFrame(
             crackOverlayVerts.data());
 
         glEnable(GL_BLEND);
-        glBlendFunc(GL_DST_COLOR, GL_ZERO); // Multiplicative darken — authentic Minecraft destroy_stage look!
+        glBlendFunc(GL_DST_COLOR, GL_ZERO); // Multiplicative darken â€” authentic Minecraft destroy_stage look!
         glDepthMask(GL_FALSE);
         glUseProgram(propProgram_.id());
         const glm::mat4 identity{1.0f};
@@ -5135,9 +5001,10 @@ RenderStats Renderer::renderFrame(
             }
     }
 
-    // Pass 3.8: Procedural Skybox (4-stop gradient + Sun + Twinkling Stars + 25% res Aurora FBO)
+    // Pass 3.8: Procedural Skybox (4-stop gradient + Sun + Twinkling Stars; Aurora disabled for now)
     // Drawn AFTER all opaque geometry with GL_LEQUAL & depthMask=false -> zero overdraw on terrain pixels!
-    if (sky.nightVisibility > 0.002f) {
+    constexpr bool kEnableAuroraPass = false;
+    if (kEnableAuroraPass && sky.nightVisibility > 0.002f) {
         ensureAuroraFbo(safeW, safeH);
         glBindFramebuffer(GL_FRAMEBUFFER, auroraFbo_.id());
         glViewport(0, 0, auroraWidth_, auroraHeight_);
@@ -5151,27 +5018,7 @@ RenderStats Renderer::renderFrame(
         glDrawArrays(GL_TRIANGLES, 0, 3);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, safeW, safeH);
-        // Dynamic single-draw-call VBO for 3D Voronoi block fracture shards
-    shardVao_ = gl::createVertexArray();
-    shardVbo_ = gl::createBuffer();
-    shardVboCapacity_ = 24576U;
-    glNamedBufferStorage(
-        shardVbo_.id(),
-        static_cast<GLsizeiptr>(shardVboCapacity_ * sizeof(ShardVertex)),
-        nullptr,
-        GL_DYNAMIC_STORAGE_BIT);
-    glVertexArrayVertexBuffer(shardVao_.id(), 0, shardVbo_.id(), 0, static_cast<GLsizei>(sizeof(ShardVertex)));
-    glEnableVertexArrayAttrib(shardVao_.id(), 0);
-    glVertexArrayAttribFormat(shardVao_.id(), 0, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(ShardVertex, pos)));
-    glVertexArrayAttribBinding(shardVao_.id(), 0, 0);
-    glEnableVertexArrayAttrib(shardVao_.id(), 1);
-    glVertexArrayAttribFormat(shardVao_.id(), 1, 3, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(ShardVertex, normal)));
-    glVertexArrayAttribBinding(shardVao_.id(), 1, 0);
-    glEnableVertexArrayAttrib(shardVao_.id(), 2);
-    glVertexArrayAttribFormat(shardVao_.id(), 2, 2, GL_FLOAT, GL_FALSE, static_cast<GLuint>(offsetof(ShardVertex, uv)));
-    glVertexArrayAttribBinding(shardVao_.id(), 2, 0);
-
-    glEnable(GL_DEPTH_TEST);
+        glEnable(GL_DEPTH_TEST);
         glEnable(GL_CULL_FACE);
     }
 
@@ -5204,6 +5051,9 @@ RenderStats Renderer::renderFrame(
         }
         if (locSkyUnderwater_ >= 0) {
             glProgramUniform4fv(skyProgram_.id(), locSkyUnderwater_, 1, glm::value_ptr(sky.underwaterParams));
+        }
+        if (locSkyWeather_ >= 0) {
+            glProgramUniform4fv(skyProgram_.id(), locSkyWeather_, 1, glm::value_ptr(sky.weatherParams));
         }
         glBindVertexArray(skyVao_.id());
         glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -5313,15 +5163,19 @@ RenderStats Renderer::renderFrame(
             if (!frustum.intersectsAabb(wtag.boundsMin, wtag.boundsMax)) {
                 continue;
             }
-            glBindVertexArray(wgpu.vao.id());
-            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(wgpu.indexCount), GL_UNSIGNED_INT, nullptr);
-            stats.trianglesDrawn += wgpu.indexCount / 3U;
+            if (const GlPooledMesh* pm = lookupMesh(wgpu.mesh.id()); pm != nullptr) {
+                glBindVertexArray(pm->vao.id());
+                glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(wgpu.indexCount), GL_UNSIGNED_INT, nullptr);
+                stats.trianglesDrawn += wgpu.indexCount / 3U;
+            }
         }
 
         if (!dynamicWaterMesh_.empty()) {
-            glBindVertexArray(dynamicWaterMesh_.vao.id());
-            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(dynamicWaterMesh_.indexCount), GL_UNSIGNED_INT, nullptr);
-            stats.trianglesDrawn += dynamicWaterMesh_.indexCount / 3U;
+            if (const GlPooledMesh* pm = lookupMesh(dynamicWaterMesh_.mesh.id()); pm != nullptr) {
+                glBindVertexArray(pm->vao.id());
+                glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(dynamicWaterMesh_.indexCount), GL_UNSIGNED_INT, nullptr);
+                stats.trianglesDrawn += dynamicWaterMesh_.indexCount / 3U;
+            }
         }
 
         glEnable(GL_CULL_FACE);
@@ -5828,9 +5682,9 @@ void Renderer::renderUiToolIcons(
                     glProgramUniform3f(
                         propProgram_.id(),
                         locPropTintColor_,
-                        activePaintIconTipColor_.r,
-                        activePaintIconTipColor_.g,
-                        activePaintIconTipColor_.b);
+                        ic.paintTipColor.r,
+                        ic.paintTipColor.g,
+                        ic.paintTipColor.b);
                 } else if (hasTex && (isFlintOnlyTool(ic.tool) || isFireStarterTool(ic.tool))) {
                     glProgramUniform3f(propProgram_.id(), locPropTintColor_, 1.0f, 1.0f, 1.0f);
                 } else if (hasTex) {
@@ -6196,471 +6050,71 @@ void Renderer::renderUiPlayerPreview(
     glDisable(GL_DEPTH_TEST);
 }
 
+void Renderer::renderUiFrame(int framebufferWidth, int framebufferHeight, const UiFrameData& frame) {
+    // Layer 0: base monochrome glass panels, icons & anti-aliased TTF text
+    if (!frame.baseGeom.empty()) {
+        uiVerts_ = frame.baseGeom;
+        flushUiVerts(framebufferWidth, framebufferHeight, blockAtlas_.id());
+    }
+    if (!frame.baseText.empty()) {
+        uiVerts_ = frame.baseText;
+        flushUiVerts(framebufferWidth, framebufferHeight, uiFontTex_.id());
+    }
+    // 3D Blockbench slot tool icons + optional live 3D Character Portrait
+    if (!frame.baseToolIcons.empty()) {
+        renderUiToolIcons(framebufferWidth, framebufferHeight, frame.baseToolIcons);
+    }
+    if (frame.charPreview.has_value()) {
+        const UiCharacterPreviewReq& cp = *frame.charPreview;
+        activePaintIconTipColor_ = cp.paintTipColor;
+        renderUiPlayerPreview(
+            framebufferWidth,
+            framebufferHeight,
+            cp.box,
+            cp.mouseX,
+            cp.mouseY,
+            cp.timeSec,
+            cp.heldItem,
+            cp.backHolster,
+            cp.bodyType,
+            cp.hairStyleIdx,
+            cp.hairColor,
+            cp.overrideYawDeg);
+    }
+    // Layer 1: top overlays (tooltips, dragged cursor icons, modal dialogs, world map)
+    if (!frame.overlayGeom.empty()) {
+        uiVerts_ = frame.overlayGeom;
+        flushUiVerts(framebufferWidth, framebufferHeight, blockAtlas_.id());
+    }
+    if (!frame.overlayText.empty()) {
+        uiVerts_ = frame.overlayText;
+        flushUiVerts(framebufferWidth, framebufferHeight, uiFontTex_.id());
+    }
+    if (!frame.overlayToolIcons.empty()) {
+        renderUiToolIcons(framebufferWidth, framebufferHeight, frame.overlayToolIcons);
+    }
+    uiVerts_.clear();
+}
+
 void Renderer::renderMenuScreen(int framebufferWidth, int framebufferHeight, const MenuUiState& menu) {
     const int safeW = std::max(1, framebufferWidth);
     const int safeH = std::max(1, framebufferHeight);
     glViewport(0, 0, safeW, safeH);
-
-    // Clean sleek dark-monochrome solid backdrop
-    glClearColor(0.03f, 0.03f, 0.04f, 1.0f);
+    glClearColor(0.02f, 0.024f, 0.036f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-    // Unified monochrome UI palette (AGENTS.md Section 6)
-    constexpr glm::vec4 kUiBg{0.02f, 0.02f, 0.03f, 0.78f};
-    constexpr glm::vec4 kUiBorder{1.0f, 1.0f, 1.0f, 0.24f};
-    constexpr glm::vec4 kBtnDef{0.09f, 0.09f, 0.11f, 0.80f};
-    constexpr glm::vec4 kBtnHov{0.22f, 0.22f, 0.25f, 0.92f};
-    constexpr glm::vec4 kBtnBorderHov{1.0f, 1.0f, 1.0f, 0.65f};
-    constexpr glm::vec4 kUiText{1.0f, 1.0f, 1.0f, 0.96f};
-    constexpr glm::vec4 kUiTextSub{0.76f, 0.76f, 0.78f, 0.88f};
-
-    uiVerts_.clear();
-
-    auto drawButton = [&](const UiRect& r, std::string_view label, bool active = false, bool enabled = true, f32 scale = 2.0f) {
-        const bool hovered = enabled && r.contains(menu.mouseX, menu.mouseY);
-        const glm::vec4 fill = !enabled
-            ? glm::vec4{0.05f, 0.05f, 0.06f, 0.65f}
-            : (active ? glm::vec4{0.24f, 0.24f, 0.28f, 0.94f} : (hovered ? kBtnHov : kBtnDef));
-        const glm::vec4 bdr = !enabled
-            ? glm::vec4{1.0f, 1.0f, 1.0f, 0.12f}
-            : (active ? glm::vec4{1.0f, 1.0f, 1.0f, 0.92f} : (hovered ? kBtnBorderHov : kUiBorder));
-        const glm::vec4 txt = enabled ? kUiText : glm::vec4{0.50f, 0.50f, 0.52f, 0.72f};
-        pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, fill);
-        pushUiBorderRect(uiVerts_, r.x, r.y, r.w, r.h, active ? 1.8f : 1.0f, bdr);
-        const f32 tw = measureUiTextWidth(label, scale);
-        const f32 th = 7.0f * scale;
-        pushUiText(uiVerts_, r.x + (r.w - tw) * 0.5f, r.y + (r.h - th) * 0.5f, scale, label, txt);
-    };
-
-    std::optional<UiRect> menuPreviewBox{};
-    CharacterProfile menuPreviewProfile{};
-    bool renderMenuPreview3D = false;
-
-    if (menu.mode == MenuScreenMode::MainMenu) {
-        const MainMenuLayout layout = computeMainMenuLayout(safeW, safeH);
-        const UiRect& p = layout.panel;
-        pushUiRect(uiVerts_, p.x, p.y, p.w, p.h, kUiBg);
-        pushUiBorderRect(uiVerts_, p.x, p.y, p.w, p.h, 1.0f, kUiBorder);
-
-        constexpr f32 kTitleScale = 3.0f;
-        const std::string_view title = "VOXEL ENGINE";
-        const f32 titleW = measureUiTextWidth(title, kTitleScale);
-        pushUiText(uiVerts_, p.x + (p.w - titleW) * 0.5f, p.y + 30.0f, kTitleScale, title, kUiText);
-
-        constexpr f32 kSubScale = 1.40f;
-        const std::string sub = menu.activeCharacterLabel.empty()
-            ? std::string("3D CUBIC VOXEL WORLD")
-            : ("ACTIVE SKIN: " + menu.activeCharacterLabel);
-        const f32 subW = measureUiTextWidth(sub, kSubScale);
-        pushUiText(uiVerts_, p.x + (p.w - subW) * 0.5f, p.y + 68.0f, kSubScale, sub, kUiTextSub);
-
-        drawButton(layout.singlePlayerBtn, "SINGLE PLAYER");
-        drawButton(layout.charactersBtn, "CHARACTERS");
-        drawButton(layout.multiPlayerBtn, "MULTI PLAYER");
-        drawButton(layout.schematicBtn, "SCHEMATIC");
-        drawButton(layout.optionsBtn, "OPTIONS");
-        drawButton(layout.exitBtn, "EXIT");
-    } else if (menu.mode == MenuScreenMode::Options) {
-        drawOptionsMenuPanel(safeW, safeH, menu, false);
-    } else if (menu.mode == MenuScreenMode::SinglePlayerWorlds) {
-        const SinglePlayerLayout layout = computeSinglePlayerLayout(safeW, safeH);
-        const UiRect& p = layout.panel;
-        pushUiRect(uiVerts_, p.x, p.y, p.w, p.h, kUiBg);
-        pushUiBorderRect(uiVerts_, p.x, p.y, p.w, p.h, 1.0f, kUiBorder);
-
-        const std::string charBtnLabel = menu.activeCharacterLabel.empty()
-            ? std::string("CHARACTER")
-            : ("SKIN: " + menu.activeCharacterLabel);
-        drawButton(layout.changeCharBtn, charBtnLabel, false, true, 1.25f);
-
-        constexpr f32 kTitleScale = 2.15f;
-        const std::string_view title = "SINGLE PLAYER";
-        const f32 titleW = measureUiTextWidth(title, kTitleScale);
-        pushUiText(uiVerts_, p.x + (p.w - titleW) * 0.5f + 54.0f, p.y + 22.0f, kTitleScale, title, kUiText);
-
-        char countBuf[48]{};
-        std::snprintf(countBuf, sizeof(countBuf), "%zu SAVED WORLD%s", menu.worldList.size(), menu.worldList.size() == 1U ? "" : "S");
-        const f32 countW = measureUiTextWidth(countBuf, 1.20f);
-        pushUiText(uiVerts_, p.x + p.w - 22.0f - countW, p.y + 30.0f, 1.20f, countBuf, kUiTextSub);
-
-        if (menu.worldList.empty()) {
-            const UiRect emptyBox{p.x + 22.0f, p.y + 68.0f, p.w - 44.0f, 300.0f};
-            pushUiRect(uiVerts_, emptyBox.x, emptyBox.y, emptyBox.w, emptyBox.h, kBtnDef);
-            pushUiBorderRect(uiVerts_, emptyBox.x, emptyBox.y, emptyBox.w, emptyBox.h, 1.0f, kUiBorder);
-            const std::string_view msg1 = "NO SAVED WORLDS YET";
-            const std::string_view msg2 = "CLICK CREATE NEW WORLD BELOW TO START";
-            pushUiText(uiVerts_, emptyBox.x + (emptyBox.w - measureUiTextWidth(msg1, 1.85f)) * 0.5f, emptyBox.y + 118.0f, 1.85f, msg1, kUiText);
-            pushUiText(uiVerts_, emptyBox.x + (emptyBox.w - measureUiTextWidth(msg2, 1.35f)) * 0.5f, emptyBox.y + 154.0f, 1.35f, msg2, kUiTextSub);
-        } else {
-            const std::size_t startIdx = static_cast<std::size_t>(std::max(0, menu.worldListScroll));
-            for (std::size_t i = 0; i < SinglePlayerLayout::kMaxVisible; ++i) {
-                const std::size_t worldIdx = startIdx + i;
-                const UiRect& r = layout.rows[i];
-                if (worldIdx >= menu.worldList.size()) {
-                    pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, glm::vec4{0.05f, 0.05f, 0.06f, 0.40f});
-                    pushUiBorderRect(uiVerts_, r.x, r.y, r.w, r.h, 1.0f, glm::vec4{1.0f, 1.0f, 1.0f, 0.08f});
-                    continue;
-                }
-                const WorldListItemUi& wi = menu.worldList[worldIdx];
-                const bool selected = (static_cast<i32>(worldIdx) == menu.selectedWorldIndex);
-                const bool hovered = r.contains(menu.mouseX, menu.mouseY);
-                pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, selected ? kBtnHov : (hovered ? glm::vec4{0.15f, 0.15f, 0.18f, 0.88f} : kBtnDef));
-                pushUiBorderRect(
-                    uiVerts_,
-                    r.x,
-                    r.y,
-                    r.w,
-                    r.h,
-                    selected ? 2.0f : 1.0f,
-                    selected ? glm::vec4{1.0f, 1.0f, 1.0f, 0.94f} : (hovered ? kBtnBorderHov : kUiBorder));
-
-                pushUiText(uiVerts_, r.x + 14.0f, r.y + 11.0f, 1.80f, wi.name, kUiText);
-                pushUiText(uiVerts_, r.x + 14.0f, r.y + 36.0f, 1.25f, wi.subtitle, kUiTextSub);
-
-                const char* badge = gameModeName(wi.mode);
-                const f32 bw = measureUiTextWidth(badge, 1.25f) + 14.0f;
-                const f32 bh = 22.0f;
-                const f32 bx = r.x + r.w - bw - 12.0f;
-                const f32 by = r.y + 10.0f;
-                pushUiRect(uiVerts_, bx, by, bw, bh, selected ? kUiBg : glm::vec4{0.04f, 0.04f, 0.05f, 0.85f});
-                pushUiBorderRect(uiVerts_, bx, by, bw, bh, 1.0f, selected ? kBtnBorderHov : kUiBorder);
-                pushUiText(uiVerts_, bx + 7.0f, by + 6.0f, 1.25f, badge, kUiText);
-            }
-        }
-
-        const bool hasSel = (menu.selectedWorldIndex >= 0 &&
-                             static_cast<std::size_t>(menu.selectedWorldIndex) < menu.worldList.size());
-        drawButton(layout.playBtn, "PLAY SELECTED", false, hasSel, 1.75f);
-        drawButton(layout.createBtn, "CREATE NEW WORLD", false, true, 1.75f);
-        drawButton(
-            layout.deleteBtn,
-            menu.confirmDeleteWorld ? "CONFIRM DELETE?" : "DELETE WORLD",
-            menu.confirmDeleteWorld,
-            hasSel,
-            1.65f);
-        drawButton(layout.backBtn, "BACK", false, true, 1.65f);
-    } else if (menu.mode == MenuScreenMode::CreateWorld) {
-        const CreateWorldLayout layout = computeCreateWorldLayout(safeW, safeH);
-        const UiRect& p = layout.panel;
-        pushUiRect(uiVerts_, p.x, p.y, p.w, p.h, kUiBg);
-        pushUiBorderRect(uiVerts_, p.x, p.y, p.w, p.h, 1.0f, kUiBorder);
-
-        constexpr f32 kTitleScale = 2.25f;
-        const std::string_view title = "CREATE NEW WORLD";
-        pushUiText(uiVerts_, p.x + (p.w - measureUiTextWidth(title, kTitleScale)) * 0.5f, p.y + 20.0f, kTitleScale, title, kUiText);
-
-        const bool blinkOn = (std::fmod(menu.timeSec, 1.0f) < 0.55f);
-        auto drawTextField = [&](const UiRect& r, std::string_view label, std::string_view value, std::string_view placeholder, bool focused) {
-            pushUiText(uiVerts_, r.x, r.y - 20.0f, 1.35f, label, kUiTextSub);
-            pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, focused ? glm::vec4{0.14f, 0.14f, 0.17f, 0.90f} : kBtnDef);
-            pushUiBorderRect(uiVerts_, r.x, r.y, r.w, r.h, focused ? 1.8f : 1.0f, focused ? glm::vec4{1.0f, 1.0f, 1.0f, 0.90f} : kUiBorder);
-            char buf[96]{};
-            if (value.empty()) {
-                std::snprintf(buf, sizeof(buf), "%.*s%s", static_cast<int>(std::min<std::size_t>(placeholder.size(), 48U)), placeholder.data(), (focused && blinkOn) ? "-" : "");
-                pushUiText(uiVerts_, r.x + 12.0f, r.y + 12.0f, 1.55f, buf, kUiTextSub);
-            } else {
-                std::snprintf(buf, sizeof(buf), "%.*s%s", static_cast<int>(std::min<std::size_t>(value.size(), 40U)), value.data(), (focused && blinkOn) ? "-" : "");
-                pushUiText(uiVerts_, r.x + 12.0f, r.y + 12.0f, 1.55f, buf, kUiText);
-            }
-        };
-
-        drawTextField(layout.nameBox, "WORLD NAME", menu.createWorldName, "NEW WORLD", menu.createWorldFocusedField == 0);
-
-        pushUiText(uiVerts_, layout.survivalBtn.x, layout.survivalBtn.y - 20.0f, 1.35f, "GAME MODE", kUiTextSub);
-        drawButton(layout.survivalBtn, "SURVIVAL", menu.createWorldMode == GameMode::Survival, true, 1.75f);
-        drawButton(layout.creativeBtn, "CREATIVE", menu.createWorldMode == GameMode::Creative, true, 1.75f);
-
-        pushUiText(uiVerts_, layout.normalTypeBtn.x, layout.normalTypeBtn.y - 20.0f, 1.35f, "WORLD TYPE", kUiTextSub);
-        drawButton(layout.normalTypeBtn, "NORMAL", !menu.createWorldFlat, true, 1.75f);
-        drawButton(layout.flatTypeBtn, "FLATLAND", menu.createWorldFlat, true, 1.75f);
-
-        drawTextField(layout.seedBox, "SEED (OPTIONAL)", menu.createWorldSeed, "RANDOM SEED", menu.createWorldFocusedField == 1);
-
-        drawButton(layout.createBtn, "CREATE & PLAY", false, true, 1.75f);
-        drawButton(layout.cancelBtn, "CANCEL", false, true, 1.75f);
-    } else if (menu.mode == MenuScreenMode::MultiPlayer) {
-        const MultiPlayerLayout layout = computeMultiPlayerLayout(safeW, safeH);
-        const UiRect& p = layout.panel;
-        pushUiRect(uiVerts_, p.x, p.y, p.w, p.h, kUiBg);
-        pushUiBorderRect(uiVerts_, p.x, p.y, p.w, p.h, 1.0f, kUiBorder);
-
-        const std::string_view title = "MULTI PLAYER";
-        pushUiText(uiVerts_, p.x + (p.w - measureUiTextWidth(title, 2.35f)) * 0.5f, p.y + 30.0f, 2.35f, title, kUiText);
-
-        const std::string_view soon = "COMING SOON";
-        pushUiText(uiVerts_, p.x + (p.w - measureUiTextWidth(soon, 2.0f)) * 0.5f, p.y + 96.0f, 2.0f, soon, kUiText);
-
-        const std::string_view sub = "MULTIPLAYER NETWORKING IS IN DEVELOPMENT";
-        pushUiText(uiVerts_, p.x + (p.w - measureUiTextWidth(sub, 1.25f)) * 0.5f, p.y + 132.0f, 1.25f, sub, kUiTextSub);
-
-        drawButton(layout.backBtn, "BACK", false, true, 1.85f);
-    } else if (menu.mode == MenuScreenMode::LoadingWorld) {
-        const f32 cx = static_cast<f32>(safeW) * 0.5f;
-        const f32 cy = static_cast<f32>(safeH) * 0.5f;
-        constexpr f32 kPanelW = 580.0f;
-        constexpr f32 kPanelH = 316.0f;
-        const f32 px = cx - kPanelW * 0.5f;
-        const f32 py = cy - kPanelH * 0.5f;
-
-        pushUiRect(uiVerts_, px, py, kPanelW, kPanelH, kUiBg);
-        pushUiBorderRect(uiVerts_, px, py, kPanelW, kPanelH, 1.0f, kUiBorder);
-
-        constexpr f32 kTitleScale = 2.35f;
-        const std::string_view title = menu.loadingTitle.empty() ? "GENERATING WORLD" : menu.loadingTitle;
-        const f32 titleW = measureUiTextWidth(title, kTitleScale);
-        pushUiText(uiVerts_, px + (kPanelW - titleW) * 0.5f, py + 20.0f, kTitleScale, title, kUiText);
-
-        if (!menu.loadingSubtitle.empty()) {
-            const f32 subW = measureUiTextWidth(menu.loadingSubtitle, 1.25f);
-            pushUiText(uiVerts_, px + (kPanelW - subW) * 0.5f, py + 48.0f, 1.25f, menu.loadingSubtitle, kUiTextSub);
-        }
-
-        // Progress bar track & crisp white fill
-        constexpr f32 kBarW = 524.0f;
-        constexpr f32 kBarH = 16.0f;
-        const f32 bx = cx - kBarW * 0.5f;
-        const f32 by = py + 72.0f;
-        const f32 prog = std::clamp(menu.loadingProgress, 0.0f, 1.0f);
-        pushUiRect(uiVerts_, bx, by, kBarW, kBarH, kBtnDef);
-        if (prog > 0.005f) {
-            pushUiRect(uiVerts_, bx + 2.0f, by + 2.0f, (kBarW - 4.0f) * prog, kBarH - 4.0f, kUiText);
-        }
-        pushUiBorderRect(uiVerts_, bx, by, kBarW, kBarH, 1.0f, kUiBorder);
-
-        // Live current stage + percentage
-        constexpr f32 kStageScale = 1.50f;
-        const std::string_view stageStr = menu.loadingStage.empty() ? "LOADING..." : menu.loadingStage;
-        pushUiText(uiVerts_, bx, by + 26.0f, kStageScale, stageStr, kUiText);
-
-        char pctBuf[32]{};
-        std::snprintf(pctBuf, sizeof(pctBuf), "%d%%", static_cast<int>(std::lround(prog * 100.0f)));
-        const f32 pctW = measureUiTextWidth(pctBuf, kStageScale);
-        pushUiText(uiVerts_, bx + kBarW - pctW, by + 26.0f, kStageScale, pctBuf, kUiText);
-
-        // Live detail sub-line (exact current operation / restored counts / spawn biome)
-        if (!menu.loadingDetail.empty()) {
-            pushUiText(uiVerts_, bx, by + 48.0f, 1.22f, menu.loadingDetail, kUiTextSub);
-        }
-
-        // 4-Phase Live Step Checklist Box
-        const f32 listY = by + 72.0f;
-        const f32 listH = 98.0f;
-        pushUiRect(uiVerts_, bx, listY, kBarW, listH, glm::vec4{0.05f, 0.05f, 0.06f, 0.72f});
-        pushUiBorderRect(uiVerts_, bx, listY, kBarW, listH, 1.0f, kUiBorder);
-
-        constexpr std::array<const char*, 4> kPhaseLabels{{
-            "TERRAIN NOISE, BIOMES & RIVER HYDROLOGY",
-            "WORLD DATA, SAVED EDITS & SPAWN LOCATION",
-            "3D CUBIC CHUNKS, SURFACE COLUMNS & WATER",
-            "TREES, VEGETATION & GROUND FORAGING PROPS",
-        }};
-        for (i32 si = 0; si < 4; ++si) {
-            const bool done = (si < menu.loadingStepIndex);
-            const bool active = (si == menu.loadingStepIndex);
-            const char* tag = done ? "[OK]" : (active ? "[..]" : "[  ]");
-            const glm::vec4 col = done
-                ? glm::vec4{0.84f, 0.90f, 0.84f, 0.92f}
-                : (active ? kUiText : glm::vec4{0.48f, 0.48f, 0.52f, 0.72f});
-            char line[96]{};
-            std::snprintf(line, sizeof(line), "%s  %s", tag, kPhaseLabels[static_cast<std::size_t>(si)]);
-            pushUiText(uiVerts_, bx + 12.0f, listY + 12.0f + static_cast<f32>(si) * 21.0f, 1.25f, line, col);
-        }
-
-        // Live Telemetry Counters Footer Bar
-        const f32 footY = listY + listH + 14.0f;
-        char statsBuf[160]{};
-        std::snprintf(
-            statsBuf,
-            sizeof(statsBuf),
-            "CHUNKS %u/%u   COLS %u   WATER %u   TREES %u   PROPS %u   %.1FS",
-            menu.loadedChunks,
-            menu.targetChunks,
-            menu.loadedColumns,
-            menu.loadedWaterColumns,
-            menu.loadedTrees,
-            menu.loadedGroundProps,
-            menu.loadingElapsedSec);
-        const f32 sw = measureUiTextWidth(statsBuf, 1.22f);
-        pushUiText(uiVerts_, px + (kPanelW - sw) * 0.5f, footY, 1.22f, statsBuf, kUiTextSub);
-    } else if (menu.mode == MenuScreenMode::CharacterSelect) {
-        const CharacterSelectLayout layout = computeCharacterSelectLayout(safeW, safeH);
-        const UiRect& p = layout.panel;
-        pushUiRect(uiVerts_, p.x, p.y, p.w, p.h, kUiBg);
-        pushUiBorderRect(uiVerts_, p.x, p.y, p.w, p.h, 1.0f, kUiBorder);
-
-        const std::string_view title = menu.characterSelectForPlay ? "SELECT CHARACTER" : "CHARACTERS (SKINS)";
-        pushUiText(uiVerts_, p.x + 22.0f, p.y + 18.0f, 2.2f, title, kUiText);
-        const std::string_view sub = "SHARED ACROSS ALL WORLDS";
-        pushUiText(uiVerts_, p.x + p.w - 22.0f - measureUiTextWidth(sub, 1.25f), p.y + 26.0f, 1.25f, sub, kUiTextSub);
-
-        // Left 3D Turntable Stage
-        pushUiRect(uiVerts_, layout.previewBox.x, layout.previewBox.y, layout.previewBox.w, layout.previewBox.h, glm::vec4{0.04f, 0.04f, 0.05f, 0.92f});
-        pushUiBorderRect(uiVerts_, layout.previewBox.x, layout.previewBox.y, layout.previewBox.w, layout.previewBox.h, 1.0f, kUiBorder);
-        drawButton(layout.rotateLeftBtn, "< ROTATE", false, true, 1.4f);
-        drawButton(layout.rotateRightBtn, "ROTATE >", false, true, 1.4f);
-
-        const bool hasSel = (menu.selectedCharacterIndex >= 0 &&
-                             static_cast<std::size_t>(menu.selectedCharacterIndex) < menu.characterList.size());
-        if (hasSel) {
-            menuPreviewProfile = menu.characterList[static_cast<std::size_t>(menu.selectedCharacterIndex)];
-            menuPreviewBox = layout.previewBox;
-            renderMenuPreview3D = true;
-
-            const std::string badge = menuPreviewProfile.name + "  [" + bodyTypeName(menuPreviewProfile.bodyType) + "]";
-            pushUiText(
-                uiVerts_,
-                layout.previewBox.x + (layout.previewBox.w - measureUiTextWidth(badge, 1.35f)) * 0.5f,
-                layout.previewBox.y + layout.previewBox.h - 24.0f,
-                1.35f,
-                badge,
-                kUiText);
-        }
-
-        // Right Character Roster List
-        const std::size_t startIdx = static_cast<std::size_t>(std::max(0, menu.characterListScroll));
-        for (std::size_t i = 0U; i < CharacterSelectLayout::kMaxVisible; ++i) {
-            const std::size_t idx = startIdx + i;
-            const UiRect& r = layout.rows[i];
-            if (idx >= menu.characterList.size()) {
-                pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, glm::vec4{0.05f, 0.05f, 0.06f, 0.40f});
-                pushUiBorderRect(uiVerts_, r.x, r.y, r.w, r.h, 1.0f, glm::vec4{1.0f, 1.0f, 1.0f, 0.08f});
-                continue;
-            }
-            const CharacterProfile& cp = menu.characterList[idx];
-            const bool selected = (static_cast<i32>(idx) == menu.selectedCharacterIndex);
-            const bool hovered = r.contains(menu.mouseX, menu.mouseY);
-            pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, selected ? glm::vec4{0.22f, 0.22f, 0.26f, 0.92f} : (hovered ? kBtnHov : kBtnDef));
-            pushUiBorderRect(uiVerts_, r.x, r.y, r.w, r.h, selected ? 1.8f : 1.0f, selected ? glm::vec4{1.0f, 1.0f, 1.0f, 0.92f} : (hovered ? kBtnBorderHov : kUiBorder));
-            pushUiText(uiVerts_, r.x + 14.0f, r.y + 11.0f, 1.85f, cp.name, kUiText);
-            char detail[96]{};
-            std::snprintf(
-                detail,
-                sizeof(detail),
-                "%s   |   HAIR: %s   |   TOP: %s",
-                bodyTypeName(cp.bodyType),
-                hairStyleName(cp.hairStyleIdx),
-                topStyleName(cp.topStyleIdx));
-            pushUiText(uiVerts_, r.x + 14.0f, r.y + 36.0f, 1.15f, detail, kUiTextSub);
-        }
-
-        drawButton(layout.continueBtn, menu.characterSelectForPlay ? "CONTINUE TO WORLDS" : "USE CHARACTER", hasSel, hasSel, 1.55f);
-        drawButton(layout.createBtn, "CREATE NEW", false, true, 1.60f);
-        drawButton(layout.editBtn, "EDIT", false, hasSel, 1.50f);
-        const bool canDelete = hasSel && menu.characterList.size() > 1U;
-        drawButton(layout.deleteBtn, menu.confirmDeleteCharacter ? "CONFIRM?" : "DELETE", menu.confirmDeleteCharacter, canDelete, 1.45f);
-        drawButton(layout.backBtn, "BACK", false, true, 1.50f);
-    } else if (menu.mode == MenuScreenMode::CharacterCreator) {
-        const CharacterCreatorLayout layout = computeCharacterCreatorLayout(safeW, safeH);
-        const UiRect& p = layout.panel;
-        const CharacterProfile& ep = menu.editingCharacter;
-        pushUiRect(uiVerts_, p.x, p.y, p.w, p.h, kUiBg);
-        pushUiBorderRect(uiVerts_, p.x, p.y, p.w, p.h, 1.0f, kUiBorder);
-
-        pushUiText(uiVerts_, p.x + 20.0f, p.y + 16.0f, 2.15f, "CHARACTER CREATOR", kUiText);
-        const std::string_view hint = "DRAG PREVIEW TO ROTATE 360";
-        pushUiText(uiVerts_, p.x + p.w - 20.0f - measureUiTextWidth(hint, 1.20f), p.y + 24.0f, 1.20f, hint, kUiTextSub);
-
-        // Left Stage: Live 3D Turntable + Name + Male/Female + Randomize
-        pushUiRect(uiVerts_, layout.previewBox.x, layout.previewBox.y, layout.previewBox.w, layout.previewBox.h, glm::vec4{0.04f, 0.04f, 0.05f, 0.92f});
-        pushUiBorderRect(uiVerts_, layout.previewBox.x, layout.previewBox.y, layout.previewBox.w, layout.previewBox.h, 1.0f, kUiBorder);
-        menuPreviewProfile = ep;
-        menuPreviewBox = layout.previewBox;
-        renderMenuPreview3D = true;
-
-        drawButton(layout.rotateLeftBtn, "< SPIN", false, true, 1.30f);
-        drawButton(layout.rotateRightBtn, "SPIN >", false, true, 1.30f);
-
-        pushUiText(uiVerts_, layout.nameBox.x, layout.nameBox.y - 14.0f, 1.15f, "CHARACTER NAME", kUiTextSub);
-        const bool nameAct = menu.creatorNameFocused;
-        pushUiRect(uiVerts_, layout.nameBox.x, layout.nameBox.y, layout.nameBox.w, layout.nameBox.h, kBtnDef);
-        pushUiBorderRect(uiVerts_, layout.nameBox.x, layout.nameBox.y, layout.nameBox.w, layout.nameBox.h, nameAct ? 1.8f : 1.0f, nameAct ? glm::vec4{1.0f, 1.0f, 1.0f, 0.92f} : kUiBorder);
-        const std::string nameDisp = ep.name + (nameAct && (std::fmod(menu.timeSec, 1.0f) < 0.55f) ? "_" : "");
-        pushUiText(uiVerts_, layout.nameBox.x + 10.0f, layout.nameBox.y + 9.0f, 1.65f, nameDisp, kUiText);
-
-        drawButton(layout.maleBtn, "MALE", ep.bodyType == BodyType::Male, true, 1.50f);
-        drawButton(layout.femaleBtn, "FEMALE", ep.bodyType == BodyType::Female, true, 1.50f);
-        drawButton(layout.randomizeBtn, "RANDOMIZE", false, true, 1.55f);
-
-        // Right Customizer Rows (2D Skin/Clothing Layers + 3D Hair)
-        auto drawSwatches = [&](const auto& rects, u8 activeIdx, auto colorFn) {
-            for (std::size_t i = 0; i < rects.size(); ++i) {
-                const UiRect& sr = rects[i];
-                const glm::vec3 c = colorFn(static_cast<u8>(i));
-                const bool sel = (static_cast<u8>(i) == activeIdx);
-                const bool hov = sr.contains(menu.mouseX, menu.mouseY);
-                pushUiRect(uiVerts_, sr.x, sr.y, sr.w, sr.h, glm::vec4{c, 1.0f});
-                pushUiBorderRect(
-                    uiVerts_, sr.x, sr.y, sr.w, sr.h,
-                    sel ? 2.2f : 1.0f,
-                    sel ? glm::vec4{1.0f, 1.0f, 1.0f, 1.0f} : (hov ? kBtnBorderHov : glm::vec4{1.0f, 1.0f, 1.0f, 0.30f}));
-            }
-        };
-
-        auto drawStyleSelector = [&](f32 labelY, const char* label, const UiRect& prevB, const UiRect& nextB, const char* valText) {
-            pushUiText(uiVerts_, prevB.x, labelY, 1.25f, label, kUiTextSub);
-            drawButton(prevB, "<", false, true, 1.5f);
-            drawButton(nextB, ">", false, true, 1.5f);
-            const UiRect mid{prevB.x + prevB.w + 4.0f, prevB.y, (nextB.x - (prevB.x + prevB.w)) - 8.0f, prevB.h};
-            pushUiRect(uiVerts_, mid.x, mid.y, mid.w, mid.h, glm::vec4{0.05f, 0.05f, 0.06f, 0.85f});
-            pushUiBorderRect(uiVerts_, mid.x, mid.y, mid.w, mid.h, 1.0f, kUiBorder);
-            const f32 tw = measureUiTextWidth(valText, 1.32f);
-            pushUiText(uiVerts_, mid.x + (mid.w - tw) * 0.5f, mid.y + 9.0f, 1.32f, valText, kUiText);
-        };
-
-        // Row 0: Skin Tone
-        pushUiText(uiVerts_, layout.skinSwatches[0].x, layout.skinSwatches[0].y - 18.0f, 1.25f, "SKIN TONE (2D BASE LAYER)", kUiTextSub);
-        drawSwatches(layout.skinSwatches, ep.skinToneIdx, skinToneColor);
-
-        // Row 1: Eyes
-        drawStyleSelector(layout.eyePrevBtn.y - 16.0f, "FACE & EYES (2D LAYER)", layout.eyePrevBtn, layout.eyeNextBtn, eyeStyleName(ep.eyeStyleIdx));
-        drawSwatches(layout.eyeSwatches, ep.eyeColorIdx, eyeColorRgb);
-
-        // Row 2: 3D Hair
-        drawStyleSelector(layout.hairPrevBtn.y - 16.0f, "HAIRSTYLE (3D MODEL)", layout.hairPrevBtn, layout.hairNextBtn, hairStyleName(ep.hairStyleIdx));
-        drawSwatches(layout.hairSwatches, ep.hairColorIdx, hairColorRgb);
-
-        // Row 3: 2D Top
-        drawStyleSelector(layout.topPrevBtn.y - 16.0f, "SHIRT / TOP (2D LAYER)", layout.topPrevBtn, layout.topNextBtn, topStyleName(ep.topStyleIdx));
-        drawSwatches(layout.topSwatches, ep.topColorIdx, clothColorRgb);
-
-        // Row 4: 2D Bottom
-        drawStyleSelector(layout.bottomPrevBtn.y - 16.0f, "PANTS / BOTTOM (2D LAYER)", layout.bottomPrevBtn, layout.bottomNextBtn, bottomStyleName(ep.bottomStyleIdx));
-        drawSwatches(layout.bottomSwatches, ep.bottomColorIdx, clothColorRgb);
-
-        // Row 5: 2D Footwear
-        drawStyleSelector(layout.bootsPrevBtn.y - 16.0f, "FOOTWEAR (2D LAYER)", layout.bootsPrevBtn, layout.bootsNextBtn, bootsStyleName(ep.bootsStyleIdx));
-        drawSwatches(layout.bootsSwatches, ep.bootsColorIdx, clothColorRgb);
-
-        // Row 6: 2D Accessories
-        drawStyleSelector(layout.accPrevBtn.y - 16.0f, "ACCESSORIES (2D OVERLAY)", layout.accPrevBtn, layout.accNextBtn, accessoryStyleName(ep.accessoryIdx));
-
-        drawButton(layout.saveBtn, "SAVE CHARACTER", true, true, 1.70f);
-        drawButton(layout.cancelBtn, "CANCEL", false, true, 1.70f);
-    }
-
-    flushUiVerts(safeW, safeH);
-
-    // Draw Live 3D Turntable Character Preview on top of the preview stage panel!
-    if (renderMenuPreview3D && menuPreviewBox.has_value()) {
-        renderUiPlayerPreview(
-            safeW,
-            safeH,
-            *menuPreviewBox,
-            menu.mouseX,
-            menu.mouseY,
-            menu.timeSec,
-            HotbarItem{},
-            {},
-            menuPreviewProfile.bodyType,
-            menuPreviewProfile.hairStyleIdx,
-            hairColorRgb(menuPreviewProfile.hairColorIdx),
-            menu.previewYawDeg);
-    }
+    UiBackendBadgeInfo badge{};
+    badge.backendName = backendDisplayName();
+    badge.deviceName = gpuDeviceName_;
+    badge.gpuTimeMs = lastGpuTimeMs_;
+    badge.hasScaffoldModel = (scaffoldIconModel_.handleMesh.indexCount > 0U);
+    UiComposer::composeMenu(uiFont_, safeW, safeH, menu, badge, uiFrame_);
+    renderUiFrame(safeW, safeH, uiFrame_);
 }
 
 void Renderer::renderHud(
     const glm::vec3& cameraPos,
-    const glm::vec3& cameraFwd,
+    const glm::vec3& cameraForward,
     const glm::mat4& viewProj,
     const SkyFrameState& sky,
     const PerfStats& perfStats,
@@ -6677,2416 +6131,127 @@ void Renderer::renderHud(
     std::span<const FloatingCombatTextRender> floatingCombatTexts,
     int framebufferWidth,
     int framebufferHeight) {
-    // Unified monochrome UI theme (translucent black + subtle white border + crisp white text)
-    constexpr glm::vec4 kUiBg{0.02f, 0.02f, 0.03f, 0.78f};
-    constexpr glm::vec4 kUiBorder{1.0f, 1.0f, 1.0f, 0.24f};
-    constexpr glm::vec4 kUiText{1.0f, 1.0f, 1.0f, 0.96f};
-    constexpr glm::vec4 kUiTextSub{0.76f, 0.76f, 0.78f, 0.88f};
     activePaintIconTipColor_ = playerState.paintBrushTipColor;
-
-    char xyzLine[96]{};
-    std::snprintf(
-        xyzLine,
-        sizeof(xyzLine),
-        "X: %.1f  Y: %.1f  Z: %.1f",
-        cameraPos.x,
-        cameraPos.y,
-        cameraPos.z);
-
-    const ChunkCoord cc = worldToChunkCoord(cameraPos.x, cameraPos.y, cameraPos.z);
-    char chunkLine[64]{};
-    std::snprintf(chunkLine, sizeof(chunkLine), "CHUNK %d, %d, %d", cc.x, cc.y, cc.z);
-
-    char biomeLine[64]{};
-    std::snprintf(biomeLine, sizeof(biomeLine), "BIOME: %s", biomeName(hudBiome));
-
-    // Convert sky timeOfDay01 [0..1] (0=06:00 sunrise, 0.25=12:00 noon, 0.5=18:00 sunset, 0.75=00:00 midnight)
-    const i32 totalMins = static_cast<i32>(std::fmod(sky.timeOfDay01 * 1440.0f + 360.0f, 1440.0f));
-    const i32 hh = totalMins / 60;
-    const i32 mm = totalMins % 60;
-    const char* phaseStr = (sky.nightVisibility > 0.35f) ? "NIGHT" : ((sky.sunDir.y < 0.14f) ? "DUSK" : "DAY");
-    char timeLine[96]{};
-    std::snprintf(
-        timeLine,
-        sizeof(timeLine),
-        "TIME %02d:%02d %s  |  %s D%d/%d",
-        hh,
-        mm,
-        phaseStr,
-        seasonName(sky.season.season),
-        sky.season.dayInSeason,
-        sky.season.daysPerSeason);
-
-    char windLine[96]{};
-    const int shelterPct = static_cast<int>(std::lround(std::clamp(hudWind.shelterFactor, 0.0f, 1.0f) * 100.0f));
-    if (shelterPct >= 10) {
-        std::snprintf(
-            windLine,
-            sizeof(windLine),
-            "WIND FROM %s  %.1f M/S  (SHELTER %d%%)",
-            hudWind.compassFrom,
-            hudWind.localSpeedMs,
-            shelterPct);
-    } else {
-        std::snprintf(
-            windLine,
-            sizeof(windLine),
-            "WIND FROM %s  %.1f M/S  (%s)",
-            hudWind.compassFrom,
-            hudWind.localSpeedMs,
-            hudWind.exposureLabel);
-    }
-
-    char tempLine[96]{};
-    if (std::abs(hudThermo.feelsLikeC - hudThermo.airTempC) >= 0.6f) {
-        std::snprintf(
-            tempLine,
-            sizeof(tempLine),
-            "TEMP %.1f C  FEELS %.1f C  (%s)",
-            hudThermo.airTempC,
-            hudThermo.feelsLikeC,
-            hudThermo.comfortLabel);
-    } else {
-        std::snprintf(
-            tempLine,
-            sizeof(tempLine),
-            "TEMP %.1f C  (%s)",
-            hudThermo.airTempC,
-            hudThermo.comfortLabel);
-    }
-
-    char waterLine[96]{};
-    const bool isSubmerged = (sky.underwaterParams.x > 0.01f);
-    const bool showWaterLine = isSubmerged || hudWaterSample.hasWater;
-    if (pauseOverlay.damageFlashAlpha > 0.005f) {
-        pushUiRect(
-            uiVerts_,
-            0.0f,
-            0.0f,
-            static_cast<f32>(framebufferWidth),
-            static_cast<f32>(framebufferHeight),
-            glm::vec4{0.62f, 0.06f, 0.06f, std::clamp(pauseOverlay.damageFlashAlpha, 0.0f, 0.42f)});
-    }
-    if (isSubmerged) {
-        const char* zone = (sky.underwaterParams.x >= 200.0f) ? "ABYSS"
-            : ((sky.underwaterParams.x >= 45.0f) ? "TWILIGHT" : "UNDERWATER");
-        std::snprintf(waterLine, sizeof(waterLine), "DEPTH %.1f M  (%s)", sky.underwaterParams.x, zone);
-    } else if (hudWaterSample.hasWater) {
-        const f32 spd = glm::length(hudWaterSample.flowVelocity);
-        std::snprintf(
-            waterLine,
-            sizeof(waterLine),
-            "FLOW %.1f M/S  Q %.1f  PWR %.0f KW",
-            spd,
-            hudWaterSample.dischargeQ,
-            hudWaterSample.hydraulicPowerKw);
-    }
-
-    constexpr f32 kScaleMain = 2.0f;
-    constexpr f32 kScaleSub = 1.5f;
-    constexpr f32 kPadX = 12.0f;
-    constexpr f32 kPadY = 9.0f;
-    constexpr f32 kMargin = 14.0f;
-    constexpr f32 kWindArrowSlot = 24.0f;
-
-    const f32 wMain = measureUiTextWidth(xyzLine, kScaleMain);
-    const f32 wSub = measureUiTextWidth(chunkLine, kScaleSub);
-    const f32 wBiome = measureUiTextWidth(biomeLine, kScaleSub);
-    const f32 wTime = measureUiTextWidth(timeLine, kScaleSub);
-    const f32 wWind = kWindArrowSlot + measureUiTextWidth(windLine, kScaleSub);
-    const f32 wTemp = measureUiTextWidth(tempLine, kScaleSub);
-    const f32 wWater = showWaterLine ? measureUiTextWidth(waterLine, kScaleSub) : 0.0f;
-    const f32 boxW = std::max({wMain, wSub, wBiome, wTime, wWind, wTemp, wWater}) + kPadX * 2.0f;
-    const f32 subStep = 7.0f * kScaleSub + 6.0f;
-    const f32 boxH = 7.0f * kScaleMain + 8.0f + subStep * 5.0f +
-                     (showWaterLine ? subStep : 0.0f) + kPadY * 2.0f - 6.0f;
-    const f32 boxX = static_cast<f32>(framebufferWidth) - boxW - kMargin;
-    const f32 boxY = kMargin;
-
-    uiVerts_.clear();
-    uiToolIcons_.clear();
-    if (pauseOverlay.damageFlashAlpha > 0.005f) {
-        pushUiRect(
-            uiVerts_,
-            0.0f,
-            0.0f,
-            static_cast<f32>(framebufferWidth),
-            static_cast<f32>(framebufferHeight),
-            glm::vec4{0.62f, 0.06f, 0.06f, std::clamp(pauseOverlay.damageFlashAlpha, 0.0f, 0.42f)});
-    }
-    if (isSubmerged) {
-        // Subtle fullscreen underwater color-grade veil (deepens smoothly in abyssal trenches!)
-        const f32 depthAlpha = 0.14f + std::clamp(sky.underwaterParams.x / 180.0f, 0.0f, 1.0f) * 0.14f;
-        const glm::vec4 uwVeil{
-            sky.underwaterParams.y * 0.75f,
-            sky.underwaterParams.z * 0.85f,
-            sky.underwaterParams.w * 0.95f,
-            depthAlpha,
-        };
-        pushUiRect(
-            uiVerts_,
-            0.0f,
-            0.0f,
-            static_cast<f32>(framebufferWidth),
-            static_cast<f32>(framebufferHeight),
-            uwVeil);
-    }
-    pushUiRect(uiVerts_, boxX, boxY, boxW, boxH, kUiBg);
-    pushUiBorderRect(uiVerts_, boxX, boxY, boxW, boxH, 1.0f, kUiBorder);
-    pushUiText(uiVerts_, boxX + kPadX, boxY + kPadY, kScaleMain, xyzLine, kUiText);
-    const f32 yChunk = boxY + kPadY + 7.0f * kScaleMain + 8.0f;
-    pushUiText(uiVerts_, boxX + kPadX, yChunk, kScaleSub, chunkLine, kUiTextSub);
-    const f32 yBiome = yChunk + subStep;
-    pushUiText(uiVerts_, boxX + kPadX, yBiome, kScaleSub, biomeLine, kUiText);
-    const f32 yTime = yBiome + subStep;
-    pushUiText(uiVerts_, boxX + kPadX, yTime, kScaleSub, timeLine, kUiTextSub);
-    const f32 yWind = yTime + subStep;
-    {
-        // Rotate wind flow arrow relative to camera horizontal heading so arrow points in screen-space flow direction
-        glm::vec2 fwdXZ{cameraFwd.x, cameraFwd.z};
-        const f32 fwdLen = glm::length(fwdXZ);
-        fwdXZ = (fwdLen > 1e-4f) ? (fwdXZ / fwdLen) : glm::vec2{0.0f, -1.0f};
-        const glm::vec2 rightXZ{-fwdXZ.y, fwdXZ.x};
-        const glm::vec2 arrowScreenDir{
-            glm::dot(hudWind.globalFlowDirXZ, rightXZ),
-            -glm::dot(hudWind.globalFlowDirXZ, fwdXZ),
-        };
-        const glm::vec2 arrowCenter{boxX + kPadX + 8.0f, yWind + 3.5f * kScaleSub};
-        pushUiWindArrow(uiVerts_, arrowCenter, 6.5f, arrowScreenDir, kUiText, kUiBorder);
-        pushUiText(uiVerts_, boxX + kPadX + kWindArrowSlot, yWind, kScaleSub, windLine, kUiText);
-    }
-    const f32 yTemp = yWind + subStep;
-    pushUiText(uiVerts_, boxX + kPadX, yTemp, kScaleSub, tempLine, kUiText);
-    if (showWaterLine) {
-        pushUiText(uiVerts_, boxX + kPadX, yTemp + subStep, kScaleSub, waterLine, kUiTextSub);
-    }
-
-    // Top-left monochrome performance telemetry panel (FPS, CPU, GPU, RAM, VRAM)
-    {
-        char fpsLine[64]{};
-        std::snprintf(fpsLine, sizeof(fpsLine), "FPS %.0f  (%.1f MS)", perfStats.fps, perfStats.frameMs);
-        char cpuLine[64]{};
-        std::snprintf(cpuLine, sizeof(cpuLine), "CPU %.1f%%", perfStats.cpuUsagePercent);
-        char gpuLine[64]{};
-        std::snprintf(gpuLine, sizeof(gpuLine), "GPU %.1f%%  (%.1f MS)", perfStats.gpuUsagePercent, perfStats.gpuTimeMs);
-        char memLine[64]{};
-        std::snprintf(memLine, sizeof(memLine), "MEM %.0f MB", perfStats.memoryMb);
-        char vramLine[64]{};
-        if (perfStats.vramBudgetMb > 1.0f) {
-            std::snprintf(vramLine, sizeof(vramLine), "VRAM %.0f / %.0f MB", perfStats.vramUsedMb, perfStats.vramBudgetMb);
-        } else {
-            std::snprintf(vramLine, sizeof(vramLine), "VRAM %.0f MB", perfStats.vramUsedMb);
-        }
-
-        const f32 wFps = measureUiTextWidth(fpsLine, kScaleSub);
-        const f32 wCpu = measureUiTextWidth(cpuLine, kScaleSub);
-        const f32 wGpu = measureUiTextWidth(gpuLine, kScaleSub);
-        const f32 wMem = measureUiTextWidth(memLine, kScaleSub);
-        const f32 wVram = measureUiTextWidth(vramLine, kScaleSub);
-        const f32 perfW = std::max({wFps, wCpu, wGpu, wMem, wVram}) + kPadX * 2.0f;
-        const f32 perfH = subStep * 5.0f + kPadY * 2.0f - 6.0f;
-        const f32 perfX = kMargin;
-        const f32 perfY = kMargin;
-
-        pushUiRect(uiVerts_, perfX, perfY, perfW, perfH, kUiBg);
-        pushUiBorderRect(uiVerts_, perfX, perfY, perfW, perfH, 1.0f, kUiBorder);
-        pushUiText(uiVerts_, perfX + kPadX, perfY + kPadY, kScaleSub, fpsLine, kUiText);
-        pushUiText(uiVerts_, perfX + kPadX, perfY + kPadY + subStep, kScaleSub, cpuLine, kUiTextSub);
-        pushUiText(uiVerts_, perfX + kPadX, perfY + kPadY + subStep * 2.0f, kScaleSub, gpuLine, kUiTextSub);
-        pushUiText(uiVerts_, perfX + kPadX, perfY + kPadY + subStep * 3.0f, kScaleSub, memLine, kUiTextSub);
-        pushUiText(uiVerts_, perfX + kPadX, perfY + kPadY + subStep * 4.0f, kScaleSub, vramLine, kUiTextSub);
-    }
-
-    // Center crosshair (+) so the player can aim precisely at any block or slab
-    const f32 cx = static_cast<f32>(framebufferWidth) * 0.5f;
-    const f32 cy = static_cast<f32>(framebufferHeight) * 0.5f;
-
-    // 3D-Projected Skeleton World HP Bars & Floating Damage Numbers (drawn cleanly behind crosshair!)
-    if (pauseOverlay.mode == MenuScreenMode::None) {
-        auto projectWorldToScreen = [&](const glm::vec3& wp, f32& outX, f32& outY) noexcept -> bool {
-            const glm::vec4 clip = viewProj * glm::vec4{wp, 1.0f};
-            if (clip.w <= 0.12f) {
-                return false;
-            }
-            const glm::vec3 ndc = glm::vec3{clip} / clip.w;
-            if (ndc.x < -1.15f || ndc.x > 1.15f || ndc.y < -1.15f || ndc.y > 1.15f || ndc.z < -1.0f || ndc.z > 1.0f) {
-                return false;
-            }
-            outX = (ndc.x * 0.5f + 0.5f) * static_cast<f32>(framebufferWidth);
-            outY = (1.0f - (ndc.y * 0.5f + 0.5f)) * static_cast<f32>(framebufferHeight);
-            return true;
-        };
-
-        // 1) Compact monochrome HP bar floating above each nearby Skeleton Warrior
-        for (const SkeletonRenderInstance& sk : skeletons) {
-            const f32 dist = glm::length(sk.worldPos - cameraPos);
-            if (dist > 22.0f) {
-                continue;
-            }
-            f32 sx = 0.0f;
-            f32 sy = 0.0f;
-            if (!projectWorldToScreen(sk.worldPos + glm::vec3{0.0f, 2.26f, 0.0f}, sx, sy)) {
-                continue;
-            }
-            const f32 distScale = std::clamp(1.15f - (dist - 4.0f) * 0.03f, 0.72f, 1.08f);
-            const f32 barW = 92.0f * distScale;
-            const f32 barH = 8.0f * distScale;
-            const f32 bx = sx - barW * 0.5f;
-            const f32 by = sy;
-            const f32 hpF = std::clamp(sk.hpFrac, 0.0f, 1.0f);
-
-            // HP label (e.g. "215 / 260") centered cleanly above the bar
-            char hpLbl[48]{};
-            std::snprintf(hpLbl, sizeof(hpLbl), "%.0f / %.0f", std::ceil(std::max(0.0f, sk.hp)), std::max(1.0f, sk.maxHp));
-            const f32 lblScale = 1.45f * distScale;
-            const f32 lblW = measureUiTextWidth(hpLbl, lblScale);
-            const f32 lblX = sx - lblW * 0.5f;
-            const f32 lblY = by - 7.0f * lblScale - 5.0f;
-            pushUiText(uiVerts_, lblX + 1.5f, lblY + 1.5f, lblScale, hpLbl, glm::vec4{0.02f, 0.02f, 0.03f, 0.88f});
-            pushUiText(uiVerts_, lblX, lblY, lblScale, hpLbl, kUiText);
-
-            // Monochrome bar frame + crisp fill (shifts from bright ivory to crimson when wounded/flashing)
-            pushUiRect(uiVerts_, bx - 2.0f, by - 2.0f, barW + 4.0f, barH + 4.0f, kUiBg);
-            pushUiBorderRect(uiVerts_, bx - 2.0f, by - 2.0f, barW + 4.0f, barH + 4.0f, 1.0f, kUiBorder);
-            const glm::vec4 hpFillCol = (sk.hitFlash01 > 0.1f)
-                ? glm::vec4{1.0f, 0.92f, 0.65f, 0.98f}
-                : glm::mix(glm::vec4{0.92f, 0.24f, 0.20f, 0.94f}, glm::vec4{0.92f, 0.92f, 0.94f, 0.94f}, hpF);
-            if (hpF > 0.001f) {
-                pushUiRect(uiVerts_, bx, by, barW * hpF, barH, hpFillCol);
-            }
-        }
-
-        // 2) Floating 3D Damage & Combat Result Popups ("-24", "-45!", "-18 BREAK!", "PARRY!")
-        for (const FloatingCombatTextRender& ft : floatingCombatTexts) {
-            if (ft.text.empty() || ft.color.a <= 0.01f) {
-                continue;
-            }
-            f32 sx = 0.0f;
-            f32 sy = 0.0f;
-            if (!projectWorldToScreen(ft.worldPos, sx, sy)) {
-                continue;
-            }
-            const f32 tw = measureUiTextWidth(ft.text, ft.scale);
-            const f32 th = 7.0f * ft.scale;
-            const f32 tx = sx - tw * 0.5f;
-            const f32 ty = sy - th * 0.5f;
-            const glm::vec4 shadowCol{0.02f, 0.02f, 0.03f, 0.90f * ft.color.a};
-            pushUiText(uiVerts_, tx + 2.0f, ty + 2.0f, ft.scale, ft.text, shadowCol);
-            pushUiText(uiVerts_, tx - 1.0f, ty + 1.0f, ft.scale, ft.text, shadowCol);
-            pushUiText(uiVerts_, tx, ty, ft.scale, ft.text, ft.color);
-        }
-    }
-    constexpr f32 kCrossArm = 7.0f;
-    constexpr f32 kCrossThick = 2.0f;
-    pushUiRect(uiVerts_, cx - kCrossArm - 1.0f, cy - kCrossThick * 0.5f - 1.0f, kCrossArm * 2.0f + 2.0f, kCrossThick + 2.0f, kUiBg);
-    pushUiRect(uiVerts_, cx - kCrossThick * 0.5f - 1.0f, cy - kCrossArm - 1.0f, kCrossThick + 2.0f, kCrossArm * 2.0f + 2.0f, kUiBg);
-    pushUiRect(uiVerts_, cx - kCrossArm, cy - kCrossThick * 0.5f, kCrossArm * 2.0f, kCrossThick, kUiText);
-    pushUiRect(uiVerts_, cx - kCrossThick * 0.5f, cy - kCrossArm, kCrossThick, kCrossArm * 2.0f, kUiText);
-
-    // Parry Timing Telegraph & Active Parry Window Visual Cues around Crosshair!
-    if (pauseOverlay.mode == MenuScreenMode::None) {
-        // 1) Incoming Attack Telegraph Diamond: converges inward toward crosshair and flashes bright at Parry Sweet-Spot!
-        if (playerState.incomingTelegraph01 > 0.08f) {
-            const f32 t = std::clamp(playerState.incomingTelegraph01, 0.0f, 1.0f);
-            const bool sweetSpot = (t >= 0.52f);
-            const f32 r = 46.0f - 28.0f * t; // Shrinks from 46px -> 18px right at strike release!
-            const glm::vec4 col = playerState.incomingIsHeavy
-                ? (sweetSpot ? glm::vec4{1.0f, 0.28f, 0.16f, 0.98f} : glm::vec4{1.0f, 0.56f, 0.24f, 0.72f})
-                : (sweetSpot ? glm::vec4{1.0f, 0.92f, 0.36f, 0.98f} : glm::vec4{1.0f, 0.96f, 0.78f, 0.68f});
-            const f32 thick = sweetSpot ? 3.0f : 2.0f;
-            const glm::vec2 pTop{cx, cy - r};
-            const glm::vec2 pRight{cx + r, cy};
-            const glm::vec2 pBot{cx, cy + r};
-            const glm::vec2 pLeft{cx - r, cy};
-            pushUiThickSegment(uiVerts_, pTop, pRight, thick, col);
-            pushUiThickSegment(uiVerts_, pRight, pBot, thick, col);
-            pushUiThickSegment(uiVerts_, pBot, pLeft, thick, col);
-            pushUiThickSegment(uiVerts_, pLeft, pTop, thick, col);
-
-            if (sweetSpot) {
-                // Bright 4-ray starburst glint + crisp timing callout right above crosshair
-                const f32 gl = 12.0f + 16.0f * ((t - 0.52f) / 0.48f);
-                const glm::vec4 starCol{1.0f, 0.98f, 0.86f, 0.96f};
-                pushUiThickSegment(uiVerts_, {cx - r - gl, cy}, {cx - r + 4.0f, cy}, 2.2f, starCol);
-                pushUiThickSegment(uiVerts_, {cx + r - 4.0f, cy}, {cx + r + gl, cy}, 2.2f, starCol);
-                pushUiThickSegment(uiVerts_, {cx, cy - r - gl}, {cx, cy - r + 4.0f}, 2.2f, starCol);
-                pushUiThickSegment(uiVerts_, {cx, cy + r - 4.0f}, {cx, cy + r + gl}, 2.2f, starCol);
-
-                const char* cue = playerState.incomingIsHeavy ? "HEAVY! SHIELD / DODGE" : "PARRY! [RMB]";
-                const f32 cw = measureUiTextWidth(cue, kScaleSub);
-                const f32 bw = cw + 14.0f;
-                const f32 bh = 7.0f * kScaleSub + 8.0f;
-                const f32 bx = cx - bw * 0.5f;
-                const f32 by = cy - r - bh - 12.0f;
-                pushUiRect(uiVerts_, bx, by, bw, bh, kUiBg);
-                pushUiBorderRect(uiVerts_, bx, by, bw, bh, 1.5f, col);
-                pushUiText(uiVerts_, bx + 7.0f, by + 4.0f, kScaleSub, cue, col);
-            }
-        }
-
-        // 2) Active Player Parry Window Brackets (illuminated while RMB is inside parry_window!)
-        if (playerState.playerInParryWindow && playerState.playerParryWindowFrac > 0.01f) {
-            const f32 br = 19.0f;
-            const f32 arm = 8.0f;
-            const glm::vec4 pCol{1.0f, 0.93f, 0.42f, 0.95f};
-            pushUiThickSegment(uiVerts_, {cx - br, cy - arm}, {cx - br, cy + arm}, 2.6f, pCol);
-            pushUiThickSegment(uiVerts_, {cx + br, cy - arm}, {cx + br, cy + arm}, 2.6f, pCol);
-            // Tiny shrinking parry-window gauge directly beneath crosshair
-            const f32 pw = 48.0f;
-            pushUiRect(uiVerts_, cx - pw * 0.5f, cy + 16.0f, pw, 4.0f, kUiBg);
-            pushUiRect(uiVerts_, cx - pw * 0.5f, cy + 16.0f, pw * playerState.playerParryWindowFrac, 4.0f, pCol);
-        }
-
-        // 3) Brief Expanding Flash Ring on Confirmed Parry / Block / Clank / Guard Break!
-        if (playerState.combatFeedbackFlash > 0.05f) {
-            const f32 f = std::clamp(playerState.combatFeedbackFlash, 0.0f, 1.0f);
-            const f32 expR = 16.0f + (1.0f - f) * 34.0f;
-            const glm::vec4 fCol{playerState.combatFeedbackColor, f * 0.92f};
-            const glm::vec2 q0{cx, cy - expR};
-            const glm::vec2 q1{cx + expR, cy};
-            const glm::vec2 q2{cx, cy + expR};
-            const glm::vec2 q3{cx - expR, cy};
-            pushUiThickSegment(uiVerts_, q0, q1, 2.5f, fCol);
-            pushUiThickSegment(uiVerts_, q1, q2, 2.5f, fCol);
-            pushUiThickSegment(uiVerts_, q2, q3, 2.5f, fCol);
-            pushUiThickSegment(uiVerts_, q3, q0, 2.5f, fCol);
-        }
-    }
-
-    // Top-center monochrome block inspection pill when pointing at a block or slab
-    if (targetedBlock.has_value()) {
-        const BlockId hitId = targetedBlock->block;
-        char blockTitle[96]{};
-        if (targetedBlock->customName != nullptr) {
-            std::snprintf(blockTitle, sizeof(blockTitle), "%s", targetedBlock->customName);
-        } else if (isTopSlab(hitId)) {
-            std::snprintf(blockTitle, sizeof(blockTitle), "%s TOP SLAB", blockName(hitId));
-        } else if (isSlab(hitId)) {
-            std::snprintf(blockTitle, sizeof(blockTitle), "%s SLAB", blockName(hitId));
-        } else if (isWall(hitId)) {
-            std::snprintf(blockTitle, sizeof(blockTitle), "%s WALL", blockName(hitId));
-        } else if (isPillar(hitId)) {
-            std::snprintf(blockTitle, sizeof(blockTitle), "%s PILLAR", blockName(hitId));
-        } else if (isVertSlab(hitId)) {
-            std::snprintf(blockTitle, sizeof(blockTitle), "%s VERT SLAB", blockName(hitId));
-        } else if (isTopStair(hitId)) {
-            std::snprintf(blockTitle, sizeof(blockTitle), "%s TOP STAIR", blockName(hitId));
-        } else if (isStair(hitId)) {
-            std::snprintf(blockTitle, sizeof(blockTitle), "%s STAIR", blockName(hitId));
-        } else if (isRoof(hitId)) {
-            std::snprintf(blockTitle, sizeof(blockTitle), "%s ROOF", blockName(hitId));
-        } else {
-            std::snprintf(blockTitle, sizeof(blockTitle), "%s", blockName(hitId));
-        }
-        char posSub[64]{};
-        std::snprintf(
-            posSub,
-            sizeof(posSub),
-            "%d, %d, %d",
-            targetedBlock->blockPos.x,
-            targetedBlock->blockPos.y,
-            targetedBlock->blockPos.z);
-
-        char soilLine[128]{};
-        const bool showSoilLine = targetedSoil.has_value();
-        if (showSoilLine) {
-            std::snprintf(
-                soilLine,
-                sizeof(soilLine),
-                "N %.0f%%  P %.0f%%  K %.0f%%  PH %.1f  MOIST %.0f%% (%s)",
-                targetedSoil->nitrogen,
-                targetedSoil->phosphorus,
-                targetedSoil->potassium,
-                targetedSoil->ph,
-                targetedSoil->moisture,
-                targetedSoil->moistureLabel);
-        }
-
-        const f32 wTitle = measureUiTextWidth(blockTitle, kScaleMain);
-        const f32 wPos = measureUiTextWidth(posSub, kScaleSub);
-        const f32 wSoil = showSoilLine ? measureUiTextWidth(soilLine, kScaleSub) : 0.0f;
-        const f32 pillW = std::max({wTitle, wPos, wSoil}) + kPadX * 2.0f;
-        const f32 pillH = 7.0f * kScaleMain + 7.0f * kScaleSub + 8.0f +
-                          (showSoilLine ? subStep : 0.0f) + kPadY * 2.0f;
-        const f32 pillX = cx - pillW * 0.5f;
-        const f32 pillY = kMargin;
-
-        pushUiRect(uiVerts_, pillX, pillY, pillW, pillH, kUiBg);
-        pushUiBorderRect(uiVerts_, pillX, pillY, pillW, pillH, 1.0f, kUiBorder);
-        pushUiText(uiVerts_, pillX + (pillW - wTitle) * 0.5f, pillY + kPadY, kScaleMain, blockTitle, kUiText);
-        const f32 yPosSub = pillY + kPadY + 7.0f * kScaleMain + 8.0f;
-        pushUiText(
-            uiVerts_,
-            pillX + (pillW - wPos) * 0.5f,
-            yPosSub,
-            kScaleSub,
-            posSub,
-            kUiTextSub);
-        if (showSoilLine) {
-            pushUiText(
-                uiVerts_,
-                pillX + (pillW - wSoil) * 0.5f,
-                yPosSub + subStep,
-                kScaleSub,
-                soilLine,
-                kUiText);
-        }
-    }
-
-    // Monochrome Fire-Starting / Torch-Dip Hold Progress Bar right below Crosshair!
-    if (pauseOverlay.mode == MenuScreenMode::None &&
-        playerState.fireAction != FireActionKind::None &&
-        playerState.fireActionProgress01 > 0.01f) {
-        const f32 p = std::clamp(playerState.fireActionProgress01, 0.0f, 1.0f);
-        const char* title = (playerState.fireActionLabel != nullptr) ? playerState.fireActionLabel : "STARTING FIRE";
-        char lbl[64]{};
-        std::snprintf(lbl, sizeof(lbl), "%s  %d%%", title, static_cast<int>(std::lround(p * 100.0f)));
-        const f32 barW = std::max(156.0f, measureUiTextWidth(lbl, 1.35f) + 20.0f);
-        const f32 barH = 28.0f;
-        const f32 bx = cx - barW * 0.5f;
-        const f32 by = cy + 28.0f;
-        pushUiRect(uiVerts_, bx, by, barW, barH, kUiBg);
-        pushUiBorderRect(uiVerts_, bx, by, barW, barH, 1.0f, kUiBorder);
-        const f32 tw = measureUiTextWidth(lbl, 1.35f);
-        pushUiText(uiVerts_, cx - tw * 0.5f, by + 5.0f, 1.35f, lbl, kUiText);
-        const glm::vec4 fillCol = glm::mix(
-            glm::vec4{0.85f, 0.85f, 0.88f, 0.90f},
-            glm::vec4{1.00f, 0.62f, 0.22f, 0.96f},
-            p);
-        pushUiRect(uiVerts_, bx + 6.0f, by + barH - 8.0f, (barW - 12.0f) * p, 4.0f, fillCol);
-    }
-
-    // Monochrome Counter-Direction Fishing HUD (Cast Charge / Bite Alert / Tug-of-War Fight Panel)
-    if (pauseOverlay.mode == MenuScreenMode::None &&
-        playerState.heldItem.tool == ToolKind::FishingRod &&
-        playerState.fishing.state != FishingState::Idle) {
-        const FishingRenderState& fs = playerState.fishing;
-        if (fs.state == FishingState::ChargingCast) {
-            const f32 p = std::clamp(fs.castCharge01, 0.0f, 1.0f);
-            char lbl[48]{};
-            std::snprintf(lbl, sizeof(lbl), "CAST POWER  %d%%", static_cast<int>(std::lround(p * 100.0f)));
-            constexpr f32 barW = 190.0f;
-            constexpr f32 barH = 28.0f;
-            const f32 bx = cx - barW * 0.5f;
-            const f32 by = cy + 32.0f;
-            pushUiRect(uiVerts_, bx, by, barW, barH, kUiBg);
-            pushUiBorderRect(uiVerts_, bx, by, barW, barH, 1.0f, kUiBorder);
-            const f32 tw = measureUiTextWidth(lbl, 1.30f);
-            pushUiText(uiVerts_, cx - tw * 0.5f, by + 5.0f, 1.30f, lbl, kUiText);
-            pushUiRect(uiVerts_, bx + 6.0f, by + barH - 7.0f, (barW - 12.0f) * p, 3.5f, kUiText);
-        } else if (fs.state == FishingState::Biting) {
-            const f32 pulse = 0.72f + 0.28f * std::sin(pauseOverlay.timeSec * 18.0f);
-            const std::string_view biteLbl = "BITE!  PRESS [RMB] TO HOOK!";
-            const f32 tw = measureUiTextWidth(biteLbl, 1.55f);
-            const f32 bw = tw + 26.0f;
-            constexpr f32 bh = 32.0f;
-            const f32 bx = cx - bw * 0.5f;
-            const f32 by = cy + 32.0f;
-            pushUiRect(uiVerts_, bx, by, bw, bh, kUiBg);
-            pushUiBorderRect(uiVerts_, bx, by, bw, bh, 1.5f, glm::vec4{1.0f, 0.88f, 0.35f, pulse});
-            pushUiText(uiVerts_, cx - tw * 0.5f, by + 6.0f, 1.55f, biteLbl, glm::vec4{1.0f, 0.94f, 0.62f, 0.98f});
-            pushUiRect(
-                uiVerts_,
-                bx + 6.0f,
-                by + bh - 6.0f,
-                (bw - 12.0f) * std::clamp(fs.biteTimeLeft01, 0.0f, 1.0f),
-                3.0f,
-                glm::vec4{1.0f, 0.82f, 0.30f, 0.95f});
-        } else if (fs.state == FishingState::Fighting) {
-            constexpr f32 kPanW = 356.0f;
-            constexpr f32 kPanH = 110.0f;
-            const f32 px = cx - kPanW * 0.5f;
-            const f32 py = cy + 34.0f;
-            pushUiRect(uiVerts_, px, py, kPanW, kPanH, kUiBg);
-            const bool critTension = (fs.lineTension01 > 0.78f);
-            const glm::vec4 frameBorder = critTension
-                ? glm::vec4{1.0f, 0.34f, 0.30f, 0.75f + 0.25f * std::sin(pauseOverlay.timeSec * 18.0f)}
-                : kUiBorder;
-            pushUiBorderRect(uiVerts_, px, py, kPanW, kPanH, critTension ? 1.5f : 1.0f, frameBorder);
-
-            // Header: Species + Rarity + Distance
-            char headBuf[96]{};
-            std::snprintf(
-                headBuf,
-                sizeof(headBuf),
-                "[%s] %s  |  %.1f M",
-                fishRarityName(fs.fishRarity),
-                (fs.fishName != nullptr) ? fs.fishName : "FISH",
-                static_cast<double>(fs.fishDistMeters));
-            const f32 hw = measureUiTextWidth(headBuf, 1.25f);
-            pushUiText(uiVerts_, cx - hw * 0.5f, py + 8.0f, 1.25f, headBuf, kUiText);
-
-            // Imperative Counter-Direction Cue
-            const char* dirCue = "HOLD [LMB] TO REEL IN";
-            glm::vec4 cueCol = kUiText;
-            if (fs.pullDir == FishPullDir::Left) {
-                dirCue = (fs.counterQuality01 >= 0.45f)
-                    ? "COUNTERING RIGHT!  [HOLD LMB]"
-                    : (fs.wrongDirection ? "WRONG WAY! TURN RIGHT >>>" : "FISH PULLS LEFT -> TURN RIGHT >>>");
-                cueCol = (fs.counterQuality01 >= 0.45f)
-                    ? glm::vec4{0.58f, 0.96f, 0.68f, 0.98f}
-                    : (fs.wrongDirection ? glm::vec4{1.0f, 0.42f, 0.38f, 0.98f} : glm::vec4{1.0f, 0.92f, 0.56f, 0.98f});
-            } else if (fs.pullDir == FishPullDir::Right) {
-                dirCue = (fs.counterQuality01 >= 0.45f)
-                    ? "COUNTERING LEFT!  [HOLD LMB]"
-                    : (fs.wrongDirection ? "<<< TURN LEFT! WRONG WAY!" : "<<< TURN LEFT <- FISH PULLS RIGHT");
-                cueCol = (fs.counterQuality01 >= 0.45f)
-                    ? glm::vec4{0.58f, 0.96f, 0.68f, 0.98f}
-                    : (fs.wrongDirection ? glm::vec4{1.0f, 0.42f, 0.38f, 0.98f} : glm::vec4{1.0f, 0.92f, 0.56f, 0.98f});
-            } else if (fs.pullDir == FishPullDir::DiveAway) {
-                dirCue = (fs.counterQuality01 >= 0.45f)
-                    ? "HOLDING ROD UP!  [HOLD LMB]"
-                    : "FISH DIVING!  LOOK UP ^^^";
-                cueCol = (fs.counterQuality01 >= 0.45f)
-                    ? glm::vec4{0.58f, 0.96f, 0.68f, 0.98f}
-                    : glm::vec4{1.0f, 0.88f, 0.48f, 0.98f};
-            } else {
-                dirCue = "FISH TIRED!  HOLD [LMB] TO REEL FAST!";
-                cueCol = glm::vec4{0.68f, 0.96f, 0.82f, 0.98f};
-            }
-            const f32 cw = measureUiTextWidth(dirCue, 1.28f);
-            pushUiText(uiVerts_, cx - cw * 0.5f, py + 26.0f, 1.28f, dirCue, cueCol);
-
-            // Counter-Steer Compass Track (-90 deg .. +90 deg) with highlighted target sweet-spot & live aim needle!
-            const f32 trackX = px + 14.0f;
-            const f32 trackY = py + 45.0f;
-            const f32 trackW = kPanW - 28.0f;
-            constexpr f32 trackH = 12.0f;
-            pushUiRect(uiVerts_, trackX, trackY, trackW, trackH, glm::vec4{0.08f, 0.08f, 0.10f, 0.88f});
-            pushUiBorderRect(uiVerts_, trackX, trackY, trackW, trackH, 1.0f, kUiBorder);
-
-            auto degToTrackX = [&](f32 deg) noexcept -> f32 {
-                const f32 u = std::clamp((deg + 90.0f) / 180.0f, 0.0f, 1.0f);
-                return trackX + u * trackW;
-            };
-            // Target sweet-spot highlight zone on the opposite side!
-            if (fs.pullDir == FishPullDir::Left) {
-                const f32 z0 = degToTrackX(22.0f);
-                const f32 z1 = degToTrackX(82.0f);
-                pushUiRect(uiVerts_, z0, trackY + 1.0f, z1 - z0, trackH - 2.0f, glm::vec4{0.42f, 0.86f, 0.56f, 0.38f});
-            } else if (fs.pullDir == FishPullDir::Right) {
-                const f32 z0 = degToTrackX(-82.0f);
-                const f32 z1 = degToTrackX(-22.0f);
-                pushUiRect(uiVerts_, z0, trackY + 1.0f, z1 - z0, trackH - 2.0f, glm::vec4{0.42f, 0.86f, 0.56f, 0.38f});
-            } else {
-                const f32 z0 = degToTrackX(-35.0f);
-                const f32 z1 = degToTrackX(35.0f);
-                pushUiRect(uiVerts_, z0, trackY + 1.0f, z1 - z0, trackH - 2.0f, glm::vec4{0.42f, 0.86f, 0.56f, 0.28f});
-            }
-            // Center tick (fish position)
-            pushUiRect(uiVerts_, cx - 1.0f, trackY, 2.0f, trackH, glm::vec4{1.0f, 1.0f, 1.0f, 0.32f});
-            // Player live aim needle
-            const f32 needleX = degToTrackX(fs.aimYawOffsetDeg);
-            pushUiRect(uiVerts_, needleX - 2.5f, trackY - 2.0f, 5.0f, trackH + 4.0f, cueCol);
-
-            // Bottom Dual Bars: TENSION (left) & FISH STAMINA (right)
-            const f32 dualW = (trackW - 10.0f) * 0.5f;
-            const f32 barY = py + 66.0f;
-            constexpr f32 barH = 15.0f;
-
-            // Line Tension Bar
-            pushUiRect(uiVerts_, trackX, barY, dualW, barH, glm::vec4{0.08f, 0.08f, 0.10f, 0.88f});
-            const glm::vec4 tensCol = (fs.lineTension01 > 0.78f)
-                ? glm::vec4{0.96f, 0.28f, 0.24f, 0.94f}
-                : ((fs.lineTension01 > 0.50f) ? glm::vec4{0.96f, 0.70f, 0.24f, 0.90f} : glm::vec4{0.88f, 0.88f, 0.90f, 0.84f});
-            pushUiRect(uiVerts_, trackX + 2.0f, barY + 2.0f, (dualW - 4.0f) * std::clamp(fs.lineTension01, 0.0f, 1.0f), barH - 4.0f, tensCol);
-            pushUiBorderRect(uiVerts_, trackX, barY, dualW, barH, 1.0f, kUiBorder);
-            char tBuf[32]{};
-            std::snprintf(tBuf, sizeof(tBuf), "TENSION %d%%", static_cast<int>(std::lround(fs.lineTension01 * 100.0f)));
-            pushUiText(uiVerts_, trackX + 6.0f, barY + 4.0f, 1.05f, tBuf, glm::vec4{0.04f, 0.04f, 0.05f, 0.95f});
-            pushUiText(uiVerts_, trackX + 5.0f, barY + 3.0f, 1.05f, tBuf, kUiText);
-
-            // Fish Stamina Bar
-            const f32 stamX = trackX + dualW + 10.0f;
-            pushUiRect(uiVerts_, stamX, barY, dualW, barH, glm::vec4{0.08f, 0.08f, 0.10f, 0.88f});
-            pushUiRect(
-                uiVerts_,
-                stamX + 2.0f,
-                barY + 2.0f,
-                (dualW - 4.0f) * std::clamp(fs.fishStamina01, 0.0f, 1.0f),
-                barH - 4.0f,
-                glm::vec4{0.58f, 0.82f, 0.92f, 0.84f});
-            pushUiBorderRect(uiVerts_, stamX, barY, dualW, barH, 1.0f, kUiBorder);
-            char sBuf[32]{};
-            std::snprintf(sBuf, sizeof(sBuf), "FISH STAMINA %d%%", static_cast<int>(std::lround(fs.fishStamina01 * 100.0f)));
-            pushUiText(uiVerts_, stamX + 6.0f, barY + 4.0f, 1.05f, sBuf, glm::vec4{0.04f, 0.04f, 0.05f, 0.95f});
-            pushUiText(uiVerts_, stamX + 5.0f, barY + 3.0f, 1.05f, sBuf, kUiText);
-
-            const std::string_view hint = "LMB HOLD: REEL  |  TURN OPPOSITE TO BRAKE & TIRE FISH";
-            const f32 htw = measureUiTextWidth(hint, 0.95f);
-            pushUiText(uiVerts_, cx - htw * 0.5f, py + kPanH - 17.0f, 0.95f, hint, kUiTextSub);
-        }
-    }
-
-    // Bottom-center 9-slot Monochrome Hotbar (hidden in Top-Down Architect Mode or Survival Inventory, which integrates it!)
-    const HotbarLayout hbLayout = computeHotbarLayout(framebufferWidth, framebufferHeight);
-    if (!pauseOverlay.topDownArchitectActive && pauseOverlay.mode != MenuScreenMode::SurvivalInventory) {
-        constexpr glm::vec4 kSlotBg{0.09f, 0.09f, 0.11f, 0.80f};
-        constexpr glm::vec4 kSlotHovBg{0.16f, 0.16f, 0.19f, 0.88f};
-        constexpr glm::vec4 kSlotSelBg{0.22f, 0.22f, 0.25f, 0.92f};
-        constexpr glm::vec4 kSlotSelBorder{1.0f, 1.0f, 1.0f, 0.94f};
-        constexpr std::size_t kSlotCount = 9U;
-
-        // Survival Mode Monochrome Vitals Bars (HP left, HUNGER right) directly above the Hotbar
-        const bool showSurvivalBars = (pauseOverlay.gameMode == GameMode::Survival &&
-                                       pauseOverlay.mode != MenuScreenMode::CreativeInventory);
-        f32 vitalsTopY = hbLayout.bar.y;
-        if (showSurvivalBars) {
-            constexpr f32 kBarH = 18.0f;
-            constexpr f32 kBarGap = 10.0f;
-            const f32 barW = (hbLayout.bar.w - kBarGap) * 0.5f;
-            const f32 barY = hbLayout.bar.y - kBarH - 6.0f;
-            vitalsTopY = barY;
-
-            auto drawVitalBar = [&](f32 bx, const char* prefix, f32 val0100, bool pulseWarn) {
-                const f32 frac = std::clamp(val0100 / 100.0f, 0.0f, 1.0f);
-                const bool blink = pulseWarn && (std::fmod(pauseOverlay.timeSec * 3.0f, 1.0f) < 0.5f);
-                pushUiRect(uiVerts_, bx, barY, barW, kBarH, kUiBg);
-                if (frac > 0.005f) {
-                    const glm::vec4 fillCol = blink
-                        ? glm::vec4{0.92f, 0.30f, 0.30f, 0.90f}
-                        : glm::vec4{0.84f, 0.84f, 0.88f, 0.82f};
-                    pushUiRect(uiVerts_, bx + 2.0f, barY + 2.0f, (barW - 4.0f) * frac, kBarH - 4.0f, fillCol);
-                }
-                pushUiBorderRect(uiVerts_, bx, barY, barW, kBarH, 1.0f, blink ? glm::vec4{1.0f, 0.5f, 0.5f, 0.85f} : kUiBorder);
-                char vBuf[32]{};
-                std::snprintf(vBuf, sizeof(vBuf), "%s %d", prefix, static_cast<int>(std::lround(val0100)));
-                pushUiText(uiVerts_, bx + 6.0f, barY + 5.0f, 1.15f, vBuf, glm::vec4{0.05f, 0.05f, 0.06f, 0.95f});
-                pushUiText(uiVerts_, bx + 5.0f, barY + 4.0f, 1.15f, vBuf, kUiText);
-            };
-            drawVitalBar(hbLayout.bar.x, "HP", pauseOverlay.playerHealth, pauseOverlay.playerHealth < 26.0f);
-            drawVitalBar(hbLayout.bar.x + barW + kBarGap, "HUNGER", pauseOverlay.playerHunger, pauseOverlay.playerHunger < 20.0f);
-        }
-
-        // Monochrome Oxygen / Breath bar (visible whenever underwater or recovering oxygen < 99%!)
-        const bool showOxygenBar = (pauseOverlay.mode == MenuScreenMode::None) &&
-                                   (pauseOverlay.eyesUnderwater || pauseOverlay.playerOxygen < 99.0f);
-        if (showOxygenBar) {
-            constexpr f32 kOxyH = 16.0f;
-            const f32 oxyW = hbLayout.bar.w * 0.56f;
-            const f32 oxyX = cx - oxyW * 0.5f;
-            const f32 oxyY = vitalsTopY - kOxyH - 6.0f;
-            vitalsTopY = oxyY;
-
-            const f32 frac = std::clamp(pauseOverlay.playerOxygen / 100.0f, 0.0f, 1.0f);
-            const bool lowOxy = (pauseOverlay.playerOxygen < 25.0f);
-            const bool blink = lowOxy && (std::fmod(pauseOverlay.timeSec * 4.0f, 1.0f) < 0.5f);
-            pushUiRect(uiVerts_, oxyX, oxyY, oxyW, kOxyH, kUiBg);
-            if (frac > 0.005f) {
-                const glm::vec4 oxyFill = blink
-                    ? glm::vec4{0.94f, 0.28f, 0.26f, 0.92f}
-                    : glm::vec4{0.68f, 0.88f, 0.98f, 0.88f};
-                pushUiRect(uiVerts_, oxyX + 2.0f, oxyY + 2.0f, (oxyW - 4.0f) * frac, kOxyH - 4.0f, oxyFill);
-            }
-            pushUiBorderRect(uiVerts_, oxyX, oxyY, oxyW, kOxyH, 1.0f, blink ? glm::vec4{1.0f, 0.45f, 0.45f, 0.90f} : kUiBorder);
-            char oxyBuf[32]{};
-            std::snprintf(oxyBuf, sizeof(oxyBuf), "OXYGEN %d%%", static_cast<int>(std::lround(pauseOverlay.playerOxygen)));
-            pushUiText(uiVerts_, oxyX + 6.0f, oxyY + 4.0f, 1.10f, oxyBuf, glm::vec4{0.03f, 0.03f, 0.04f, 0.95f});
-            pushUiText(uiVerts_, oxyX + 5.0f, oxyY + 3.0f, 1.10f, oxyBuf, kUiText);
-        }
-
-        // Selected item label pill + Stance indicator pill directly above the hotbar / survival bars
-        if (pauseOverlay.mode == MenuScreenMode::None) {
-            const f32 lblH = 7.0f * kScaleSub + 10.0f;
-            const f32 lblY = vitalsTopY - lblH - 6.0f;
-
-            const char* stanceText = nullptr;
-            if (playerState.stance == PlayerStance::Climbing) {
-                stanceText = "CLIMBING";
-            } else if (playerState.stance == PlayerStance::Diving) {
-                stanceText = "DIVING [SPACE UP / SHIFT DOWN]";
-            } else if (playerState.stance == PlayerStance::Swimming) {
-                stanceText = "SWIMMING [SHIFT DIVE / SPACE JUMP]";
-            } else if (playerState.stance == PlayerStance::Prone) {
-                stanceText = "PRONE [Z]";
-            } else if (playerState.stance == PlayerStance::Crouching) {
-                stanceText = "CROUCH [X]";
-            } else if (playerState.stance == PlayerStance::Sneaking) {
-                stanceText = "SNEAK [SHIFT]";
-            } else if (playerState.isRunning) {
-                stanceText = "SPRINT [CTRL]";
-            }
-            if (stanceText != nullptr) {
-                const f32 sw = measureUiTextWidth(stanceText, kScaleSub);
-                const f32 sbW = sw + 14.0f;
-                const f32 sbX = hbLayout.bar.x;
-                pushUiRect(uiVerts_, sbX, lblY, sbW, lblH, kUiBg);
-                pushUiBorderRect(uiVerts_, sbX, lblY, sbW, lblH, 1.0f, kUiBorder);
-                pushUiText(uiVerts_, sbX + 7.0f, lblY + 5.0f, kScaleSub, stanceText, kUiText);
-            }
-
-            const HotbarItem& activeItem = hotbar.slots[std::min(hotbar.selectedSlot, kSlotCount - 1U)];
-            if (!activeItem.isEmpty()) {
-                const std::string selLabel = activeItem.displayName();
-                const f32 wLbl = measureUiTextWidth(selLabel, kScaleSub);
-                const f32 lblW = wLbl + 16.0f;
-                const f32 lblX = cx - lblW * 0.5f;
-                pushUiRect(uiVerts_, lblX, lblY, lblW, lblH, kUiBg);
-                pushUiBorderRect(uiVerts_, lblX, lblY, lblW, lblH, 1.0f, kUiBorder);
-                pushUiText(uiVerts_, lblX + 8.0f, lblY + 5.0f, kScaleSub, selLabel, kUiText);
-            }
-
-            // Compact Monochrome Acoustic Noise Panel (left of Hotbar, symmetric to Combat Stamina)
-            {
-                const f32 nPanelW = 152.0f;
-                const f32 nPanelH = 26.0f;
-                const f32 nx = hbLayout.bar.x - nPanelW - 10.0f;
-                const f32 ny = hbLayout.bar.y + hbLayout.bar.h - nPanelH;
-                if (nx > 8.0f) {
-                    const f32 nFrac = std::clamp(playerState.noiseLevel01, 0.0f, 1.0f);
-                    const bool isLoud = (playerState.noiseRadiusM >= 12.5f);
-                    const glm::vec4 nBorder = isLoud
-                        ? glm::vec4{1.0f, 1.0f, 1.0f, 0.52f}
-                        : kUiBorder;
-                    pushUiRect(uiVerts_, nx, ny, nPanelW, nPanelH, kUiBg);
-                    pushUiBorderRect(uiVerts_, nx, ny, nPanelW, nPanelH, 1.0f, nBorder);
-                    // Subtle empty track + crisp white fill bar
-                    pushUiRect(uiVerts_, nx + 6.0f, ny + 15.0f, nPanelW - 12.0f, 5.0f, glm::vec4{1.0f, 1.0f, 1.0f, 0.10f});
-                    if (nFrac > 0.01f) {
-                        const glm::vec4 fillCol = isLoud
-                            ? glm::vec4{1.0f, 1.0f, 1.0f, 0.96f}
-                            : glm::vec4{0.84f, 0.84f, 0.88f, 0.84f};
-                        pushUiRect(uiVerts_, nx + 6.0f, ny + 15.0f, (nPanelW - 12.0f) * nFrac, 5.0f, fillCol);
-                    }
-                    char nTxt[32]{};
-                    std::snprintf(nTxt, sizeof(nTxt), "NOISE %.1fM", static_cast<double>(playerState.noiseRadiusM));
-                    pushUiText(uiVerts_, nx + 6.0f, ny + 4.0f, 1.0f, nTxt, kUiTextSub);
-                    const char* nLbl = playerState.noiseLabel ? playerState.noiseLabel : "SILENT";
-                    const f32 lblW2 = measureUiTextWidth(nLbl, 1.0f);
-                    pushUiText(uiVerts_, nx + nPanelW - 6.0f - lblW2, ny + 4.0f, 1.0f, nLbl, isLoud ? kUiText : kUiTextSub);
-                }
-            }
-
-            // Minimal Monochrome Combat HUD (Stamina, Shield Durability, Crosshair Charge Bar & Combat State Pill)
-            if (playerState.combatHudVisible) {
-                // 1) Right-aligned Combat State badge (PARRY WINDOW / GUARD / PARRY! / CLANK / STAGGER)
-                const char* cStateLbl = nullptr;
-                glm::vec4 cBorderCol = kUiBorder;
-                glm::vec4 cTextCol = kUiText;
-                if (playerState.playerInParryWindow) {
-                    cStateLbl = "PARRY WINDOW";
-                    cBorderCol = glm::vec4{1.0f, 0.92f, 0.36f, 0.95f};
-                    cTextCol = glm::vec4{1.0f, 0.94f, 0.48f, 0.98f};
-                } else if (playerState.combatState == CombatState::Block) {
-                    cStateLbl = "GUARD [RMB]";
-                } else if (playerState.combatState == CombatState::ParrySuccess) {
-                    cStateLbl = "PARRY! COUNTER";
-                    cBorderCol = glm::vec4{1.0f, 0.92f, 0.36f, 0.95f};
-                    cTextCol = glm::vec4{1.0f, 0.96f, 0.62f, 0.98f};
-                } else if (playerState.combatState == CombatState::Clank) {
-                    cStateLbl = "WALL CLANK!";
-                    cBorderCol = glm::vec4{1.0f, 0.62f, 0.18f, 0.92f};
-                } else if (playerState.combatState == CombatState::Stagger) {
-                    cStateLbl = "STAGGERED";
-                    cBorderCol = glm::vec4{1.0f, 0.30f, 0.20f, 0.92f};
-                }
-                if (cStateLbl != nullptr) {
-                    const f32 cw = measureUiTextWidth(cStateLbl, kScaleSub);
-                    const f32 cbW = cw + 14.0f;
-                    const f32 cbX = hbLayout.bar.x + hbLayout.bar.w - cbW;
-                    pushUiRect(uiVerts_, cbX, lblY, cbW, lblH, kUiBg);
-                    pushUiBorderRect(uiVerts_, cbX, lblY, cbW, lblH, 1.2f, cBorderCol);
-                    pushUiText(uiVerts_, cbX + 7.0f, lblY + 5.0f, kScaleSub, cStateLbl, cTextCol);
-                }
-
-                // 2) Compact Stamina + Optional Shield Durability panel right of Hotbar
-                const f32 panelW = 148.0f;
-                const bool hasShield = (playerState.combatShieldName != nullptr && playerState.combatShieldMaxDurability > 0.0f);
-                const f32 panelH = hasShield ? 48.0f : 26.0f;
-                const f32 px = hbLayout.bar.x + hbLayout.bar.w + 10.0f;
-                const f32 py = hbLayout.bar.y + hbLayout.bar.h - panelH;
-                if (px + panelW < static_cast<f32>(framebufferWidth) - 8.0f) {
-                    pushUiRect(uiVerts_, px, py, panelW, panelH, kUiBg);
-                    pushUiBorderRect(uiVerts_, px, py, panelW, panelH, 1.0f, kUiBorder);
-                    const f32 stFrac = std::clamp(playerState.combatStamina / std::max(1.0f, playerState.combatMaxStamina), 0.0f, 1.0f);
-                    pushUiRect(uiVerts_, px + 6.0f, py + 15.0f, (panelW - 12.0f) * stFrac, 5.0f, glm::vec4{0.86f, 0.86f, 0.90f, 0.88f});
-                    char stTxt[32]{};
-                    std::snprintf(stTxt, sizeof(stTxt), "STAMINA %d", static_cast<int>(std::lround(playerState.combatStamina)));
-                    pushUiText(uiVerts_, px + 6.0f, py + 4.0f, 1.0f, stTxt, kUiTextSub);
-
-                    if (hasShield) {
-                        const f32 shFrac = playerState.combatShieldBroken
-                            ? 0.0f
-                            : std::clamp(playerState.combatShieldDurability / playerState.combatShieldMaxDurability, 0.0f, 1.0f);
-                        pushUiRect(uiVerts_, px + 6.0f, py + 37.0f, (panelW - 12.0f) * shFrac, 5.0f, glm::vec4{0.72f, 0.78f, 0.88f, 0.88f});
-                        char shTxt[40]{};
-                        if (playerState.combatShieldBroken) {
-                            std::snprintf(shTxt, sizeof(shTxt), "SHIELD BROKEN");
-                        } else {
-                            std::snprintf(shTxt, sizeof(shTxt), "SHIELD %d/%d",
-                                static_cast<int>(std::lround(playerState.combatShieldDurability)),
-                                static_cast<int>(std::lround(playerState.combatShieldMaxDurability)));
-                        }
-                        pushUiText(uiVerts_, px + 6.0f, py + 26.0f, 1.0f, shTxt, kUiTextSub);
-                    }
-                }
-
-                // 3) Crosshair Heavy Slash Charge Gauge when holding LMB
-                if (playerState.combatState == CombatState::Windup && playerState.combatChargeRatio > 0.02f) {
-                    const f32 gw = 92.0f;
-                    const f32 gh = 8.0f;
-                    const f32 gx = cx - gw * 0.5f;
-                    const f32 gy = cy + 20.0f;
-                    const bool isHeavy = (playerState.combatAttackKind == MeleeAttackKind::HeavyCharged);
-                    pushUiRect(uiVerts_, gx, gy, gw, gh, kUiBg);
-                    pushUiRect(
-                        uiVerts_,
-                        gx + 1.0f,
-                        gy + 1.0f,
-                        (gw - 2.0f) * std::clamp(playerState.combatChargeRatio, 0.0f, 1.0f),
-                        gh - 2.0f,
-                        isHeavy ? glm::vec4{1.0f, 1.0f, 1.0f, 0.96f} : glm::vec4{0.74f, 0.74f, 0.78f, 0.84f});
-                    pushUiBorderRect(uiVerts_, gx, gy, gw, gh, 1.0f, kUiBorder);
-                }
-            }
-        }
-
-        // Dim backdrop behind Creative Catalog (keep Hotbar bright & clickable on top!)
-        if (pauseOverlay.mode == MenuScreenMode::CreativeInventory) {
-            constexpr glm::vec4 kDimBackdrop{0.01f, 0.01f, 0.02f, 0.56f};
-            pushUiRect(
-                uiVerts_,
-                0.0f,
-                0.0f,
-                static_cast<f32>(framebufferWidth),
-                static_cast<f32>(framebufferHeight),
-                kDimBackdrop);
-        }
-
-        // Outer monochrome hotbar panel
-        pushUiRect(uiVerts_, hbLayout.bar.x, hbLayout.bar.y, hbLayout.bar.w, hbLayout.bar.h, kUiBg);
-        pushUiBorderRect(uiVerts_, hbLayout.bar.x, hbLayout.bar.y, hbLayout.bar.w, hbLayout.bar.h, 1.0f, kUiBorder);
-
-        for (std::size_t i = 0; i < kSlotCount; ++i) {
-            const UiRect& sr = hbLayout.slots[i];
-            const bool selected = (i == hotbar.selectedSlot);
-            const bool hovered = (pauseOverlay.mode == MenuScreenMode::CreativeInventory) &&
-                                 sr.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
-
-            pushUiRect(uiVerts_, sr.x, sr.y, sr.w, sr.h, selected ? kSlotSelBg : (hovered ? kSlotHovBg : kSlotBg));
-            pushUiBorderRect(
-                uiVerts_,
-                sr.x,
-                sr.y,
-                sr.w,
-                sr.h,
-                selected ? 2.0f : 1.0f,
-                selected ? kSlotSelBorder : (hovered ? glm::vec4{1.0f, 1.0f, 1.0f, 0.65f} : kUiBorder));
-
-            const HotbarItem& slotItem = hotbar.slots[i];
-            if (slotItem.isTool() || slotItem.isResource()) {
-                uiToolIcons_.push_back(UiToolIconDraw{
-                    glm::vec2{sr.x + sr.w * 0.52f, sr.y + sr.h * 0.52f},
-                    slotItem.isResource() ? 16.5f : 17.5f,
-                    slotItem.tool,
-                    slotItem.metal,
-                    false,
-                });
-            } else if (slotItem.isBlock() && isScaffold(slotItem.block) && scaffoldIconModel_.handleMesh.indexCount > 0U) {
-                uiToolIcons_.push_back(UiToolIconDraw{
-                    glm::vec2{sr.x + sr.w * 0.5f, sr.y + sr.h * 0.52f},
-                    16.5f,
-                    ToolKind::None,
-                    MetalType::Flint,
-                    true,
-                });
-            } else if (slotItem.isBlock()) {
-                pushUiIsometricBlockIcon(
-                    uiVerts_,
-                    glm::vec2{sr.x + sr.w * 0.5f, sr.y + sr.h * 0.52f},
-                    16.0f,
-                    slotItem.block);
-            }
-
-            char digit[2]{static_cast<char>('1' + static_cast<int>(i)), '\0'};
-            pushUiText(uiVerts_, sr.x + 4.0f, sr.y + 4.0f, 1.0f, digit, selected ? kUiText : kUiTextSub);
-
-            // Subtle monochrome corner badge indicating this tool is strapped to the player's back!
-            const bool isBackMounted =
-                (i == playerState.backHolsterHotbarSlot[0] || i == playerState.backHolsterHotbarSlot[1]);
-            if (isBackMounted && slotItem.isTool()) {
-                const bool currentlyDrawn = selected && !playerState.toolHolstered;
-                const glm::vec4 dotCol = currentlyDrawn
-                    ? glm::vec4{1.0f, 1.0f, 1.0f, 0.92f}
-                    : glm::vec4{0.76f, 0.76f, 0.78f, 0.65f};
-                pushUiRect(uiVerts_, sr.x + sr.w - 9.0f, sr.y + 5.0f, 4.0f, 4.0f, dotCol);
-            }
-
-            if (pauseOverlay.gameMode == GameMode::Survival &&
-                (slotItem.isBlock() || slotItem.isResource() || slotItem.tool == ToolKind::TorchUnlit) &&
-                slotItem.count > 1U) {
-                char qtyBuf[12]{};
-                std::snprintf(qtyBuf, sizeof(qtyBuf), "%u", static_cast<unsigned>(slotItem.count));
-                const f32 qw = measureUiTextWidth(qtyBuf, 1.2f);
-                pushUiText(uiVerts_, sr.x + sr.w - qw - 4.0f, sr.y + sr.h - 13.0f, 1.2f, qtyBuf, kUiText);
-            }
-        }
-    }
-
-    // Creative Block Catalog Overlay ([E] key): Search Box + 6x5 Textured Block Grid + Drag/Click to Hotbar
-    if (pauseOverlay.mode == MenuScreenMode::CreativeInventory) {
-        constexpr glm::vec4 kBtnDef{0.09f, 0.09f, 0.11f, 0.80f};
-        constexpr glm::vec4 kBtnHov{0.22f, 0.22f, 0.25f, 0.92f};
-        constexpr glm::vec4 kBtnBorderHov{1.0f, 1.0f, 1.0f, 0.68f};
-
-        const CreativeCatalogLayout cat = computeCreativeCatalogLayout(framebufferWidth, framebufferHeight);
-        pushUiRect(uiVerts_, cat.panel.x, cat.panel.y, cat.panel.w, cat.panel.h, kUiBg);
-        pushUiBorderRect(uiVerts_, cat.panel.x, cat.panel.y, cat.panel.w, cat.panel.h, 1.0f, kUiBorder);
-
-        // Header title & Close [X] button
-        pushUiText(uiVerts_, cat.panel.x + 18.0f, cat.panel.y + 16.0f, 2.0f, "CREATIVE CATALOG", kUiText);
-        const bool closeHov = cat.closeBtn.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
-        pushUiRect(uiVerts_, cat.closeBtn.x, cat.closeBtn.y, cat.closeBtn.w, cat.closeBtn.h, closeHov ? kBtnHov : kBtnDef);
-        pushUiBorderRect(uiVerts_, cat.closeBtn.x, cat.closeBtn.y, cat.closeBtn.w, cat.closeBtn.h, 1.0f, closeHov ? kBtnBorderHov : kUiBorder);
-        pushUiText(uiVerts_, cat.closeBtn.x + 8.0f, cat.closeBtn.y + 6.0f, 1.5f, "X", kUiText);
-
-        // Search input box
-        pushUiRect(uiVerts_, cat.searchBox.x, cat.searchBox.y, cat.searchBox.w, cat.searchBox.h, kBtnDef);
-        pushUiBorderRect(uiVerts_, cat.searchBox.x, cat.searchBox.y, cat.searchBox.w, cat.searchBox.h, 1.0f, kBtnBorderHov);
-
-        const bool blinkOn = (std::fmod(pauseOverlay.timeSec, 1.0f) < 0.55f);
-        char searchDisplay[96]{};
-        if (pauseOverlay.searchQuery.empty()) {
-            std::snprintf(searchDisplay, sizeof(searchDisplay), "SEARCH TOOLS & BLOCKS...%s", blinkOn ? "-" : "");
-            pushUiText(uiVerts_, cat.searchBox.x + 10.0f, cat.searchBox.y + 10.0f, kScaleSub, searchDisplay, kUiTextSub);
-        } else {
-            const std::size_t qLen = std::min<std::size_t>(pauseOverlay.searchQuery.size(), 48U);
-            std::snprintf(
-                searchDisplay,
-                sizeof(searchDisplay),
-                "SEARCH: %.*s%s",
-                static_cast<int>(qLen),
-                pauseOverlay.searchQuery.data(),
-                blinkOn ? "-" : "");
-            pushUiText(uiVerts_, cat.searchBox.x + 10.0f, cat.searchBox.y + 10.0f, kScaleSub, searchDisplay, kUiText);
-
-            const bool clrHov = cat.clearSearchBtn.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
-            pushUiRect(uiVerts_, cat.clearSearchBtn.x, cat.clearSearchBtn.y, cat.clearSearchBtn.w, cat.clearSearchBtn.h, clrHov ? kBtnHov : kBtnDef);
-            pushUiBorderRect(uiVerts_, cat.clearSearchBtn.x, cat.clearSearchBtn.y, cat.clearSearchBtn.w, cat.clearSearchBtn.h, 1.0f, clrHov ? kBtnBorderHov : kUiBorder);
-            pushUiText(uiVerts_, cat.clearSearchBtn.x + 8.0f, cat.clearSearchBtn.y + 6.0f, 1.5f, "X", kUiText);
-        }
-
-        // Filtered Tools & Blocks grid (9x5 = 45 visible slots + mouse-wheel scroll)
-        HotbarItem hoveredItem{};
-        const std::size_t maxVisible = static_cast<std::size_t>(CreativeCatalogLayout::kCols * CreativeCatalogLayout::kRows);
-        const std::size_t startIdx = static_cast<std::size_t>(std::max(0, pauseOverlay.catalogScrollRow)) *
-                                     static_cast<std::size_t>(CreativeCatalogLayout::kCols);
-        for (std::size_t idx = 0; idx < maxVisible; ++idx) {
-            const i32 col = static_cast<i32>(idx % static_cast<std::size_t>(CreativeCatalogLayout::kCols));
-            const i32 row = static_cast<i32>(idx / static_cast<std::size_t>(CreativeCatalogLayout::kCols));
-            const UiRect cr = cat.cellRect(col, row);
-            const std::size_t itemIdx = startIdx + idx;
-            const bool hasItem = (itemIdx < pauseOverlay.filteredItems.size());
-            const bool hov = hasItem && cr.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
-            pushUiRect(uiVerts_, cr.x, cr.y, cr.w, cr.h, hov ? kBtnHov : kBtnDef);
-            pushUiBorderRect(uiVerts_, cr.x, cr.y, cr.w, cr.h, 1.0f, hov ? kBtnBorderHov : kUiBorder);
-
-            if (hasItem) {
-                const HotbarItem& item = pauseOverlay.filteredItems[itemIdx];
-                if (item.isTool() || item.isResource()) {
-                    uiToolIcons_.push_back(UiToolIconDraw{
-                        glm::vec2{cr.x + cr.w * 0.5f, cr.y + cr.h * 0.52f},
-                        item.isResource() ? 17.0f : 18.0f,
-                        item.tool,
-                        item.metal,
-                        false,
-                    });
-                } else if (item.isBlock() && isScaffold(item.block) && scaffoldIconModel_.handleMesh.indexCount > 0U) {
-                    uiToolIcons_.push_back(UiToolIconDraw{
-                        glm::vec2{cr.x + cr.w * 0.5f, cr.y + cr.h * 0.52f},
-                        17.0f,
-                        ToolKind::None,
-                        MetalType::Flint,
-                        true,
-                    });
-                } else if (item.isBlock()) {
-                    pushUiIsometricBlockIcon(
-                        uiVerts_,
-                        glm::vec2{cr.x + cr.w * 0.5f, cr.y + cr.h * 0.52f},
-                        17.0f,
-                        item.block);
-                }
-                if (hov) {
-                    hoveredItem = item;
-                }
-            }
-        }
-
-        // Footer hint or hovered item name
-        const f32 footerY = cat.panel.y + cat.panel.h - 24.0f;
-        if (!hoveredItem.isEmpty()) {
-            const std::string hName = hoveredItem.displayName();
-            char hovBuf[128]{};
-            std::snprintf(hovBuf, sizeof(hovBuf), "%s  -  CLICK TO PICK / SHIFT-CLICK TO HOTBAR", hName.c_str());
-            pushUiText(uiVerts_, cat.panel.x + 18.0f, footerY, 1.35f, hovBuf, kUiText);
-        } else {
-            pushUiText(
-                uiVerts_,
-                cat.panel.x + 18.0f,
-                footerY,
-                1.35f,
-                "SCROLL WHEEL TO BROWSE  /  CLICK ITEM THEN HOTBAR  /  RMB CLEAR  /  ESC CLOSE",
-                kUiTextSub);
-        }
-    }
-
-    // Survival Inventory ([E] in Survival): Minecraft-style 3D Character Portrait + 9x3 Backpack + 9 Hotbar + Craftable Side Tab!
-    std::optional<UiRect> survivalCharPreviewRect;
-    if (pauseOverlay.mode == MenuScreenMode::SurvivalInventory) {
-        constexpr glm::vec4 kDimBackdrop{0.01f, 0.01f, 0.02f, 0.56f};
-        constexpr glm::vec4 kBtnDef{0.09f, 0.09f, 0.11f, 0.80f};
-        constexpr glm::vec4 kBtnHov{0.22f, 0.22f, 0.25f, 0.92f};
-        constexpr glm::vec4 kBtnBorderHov{1.0f, 1.0f, 1.0f, 0.72f};
-        constexpr glm::vec4 kSlotSelBg{0.18f, 0.18f, 0.21f, 0.88f};
-        constexpr glm::vec4 kSlotSelBorder{1.0f, 1.0f, 1.0f, 0.90f};
-
-        pushUiRect(
-            uiVerts_,
-            0.0f,
-            0.0f,
-            static_cast<f32>(framebufferWidth),
-            static_cast<f32>(framebufferHeight),
-            kDimBackdrop);
-
-        const SurvivalInventoryLayout sil = computeSurvivalInventoryLayout(framebufferWidth, framebufferHeight);
-
-        // 1) Main Inventory Panel (Left)
-        pushUiRect(uiVerts_, sil.invPanel.x, sil.invPanel.y, sil.invPanel.w, sil.invPanel.h, kUiBg);
-        pushUiBorderRect(uiVerts_, sil.invPanel.x, sil.invPanel.y, sil.invPanel.w, sil.invPanel.h, 1.0f, kUiBorder);
-        pushUiText(uiVerts_, sil.invPanel.x + 18.0f, sil.invPanel.y + 16.0f, 2.0f, "INVENTORY", kUiText);
-
-        const bool closeHov = sil.closeBtn.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
-        pushUiRect(uiVerts_, sil.closeBtn.x, sil.closeBtn.y, sil.closeBtn.w, sil.closeBtn.h, closeHov ? kBtnHov : kBtnDef);
-        pushUiBorderRect(uiVerts_, sil.closeBtn.x, sil.closeBtn.y, sil.closeBtn.w, sil.closeBtn.h, 1.0f, closeHov ? kBtnBorderHov : kUiBorder);
-        pushUiText(uiVerts_, sil.closeBtn.x + 7.0f, sil.closeBtn.y + 5.0f, 1.45f, "X", kUiText);
-
-        // Character Portrait Box (live 3D Blockbench player rendered cleanly inside!)
-        pushUiRect(uiVerts_, sil.charPreviewBox.x, sil.charPreviewBox.y, sil.charPreviewBox.w, sil.charPreviewBox.h, glm::vec4{0.04f, 0.04f, 0.05f, 0.90f});
-        pushUiBorderRect(uiVerts_, sil.charPreviewBox.x, sil.charPreviewBox.y, sil.charPreviewBox.w, sil.charPreviewBox.h, 1.0f, kUiBorder);
-        survivalCharPreviewRect = sil.charPreviewBox;
-
-        // Character Vitals & Controls Summary Box (top-right inside Inventory panel)
-        pushUiRect(uiVerts_, sil.statsBox.x, sil.statsBox.y, sil.statsBox.w, sil.statsBox.h, glm::vec4{0.05f, 0.05f, 0.06f, 0.72f});
-        pushUiBorderRect(uiVerts_, sil.statsBox.x, sil.statsBox.y, sil.statsBox.w, sil.statsBox.h, 1.0f, kUiBorder);
-        const f32 sx = sil.statsBox.x + 14.0f;
-        const f32 sw = sil.statsBox.w - 28.0f;
-        pushUiText(uiVerts_, sx, sil.statsBox.y + 12.0f, 1.55f, "SURVIVAL STATUS", kUiText);
-
-        auto drawStatBar = [&](f32 yPos, const char* label, f32 val, const glm::vec4& fillCol) {
-            char buf[32]{};
-            std::snprintf(buf, sizeof(buf), "%s  %.0f/100", label, std::clamp(val, 0.0f, 100.0f));
-            pushUiText(uiVerts_, sx, yPos, 1.25f, buf, kUiTextSub);
-            const f32 by = yPos + 13.0f;
-            pushUiRect(uiVerts_, sx, by, sw, 8.0f, glm::vec4{0.10f, 0.10f, 0.12f, 0.92f});
-            pushUiRect(uiVerts_, sx, by, sw * std::clamp(val / 100.0f, 0.0f, 1.0f), 8.0f, fillCol);
-            pushUiBorderRect(uiVerts_, sx, by, sw, 8.0f, 1.0f, kUiBorder);
-        };
-        drawStatBar(sil.statsBox.y + 34.0f, "HEALTH", pauseOverlay.playerHealth, glm::vec4{0.92f, 0.92f, 0.94f, 0.94f});
-        drawStatBar(sil.statsBox.y + 66.0f, "HUNGER", pauseOverlay.playerHunger, glm::vec4{0.72f, 0.72f, 0.76f, 0.90f});
-
-        char tempStat[64]{};
-        std::snprintf(tempStat, sizeof(tempStat), "FEELS LIKE %.1f C (%s)", hudThermo.feelsLikeC, hudThermo.comfortLabel);
-        pushUiText(uiVerts_, sx, sil.statsBox.y + 100.0f, 1.20f, tempStat, kUiTextSub);
-        pushUiText(uiVerts_, sx, sil.statsBox.y + 122.0f, 1.15f, "LMB: MOVE/STACK   RMB: SPLIT/1", kUiTextSub);
-        pushUiText(uiVerts_, sx, sil.statsBox.y + 138.0f, 1.15f, "SHIFT+LMB: QUICK MOVE   [E]: CLOSE", kUiTextSub);
-
-        HotbarItem hoveredSurvItem{};
-        auto drawSurvivalSlot = [&](const UiRect& r, const HotbarItem& slotItem, bool selected, int hotbarDigit) {
-            const bool hov = r.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
-            pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, selected ? kSlotSelBg : (hov ? kBtnHov : kBtnDef));
-            pushUiBorderRect(
-                uiVerts_,
-                r.x,
-                r.y,
-                r.w,
-                r.h,
-                selected ? 2.0f : 1.0f,
-                selected ? kSlotSelBorder : (hov ? kBtnBorderHov : kUiBorder));
-
-            if (slotItem.isTool() || slotItem.isResource()) {
-                uiToolIcons_.push_back(UiToolIconDraw{
-                    glm::vec2{r.x + r.w * 0.52f, r.y + r.h * 0.52f},
-                    slotItem.isResource() ? 16.0f : 17.0f,
-                    slotItem.tool,
-                    slotItem.metal,
-                    false,
-                });
-            } else if (slotItem.isBlock() && isScaffold(slotItem.block) && scaffoldIconModel_.handleMesh.indexCount > 0U) {
-                uiToolIcons_.push_back(UiToolIconDraw{
-                    glm::vec2{r.x + r.w * 0.5f, r.y + r.h * 0.52f},
-                    16.0f,
-                    ToolKind::None,
-                    MetalType::Flint,
-                    true,
-                });
-            } else if (slotItem.isBlock()) {
-                pushUiIsometricBlockIcon(
-                    uiVerts_,
-                    glm::vec2{r.x + r.w * 0.5f, r.y + r.h * 0.52f},
-                    15.5f,
-                    slotItem.block);
-            }
-
-            if (hotbarDigit >= 1 && hotbarDigit <= 9) {
-                char digit[2]{static_cast<char>('0' + hotbarDigit), '\0'};
-                pushUiText(uiVerts_, r.x + 4.0f, r.y + 4.0f, 1.0f, digit, selected ? kUiText : kUiTextSub);
-            }
-            if ((slotItem.isBlock() || slotItem.isResource()) && slotItem.count > 0U) {
-                char qtyBuf[12]{};
-                std::snprintf(qtyBuf, sizeof(qtyBuf), "%u", static_cast<unsigned>(slotItem.count));
-                const f32 qw = measureUiTextWidth(qtyBuf, 1.2f);
-                pushUiText(uiVerts_, r.x + r.w - qw - 4.0f, r.y + r.h - 13.0f, 1.2f, qtyBuf, kUiText);
-            }
-            if (hov && !slotItem.isEmpty()) {
-                hoveredSurvItem = slotItem;
-            }
-        };
-
-        // 9x3 Backpack Grid (27 slots)
-        for (i32 row = 0; row < SurvivalInventoryLayout::kBackpackRows; ++row) {
-            for (i32 col = 0; col < SurvivalInventoryLayout::kCols; ++col) {
-                const std::size_t idx = static_cast<std::size_t>(row * SurvivalInventoryLayout::kCols + col);
-                drawSurvivalSlot(sil.backpackRect(col, row), pauseOverlay.survivalBackpack[idx], false, 0);
-            }
-        }
-        // Subtle separator line between Backpack & Hotbar
-        pushUiRect(uiVerts_, sil.gridX, sil.hotbarY - 5.0f, sil.invPanel.w - 36.0f, 1.0f, glm::vec4{1.0f, 1.0f, 1.0f, 0.16f});
-        // 9x1 Integrated Hotbar Row
-        for (i32 col = 0; col < SurvivalInventoryLayout::kCols; ++col) {
-            const std::size_t idx = static_cast<std::size_t>(col);
-            drawSurvivalSlot(sil.hotbarRect(col), hotbar.slots[idx], idx == hotbar.selectedSlot, col + 1);
-        }
-
-        // Bottom hover name readout inside Inventory panel
-        if (!hoveredSurvItem.isEmpty()) {
-            const std::string hName = hoveredSurvItem.displayName();
-            pushUiText(uiVerts_, sil.gridX, sil.invPanel.y + sil.invPanel.h - 20.0f, 1.30f, hName, kUiText);
-        } else {
-            pushUiText(uiVerts_, sil.gridX, sil.invPanel.y + sil.invPanel.h - 20.0f, 1.20f, "BACKPACK (27) + HOTBAR (9)", kUiTextSub);
-        }
-
-        // 2) Craftable Side Tab Panel (Right)
-        pushUiRect(uiVerts_, sil.craftPanel.x, sil.craftPanel.y, sil.craftPanel.w, sil.craftPanel.h, kUiBg);
-        pushUiBorderRect(uiVerts_, sil.craftPanel.x, sil.craftPanel.y, sil.craftPanel.w, sil.craftPanel.h, 1.0f, kUiBorder);
-        pushUiText(uiVerts_, sil.craftPanel.x + 18.0f, sil.craftPanel.y + 16.0f, 2.0f, "CRAFTING", kUiText);
-
-        auto drawCatTab = [&](const UiRect& r, const char* label, CraftCategory cat) {
-            const bool active = (pauseOverlay.craftCategory == cat);
-            const bool hov = r.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
-            pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, active ? kBtnHov : (hov ? glm::vec4{0.15f, 0.15f, 0.18f, 0.88f} : kBtnDef));
-            pushUiBorderRect(uiVerts_, r.x, r.y, r.w, r.h, active ? 2.0f : 1.0f, active ? kSlotSelBorder : (hov ? kBtnBorderHov : kUiBorder));
-            const f32 tw = measureUiTextWidth(label, 1.30f);
-            pushUiText(uiVerts_, r.x + (r.w - tw) * 0.5f, r.y + 8.0f, 1.30f, label, active ? kUiText : kUiTextSub);
-        };
-        drawCatTab(sil.tabAllBtn, "ALL", CraftCategory::All);
-        drawCatTab(sil.tabToolsBtn, "TOOLS", CraftCategory::Tools);
-        drawCatTab(sil.tabMatsBtn, "MATS", CraftCategory::Materials);
-
-        // Filter recipes by selected category
-        std::vector<std::size_t> visibleRecipeIndices;
-        visibleRecipeIndices.reserve(kSurvivalRecipes.size());
-        for (std::size_t ri = 0U; ri < kSurvivalRecipes.size(); ++ri) {
-            if (pauseOverlay.craftCategory == CraftCategory::All ||
-                kSurvivalRecipes[ri].category == pauseOverlay.craftCategory) {
-                visibleRecipeIndices.push_back(ri);
-            }
-        }
-
-        const std::size_t scrollStart = static_cast<std::size_t>(std::max(0, pauseOverlay.craftScroll));
-        for (std::size_t slot = 0U; slot < SurvivalInventoryLayout::kMaxVisibleRecipes; ++slot) {
-            const UiRect& rr = sil.recipeRows[slot];
-            const std::size_t listIdx = scrollStart + slot;
-            if (listIdx >= visibleRecipeIndices.size()) {
-                pushUiRect(uiVerts_, rr.x, rr.y, rr.w, rr.h, glm::vec4{0.05f, 0.05f, 0.06f, 0.38f});
-                pushUiBorderRect(uiVerts_, rr.x, rr.y, rr.w, rr.h, 1.0f, glm::vec4{1.0f, 1.0f, 1.0f, 0.08f});
-                continue;
-            }
-            const std::size_t rIdx = visibleRecipeIndices[listIdx];
-            const CraftRecipe& rec = kSurvivalRecipes[rIdx];
-            const bool craftable = canCraftRecipe(hotbar.slots, pauseOverlay.survivalBackpack, rec);
-            const bool hov = rr.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
-            const bool isHoldingThis = (pauseOverlay.craftingRecipeIndex == static_cast<i32>(rIdx) &&
-                                        pauseOverlay.craftingProgress01 > 0.0f);
-
-            const glm::vec4 rowBg = isHoldingThis
-                ? glm::vec4{0.16f, 0.16f, 0.19f, 0.92f}
-                : (craftable ? (hov ? kBtnHov : kBtnDef) : glm::vec4{0.05f, 0.05f, 0.06f, 0.66f});
-            const glm::vec4 rowBorder = isHoldingThis
-                ? kSlotSelBorder
-                : (craftable ? (hov ? kBtnBorderHov : glm::vec4{1.0f, 1.0f, 1.0f, 0.38f}) : glm::vec4{1.0f, 1.0f, 1.0f, 0.12f});
-            pushUiRect(uiVerts_, rr.x, rr.y, rr.w, rr.h, rowBg);
-
-            // Hold-to-Craft Loading Bar sweeping smoothly across the recipe row!
-            if (isHoldingThis) {
-                const f32 p = std::clamp(pauseOverlay.craftingProgress01, 0.0f, 1.0f);
-                pushUiRect(uiVerts_, rr.x + 1.0f, rr.y + 1.0f, (rr.w - 2.0f) * p, rr.h - 2.0f, glm::vec4{1.0f, 1.0f, 1.0f, 0.16f});
-                pushUiRect(uiVerts_, rr.x + 1.0f, rr.y + rr.h - 6.0f, (rr.w - 2.0f) * p, 5.0f, glm::vec4{1.0f, 1.0f, 1.0f, 0.92f});
-            }
-            pushUiBorderRect(uiVerts_, rr.x, rr.y, rr.w, rr.h, isHoldingThis ? 2.0f : 1.0f, rowBorder);
-
-            // Output Icon Box on left of row
-            const UiRect iconBox{rr.x + 8.0f, rr.y + 8.0f, 46.0f, 46.0f};
-            pushUiRect(uiVerts_, iconBox.x, iconBox.y, iconBox.w, iconBox.h, glm::vec4{0.04f, 0.04f, 0.05f, 0.85f});
-            pushUiBorderRect(uiVerts_, iconBox.x, iconBox.y, iconBox.w, iconBox.h, 1.0f, craftable ? kUiBorder : glm::vec4{1.0f, 1.0f, 1.0f, 0.10f});
-            if (rec.output.isTool() || rec.output.isResource()) {
-                uiToolIcons_.push_back(UiToolIconDraw{
-                    glm::vec2{iconBox.x + iconBox.w * 0.52f, iconBox.y + iconBox.h * 0.52f},
-                    rec.output.isResource() ? 15.0f : 16.5f,
-                    rec.output.tool,
-                    rec.output.metal,
-                    false,
-                });
-            } else if (rec.output.isBlock() && isScaffold(rec.output.block) && scaffoldIconModel_.handleMesh.indexCount > 0U) {
-                uiToolIcons_.push_back(UiToolIconDraw{
-                    glm::vec2{iconBox.x + iconBox.w * 0.5f, iconBox.y + iconBox.h * 0.52f},
-                    15.5f,
-                    ToolKind::None,
-                    MetalType::Flint,
-                    true,
-                });
-            } else if (rec.output.isBlock()) {
-                pushUiIsometricBlockIcon(
-                    uiVerts_,
-                    glm::vec2{iconBox.x + iconBox.w * 0.5f, iconBox.y + iconBox.h * 0.52f},
-                    15.0f,
-                    rec.output.block);
-            }
-
-            // Title + Duration badge
-            const glm::vec4 titleCol = craftable ? kUiText : glm::vec4{0.54f, 0.54f, 0.58f, 0.82f};
-            pushUiText(uiVerts_, rr.x + 62.0f, rr.y + 10.0f, 1.50f, rec.name, titleCol);
-
-            char durBuf[24]{};
-            if (isHoldingThis) {
-                const int pct = static_cast<int>(std::lround(std::clamp(pauseOverlay.craftingProgress01, 0.0f, 1.0f) * 100.0f));
-                std::snprintf(durBuf, sizeof(durBuf), "%d%%", pct);
-            } else {
-                std::snprintf(durBuf, sizeof(durBuf), "%.1FS", rec.craftDurationSec);
-            }
-            const f32 durW = measureUiTextWidth(durBuf, 1.25f);
-            pushUiText(uiVerts_, rr.x + rr.w - durW - 10.0f, rr.y + 11.0f, 1.25f, durBuf, isHoldingThis ? kUiText : kUiTextSub);
-
-            // Ingredients live count line
-            std::string ingLine;
-            for (u8 ii = 0U; ii < rec.ingredientCount; ++ii) {
-                if (ii > 0U) ingLine += "   ";
-                const u32 owned = countCraftIngredient(hotbar.slots, pauseOverlay.survivalBackpack, rec.ingredients[ii]);
-                char part[48]{};
-                std::snprintf(
-                    part,
-                    sizeof(part),
-                    "%s %u/%u",
-                    rec.ingredients[ii].label,
-                    static_cast<unsigned>(owned),
-                    static_cast<unsigned>(rec.ingredients[ii].count));
-                ingLine += part;
-            }
-            const glm::vec4 ingCol = craftable
-                ? glm::vec4{0.84f, 0.88f, 0.84f, 0.94f}
-                : glm::vec4{0.62f, 0.56f, 0.56f, 0.82f};
-            pushUiText(uiVerts_, rr.x + 62.0f, rr.y + 34.0f, 1.18f, ingLine, ingCol);
-        }
-
-        const char* craftHint = (pauseOverlay.craftingRecipeIndex >= 0 && pauseOverlay.craftingProgress01 > 0.0f)
-            ? "CRAFTING... KEEP HOLDING LMB"
-            : "HOLD LMB ON RECIPE TO CRAFT";
-        pushUiText(uiVerts_, sil.craftPanel.x + 18.0f, sil.craftPanel.y + sil.craftPanel.h - 20.0f, 1.20f, craftHint, kUiTextSub);
-    }
-
-    // Flush HUD + Hotbar + Creative/Survival Inventory 2D UI, then render actual 3D .bbmodel tool icons
-    // AND the live 3D Character Portrait cleanly inside their slots BEFORE modal overlays & cursor item!
-    if (!uiToolIcons_.empty() || survivalCharPreviewRect.has_value()) {
-        flushUiVerts(framebufferWidth, framebufferHeight);
-        uiVerts_.clear();
-        if (survivalCharPreviewRect.has_value()) {
-            renderUiPlayerPreview(
-                framebufferWidth,
-                framebufferHeight,
-                *survivalCharPreviewRect,
-                pauseOverlay.mouseX,
-                pauseOverlay.mouseY,
-                pauseOverlay.timeSec,
-                playerState.heldItem,
-                playerState.backHolster,
-                playerState.bodyType,
-                playerState.hairStyleIdx,
-                playerState.hairColor);
-        }
-        if (!uiToolIcons_.empty()) {
-            renderUiToolIcons(framebufferWidth, framebufferHeight, uiToolIcons_);
-        }
-    }
-
-    // Floating block icon attached to cursor when dragging a picked block in Creative or Survival Inventory
-    if ((pauseOverlay.mode == MenuScreenMode::CreativeInventory ||
-         pauseOverlay.mode == MenuScreenMode::SurvivalInventory) &&
-        pauseOverlay.cursorItem.isBlock() &&
-        !(isScaffold(pauseOverlay.cursorItem.block) && scaffoldIconModel_.handleMesh.indexCount > 0U) &&
-        pauseOverlay.mouseX >= 0.0f) {
-        pushUiIsometricBlockIcon(
-            uiVerts_,
-            glm::vec2{pauseOverlay.mouseX, pauseOverlay.mouseY},
-            18.0f,
-            pauseOverlay.cursorItem.block);
-        if (pauseOverlay.mode == MenuScreenMode::SurvivalInventory && pauseOverlay.cursorItem.count > 1U) {
-            char qtyBuf[12]{};
-            std::snprintf(qtyBuf, sizeof(qtyBuf), "%u", static_cast<unsigned>(pauseOverlay.cursorItem.count));
-            pushUiText(uiVerts_, pauseOverlay.mouseX + 10.0f, pauseOverlay.mouseY + 8.0f, 1.30f, qtyBuf, kUiText);
-        }
-    }
-
-    // Build Blueprint Selection Overlay (opened via Shift + RMB on ground)
-    if (pauseOverlay.mode == MenuScreenMode::BuildMenu) {
-        constexpr glm::vec4 kDimBackdrop{0.01f, 0.01f, 0.02f, 0.48f};
-        constexpr glm::vec4 kBtnDef{0.09f, 0.09f, 0.11f, 0.80f};
-        constexpr glm::vec4 kBtnHov{0.22f, 0.22f, 0.25f, 0.92f};
-        constexpr glm::vec4 kBtnBorderHov{1.0f, 1.0f, 1.0f, 0.65f};
-
-        pushUiRect(
-            uiVerts_,
-            0.0f,
-            0.0f,
-            static_cast<f32>(framebufferWidth),
-            static_cast<f32>(framebufferHeight),
-            kDimBackdrop);
-
-        const BuildMenuLayout bm = computeBuildMenuLayout(framebufferWidth, framebufferHeight);
-        pushUiRect(uiVerts_, bm.panel.x, bm.panel.y, bm.panel.w, bm.panel.h, kUiBg);
-        pushUiBorderRect(uiVerts_, bm.panel.x, bm.panel.y, bm.panel.w, bm.panel.h, 1.0f, kUiBorder);
-
-        pushUiText(uiVerts_, bm.panel.x + 18.0f, bm.panel.y + 18.0f, 2.0f, "BUILD BLUEPRINT", kUiText);
-        const bool closeHov = bm.closeBtn.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
-        pushUiRect(uiVerts_, bm.closeBtn.x, bm.closeBtn.y, bm.closeBtn.w, bm.closeBtn.h, closeHov ? kBtnHov : kBtnDef);
-        pushUiBorderRect(uiVerts_, bm.closeBtn.x, bm.closeBtn.y, bm.closeBtn.w, bm.closeBtn.h, 1.0f, closeHov ? kBtnBorderHov : kUiBorder);
-        pushUiText(uiVerts_, bm.closeBtn.x + 8.0f, bm.closeBtn.y + 6.0f, 1.5f, "X", kUiText);
-
-        for (std::size_t i = 0; i < kBlueprints.size(); ++i) {
-            const BlueprintDef& def = kBlueprints[i];
-            const UiRect& r = bm.items[i];
-            const bool hov = r.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
-            pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, hov ? kBtnHov : kBtnDef);
-            pushUiBorderRect(uiVerts_, r.x, r.y, r.w, r.h, 1.0f, hov ? kBtnBorderHov : kUiBorder);
-            pushUiText(uiVerts_, r.x + 14.0f, r.y + 12.0f, 1.85f, def.name, kUiText);
-            pushUiText(uiVerts_, r.x + 14.0f, r.y + 36.0f, 1.35f, def.recipeLabel, kUiTextSub);
-        }
-
-        const f32 footerY = bm.panel.y + bm.panel.h - 24.0f;
-        pushUiText(
-            uiVerts_,
-            bm.panel.x + 18.0f,
-            footerY,
-            1.35f,
-            "CLICK TO PLACE GHOST  /  RMB WITH MATERIALS TO BUILD  /  ESC",
-            kUiTextSub);
-    }
-
-    // Schematic Editor Mode status bar & toast notifications
-    if (pauseOverlay.schematicMode && !pauseOverlay.hideHud) {
-        constexpr f32 kHintScale = 1.45f;
-        const std::string_view hint = "SCHEMATIC EDITOR  |  [E] BLOCKS  |  [F6] SAVE  |  [F7] LOAD  |  [F8] CLEAR";
-        const f32 hw = measureUiTextWidth(hint, kHintScale) + 22.0f;
-        const f32 hintH = 26.0f;
-        const f32 hx = (static_cast<f32>(framebufferWidth) - hw) * 0.5f;
-        const f32 hy = static_cast<f32>(framebufferHeight) - 104.0f;
-        pushUiRect(uiVerts_, hx, hy, hw, hintH, kUiBg);
-        pushUiBorderRect(uiVerts_, hx, hy, hw, hintH, 1.0f, kUiBorder);
-        pushUiText(uiVerts_, hx + 11.0f, hy + 8.0f, kHintScale, hint, kUiText);
-    }
-    if (!pauseOverlay.toastMessage.empty() && !pauseOverlay.hideHud) {
-        constexpr f32 kToastScale = 1.65f;
-        const f32 tw = measureUiTextWidth(pauseOverlay.toastMessage, kToastScale) + 26.0f;
-        const f32 th = 30.0f;
-        const f32 tx = (static_cast<f32>(framebufferWidth) - tw) * 0.5f;
-        const f32 ty = static_cast<f32>(framebufferHeight) - (pauseOverlay.schematicMode ? 140.0f : 108.0f);
-        pushUiRect(uiVerts_, tx, ty, tw, th, kUiBg);
-        pushUiBorderRect(uiVerts_, tx, ty, tw, th, 1.0f, glm::vec4{1.0f, 1.0f, 1.0f, 0.55f});
-        pushUiText(uiVerts_, tx + 13.0f, ty + 9.0f, kToastScale, pauseOverlay.toastMessage, kUiText);
-    }
-
-    // Save Schematic Modal (opened via [F6] in Schematic Editor)
-    if (pauseOverlay.mode == MenuScreenMode::SaveSchematic) {
-        constexpr glm::vec4 kDimBackdrop{0.01f, 0.01f, 0.02f, 0.52f};
-        constexpr glm::vec4 kBtnDef{0.09f, 0.09f, 0.11f, 0.80f};
-        constexpr glm::vec4 kBtnHov{0.22f, 0.22f, 0.25f, 0.92f};
-        constexpr glm::vec4 kBtnBorderHov{1.0f, 1.0f, 1.0f, 0.65f};
-
-        pushUiRect(uiVerts_, 0.0f, 0.0f, static_cast<f32>(framebufferWidth), static_cast<f32>(framebufferHeight), kDimBackdrop);
-        const SaveSchematicLayout sl = computeSaveSchematicLayout(framebufferWidth, framebufferHeight);
-        pushUiRect(uiVerts_, sl.panel.x, sl.panel.y, sl.panel.w, sl.panel.h, kUiBg);
-        pushUiBorderRect(uiVerts_, sl.panel.x, sl.panel.y, sl.panel.w, sl.panel.h, 1.0f, kUiBorder);
-        pushUiText(uiVerts_, sl.panel.x + 18.0f, sl.panel.y + 18.0f, 2.0f, "SAVE SCHEMATIC", kUiText);
-
-        const bool closeHov = sl.closeBtn.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
-        pushUiRect(uiVerts_, sl.closeBtn.x, sl.closeBtn.y, sl.closeBtn.w, sl.closeBtn.h, closeHov ? kBtnHov : kBtnDef);
-        pushUiBorderRect(uiVerts_, sl.closeBtn.x, sl.closeBtn.y, sl.closeBtn.w, sl.closeBtn.h, 1.0f, closeHov ? kBtnBorderHov : kUiBorder);
-        pushUiText(uiVerts_, sl.closeBtn.x + 8.0f, sl.closeBtn.y + 6.0f, 1.5f, "X", kUiText);
-
-        pushUiRect(uiVerts_, sl.inputBox.x, sl.inputBox.y, sl.inputBox.w, sl.inputBox.h, kBtnDef);
-        pushUiBorderRect(uiVerts_, sl.inputBox.x, sl.inputBox.y, sl.inputBox.w, sl.inputBox.h, 1.0f, kBtnBorderHov);
-        const bool blinkOn = (std::fmod(pauseOverlay.timeSec, 1.0f) < 0.55f);
-        char nameBuf[96]{};
-        if (pauseOverlay.schematicNameInput.empty()) {
-            std::snprintf(nameBuf, sizeof(nameBuf), "TYPE NAME (E.G. HOUSE)...%s", blinkOn ? "-" : "");
-            pushUiText(uiVerts_, sl.inputBox.x + 10.0f, sl.inputBox.y + 13.0f, kScaleSub, nameBuf, kUiTextSub);
-        } else {
-            const std::size_t nLen = std::min<std::size_t>(pauseOverlay.schematicNameInput.size(), 40U);
-            std::snprintf(nameBuf, sizeof(nameBuf), "%.*s.VSCHEM%s", static_cast<int>(nLen), pauseOverlay.schematicNameInput.data(), blinkOn ? "-" : "");
-            pushUiText(uiVerts_, sl.inputBox.x + 10.0f, sl.inputBox.y + 13.0f, kScaleSub, nameBuf, kUiText);
-        }
-
-        auto drawModalBtn = [&](const UiRect& r, std::string_view label) {
-            const bool hov = r.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
-            pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, hov ? kBtnHov : kBtnDef);
-            pushUiBorderRect(uiVerts_, r.x, r.y, r.w, r.h, 1.0f, hov ? kBtnBorderHov : kUiBorder);
-            const f32 tw = measureUiTextWidth(label, 1.85f);
-            pushUiText(uiVerts_, r.x + (r.w - tw) * 0.5f, r.y + (r.h - 13.0f) * 0.5f, 1.85f, label, kUiText);
-        };
-        drawModalBtn(sl.saveBtn, "SAVE");
-        drawModalBtn(sl.cancelBtn, "CANCEL");
-    }
-
-    // Load Schematic Picker (opened via [F7] in Schematic Editor OR normal gameplay!)
-    if (pauseOverlay.mode == MenuScreenMode::LoadSchematic) {
-        constexpr glm::vec4 kDimBackdrop{0.01f, 0.01f, 0.02f, 0.52f};
-        constexpr glm::vec4 kBtnDef{0.09f, 0.09f, 0.11f, 0.80f};
-        constexpr glm::vec4 kBtnHov{0.22f, 0.22f, 0.25f, 0.92f};
-        constexpr glm::vec4 kBtnBorderHov{1.0f, 1.0f, 1.0f, 0.65f};
-
-        pushUiRect(uiVerts_, 0.0f, 0.0f, static_cast<f32>(framebufferWidth), static_cast<f32>(framebufferHeight), kDimBackdrop);
-        const LoadSchematicLayout ll = computeLoadSchematicLayout(framebufferWidth, framebufferHeight);
-        pushUiRect(uiVerts_, ll.panel.x, ll.panel.y, ll.panel.w, ll.panel.h, kUiBg);
-        pushUiBorderRect(uiVerts_, ll.panel.x, ll.panel.y, ll.panel.w, ll.panel.h, 1.0f, kUiBorder);
-        pushUiText(uiVerts_, ll.panel.x + 18.0f, ll.panel.y + 18.0f, 2.0f, "LOAD SCHEMATIC", kUiText);
-
-        const bool closeHov = ll.closeBtn.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
-        pushUiRect(uiVerts_, ll.closeBtn.x, ll.closeBtn.y, ll.closeBtn.w, ll.closeBtn.h, closeHov ? kBtnHov : kBtnDef);
-        pushUiBorderRect(uiVerts_, ll.closeBtn.x, ll.closeBtn.y, ll.closeBtn.w, ll.closeBtn.h, 1.0f, closeHov ? kBtnBorderHov : kUiBorder);
-        pushUiText(uiVerts_, ll.closeBtn.x + 8.0f, ll.closeBtn.y + 6.0f, 1.5f, "X", kUiText);
-
-        if (pauseOverlay.schematicFiles.empty()) {
-            pushUiText(uiVerts_, ll.panel.x + 18.0f, ll.panel.y + 72.0f, kScaleSub, "NO .VSCHEM FILES IN SCHEMATICS/", kUiTextSub);
-            pushUiText(uiVerts_, ll.panel.x + 18.0f, ll.panel.y + 98.0f, 1.35f, "BUILD IN SCHEMATIC MODE AND PRESS F6 TO SAVE", kUiTextSub);
-        } else {
-            const std::size_t count = std::min(pauseOverlay.schematicFiles.size(), LoadSchematicLayout::kMaxVisible);
-            for (std::size_t i = 0; i < count; ++i) {
-                const UiRect& r = ll.rows[i];
-                const bool hov = r.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
-                pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, hov ? kBtnHov : kBtnDef);
-                pushUiBorderRect(uiVerts_, r.x, r.y, r.w, r.h, 1.0f, hov ? kBtnBorderHov : kUiBorder);
-                pushUiText(uiVerts_, r.x + 14.0f, r.y + 13.0f, 1.75f, pauseOverlay.schematicFiles[i], kUiText);
-            }
-        }
-        pushUiText(uiVerts_, ll.panel.x + 18.0f, ll.panel.y + ll.panel.h - 24.0f, 1.35f, "CLICK SCHEMATIC TO PASTE IN WORLD  /  ESC CLOSE", kUiTextSub);
-    }
-
-    // Top-Down Architect Toolbar Overlay ([M] mode): Tool selector + Reroll + Delete + Undo/Redo + Bottom Guide
-    if (pauseOverlay.mode == MenuScreenMode::None && pauseOverlay.topDownArchitectActive) {
-        constexpr glm::vec4 kBtnDef{0.09f, 0.09f, 0.11f, 0.84f};
-        constexpr glm::vec4 kBtnHov{0.22f, 0.22f, 0.25f, 0.94f};
-        constexpr glm::vec4 kBtnSel{0.28f, 0.28f, 0.32f, 0.96f};
-        constexpr glm::vec4 kBtnBorderSel{1.0f, 1.0f, 1.0f, 0.92f};
-        constexpr glm::vec4 kBtnBorderHov{1.0f, 1.0f, 1.0f, 0.65f};
-
-        const ArchitectToolbarLayout tb = computeArchitectToolbarLayout(framebufferWidth, framebufferHeight);
-        pushUiRect(uiVerts_, tb.bar.x, tb.bar.y, tb.bar.w, tb.bar.h, kUiBg);
-        pushUiBorderRect(uiVerts_, tb.bar.x, tb.bar.y, tb.bar.w, tb.bar.h, 1.0f, kUiBorder);
-
-        auto drawToolBtn = [&](const UiRect& r, std::string_view label, bool selected, bool enabled) {
-            const bool hov = enabled && r.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
-            const glm::vec4 bg = selected ? kBtnSel : (hov ? kBtnHov : kBtnDef);
-            const glm::vec4 bd = selected ? kBtnBorderSel : (hov ? kBtnBorderHov : kUiBorder);
-            pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, bg);
-            pushUiBorderRect(uiVerts_, r.x, r.y, r.w, r.h, selected ? 2.0f : 1.0f, bd);
-            constexpr f32 kSc = 1.45f;
-            const f32 tw = measureUiTextWidth(label, kSc);
-            const f32 th = 7.0f * kSc;
-            pushUiText(
-                uiVerts_,
-                r.x + (r.w - tw) * 0.5f,
-                r.y + (r.h - th) * 0.5f,
-                kSc,
-                label,
-                enabled ? kUiText : glm::vec4{0.52f, 0.52f, 0.54f, 0.65f});
-        };
-
-        drawToolBtn(tb.castleBtn,   "1 CASTLE",   pauseOverlay.activeArchitectTool == StructureKind::MedievalCastle, true);
-        drawToolBtn(tb.farmlandBtn, "2 FARMLAND", pauseOverlay.activeArchitectTool == StructureKind::Farmland, true);
-        drawToolBtn(tb.villageBtn,  "3 VILLAGE",  pauseOverlay.activeArchitectTool == StructureKind::MedievalVillage, true);
-        drawToolBtn(tb.rerollBtn,   "REROLL R",   false, pauseOverlay.hasSelectedStroke);
-        drawToolBtn(tb.deleteBtn,   "DEL ZONE",   false, pauseOverlay.hasSelectedStroke);
-        drawToolBtn(tb.undoBtn,     "UNDO",       false, pauseOverlay.activeStrokeCount > 0U);
-        drawToolBtn(tb.redoBtn,     "REDO",       false, true);
-        drawToolBtn(tb.exitBtn,     "EXIT M",     false, true);
-
-        // Clean bottom control strip
-        const char* guide =
-            "ARCHITECT MODE: LMB MARK NODE / DRAG HANDLE  |  CLICK #1 CLOSE LOOP  |  RMB/ENTER BUILD  |  WASD PAN  |  WHEEL ZOOM";
-        const f32 gw = measureUiTextWidth(guide, 1.35f);
-        const f32 gPadX = 16.0f;
-        const f32 gh = 28.0f;
-        const f32 gx = cx - (gw + gPadX * 2.0f) * 0.5f;
-        const f32 gy = static_cast<f32>(framebufferHeight) - gh - 14.0f;
-        pushUiRect(uiVerts_, gx, gy, gw + gPadX * 2.0f, gh, kUiBg);
-        pushUiBorderRect(uiVerts_, gx, gy, gw + gPadX * 2.0f, gh, 1.0f, kUiBorder);
-        pushUiText(uiVerts_, gx + gPadX, gy + 9.0f, 1.35f, guide, kUiTextSub);
-    }
-
-    // Hold-[R] 7-Way Radial Placement Mode Wheel (Full / Slab / Wall / Pillar / Vert Slab / Stair / Roof)
-    if (pauseOverlay.mode == MenuScreenMode::None &&
-        pauseOverlay.radialWheelOpen &&
-        isSolidBlock(pauseOverlay.radialWheelBlock)) {
-        constexpr f32 kPi = 3.14159265359f;
-        constexpr f32 kStep = (2.0f * kPi) / static_cast<f32>(kPlacementModeCount);
-        constexpr f32 kHalfSector = kStep * 0.5f;
-        constexpr f32 kGap = 0.028f;
-        constexpr f32 kInnerR = 58.0f;
-        constexpr f32 kOuterR = 176.0f;
-        constexpr f32 kHoverBoost = 8.0f;
-        constexpr glm::vec4 kWheelDim{0.01f, 0.01f, 0.02f, 0.30f};
-        constexpr glm::vec4 kWedgeDef{0.04f, 0.04f, 0.06f, 0.84f};
-        constexpr glm::vec4 kWedgeCur{0.10f, 0.10f, 0.13f, 0.88f};
-        constexpr glm::vec4 kWedgeHov{0.22f, 0.22f, 0.25f, 0.94f};
-        constexpr glm::vec4 kBorderHov{1.0f, 1.0f, 1.0f, 0.94f};
-        constexpr glm::vec4 kBorderCur{1.0f, 1.0f, 1.0f, 0.56f};
-
-        pushUiRect(
-            uiVerts_,
-            0.0f,
-            0.0f,
-            static_cast<f32>(framebufferWidth),
-            static_cast<f32>(framebufferHeight),
-            kWheelDim);
-
-        const glm::vec2 wheelCenter{cx, cy};
-        const i32 activeMode = blockPlacementModeIndex(pauseOverlay.radialWheelBlock);
-        const BlockId baseMat = baseBlock(pauseOverlay.radialWheelBlock);
-
-        struct RadialOption {
-            const char* label;
-            BlockId previewBlock;
-        };
-        const std::array<RadialOption, 7> options{{
-            {"FULL",      baseMat},
-            {"SLAB",      makeSlab(baseMat)},
-            {"WALL",      makeWall(baseMat, false)},
-            {"PILLAR",    makePillar(baseMat)},
-            {"VERT SLAB", makeVertSlab(baseMat, BlockShape::VertSlabNorth)},
-            {"STAIR",     makeStair(baseMat, BlockShape::StairNorth)},
-            {"ROOF",      makeRoof(baseMat, BlockShape::RoofNorth)},
-        }};
-
-        for (i32 i = 0; i < kPlacementModeCount; ++i) {
-            const RadialOption& opt = options[static_cast<std::size_t>(i)];
-            const f32 centerAng = -kPi * 0.5f + static_cast<f32>(i) * kStep;
-            const bool hovered = (pauseOverlay.radialWheelHovered == i);
-            const bool current = (activeMode == i);
-            const f32 a0 = centerAng - kHalfSector + kGap;
-            const f32 a1 = centerAng + kHalfSector - kGap;
-            const f32 rOut = kOuterR + (hovered ? kHoverBoost : 0.0f);
-            const glm::vec4 fill = hovered ? kWedgeHov : (current ? kWedgeCur : kWedgeDef);
-            const glm::vec4 bdr = hovered ? kBorderHov : (current ? kBorderCur : kUiBorder);
-            pushUiAnnularWedge(uiVerts_, wheelCenter, kInnerR, rOut, a0, a1, 12, fill, bdr, hovered ? 2.0f : 1.15f);
-
-            const f32 iconR = (kInnerR + rOut) * 0.52f;
-            const glm::vec2 slotPos = wheelCenter + glm::vec2{std::cos(centerAng), std::sin(centerAng)} * iconR;
-            pushUiIsometricBlockIcon(uiVerts_, slotPos + glm::vec2{0.0f, -8.0f}, hovered ? 17.5f : 15.5f, opt.previewBlock);
-
-            constexpr f32 kLblScale = 1.25f;
-            const f32 lw = measureUiTextWidth(opt.label, kLblScale);
-            pushUiText(
-                uiVerts_,
-                slotPos.x - lw * 0.5f,
-                slotPos.y + 15.0f,
-                kLblScale,
-                opt.label,
-                hovered ? kUiText : kUiTextSub);
-        }
-
-        // Center hub circle with active/hovered mode title and directional pointer
-        const i32 shownIdx = (pauseOverlay.radialWheelHovered >= 0 && pauseOverlay.radialWheelHovered < kPlacementModeCount)
-            ? pauseOverlay.radialWheelHovered
-            : activeMode;
-        pushUiCircle(uiVerts_, wheelCenter, kInnerR - 7.0f, 28, kUiBg, kUiBorder, 1.5f);
-
-        const glm::vec2 off = pauseOverlay.radialCursorOffset;
-        const f32 offLen = std::sqrt(off.x * off.x + off.y * off.y);
-        if (offLen > 6.0f) {
-            const f32 clampLen = std::min(offLen, kInnerR - 12.0f);
-            const glm::vec2 dir = off / offLen;
-            const glm::vec2 tip = wheelCenter + dir * clampLen;
-            pushUiThickSegment(uiVerts_, wheelCenter, tip, 2.0f, glm::vec4{1.0f, 1.0f, 1.0f, 0.72f});
-            pushUiCircle(uiVerts_, tip, 3.8f, 10, kUiText, kUiText, 0.0f);
-        }
-
-        const char* hubTitle = options[static_cast<std::size_t>(shownIdx)].label;
-        constexpr f32 kHubScale = 1.35f;
-        const f32 hw = measureUiTextWidth(hubTitle, kHubScale);
-        pushUiText(uiVerts_, wheelCenter.x - hw * 0.5f, wheelCenter.y - 5.0f, kHubScale, hubTitle, kUiText);
-
-        // Concise monochrome instruction pill below wheel
-        const std::string_view hint = "MOVE MOUSE TO SELECT SHAPE  |  RELEASE [R] TO APPLY";
-        constexpr f32 kHintScale = 1.35f;
-        const f32 tw = measureUiTextWidth(hint, kHintScale) + 22.0f;
-        const f32 th = 26.0f;
-        const f32 tx = cx - tw * 0.5f;
-        const f32 ty = cy + kOuterR + 24.0f;
-        pushUiRect(uiVerts_, tx, ty, tw, th, kUiBg);
-        pushUiBorderRect(uiVerts_, tx, ty, tw, th, 1.0f, kUiBorder);
-        pushUiText(uiVerts_, tx + 11.0f, ty + 8.0f, kHintScale, hint, kUiTextSub);
-    }
-
-    auto drawCheckerSwatch = [&](f32 sx, f32 sy, f32 sw, f32 sh) {
-        constexpr glm::vec4 kChkA{0.82f, 0.82f, 0.86f, 0.95f};
-        constexpr glm::vec4 kChkB{0.34f, 0.34f, 0.38f, 0.95f};
-        constexpr i32 kCols = 4;
-        constexpr i32 kRows = 3;
-        const f32 cw = sw / static_cast<f32>(kCols);
-        const f32 ch = sh / static_cast<f32>(kRows);
-        for (i32 r = 0; r < kRows; ++r) {
-            for (i32 c = 0; c < kCols; ++c) {
-                pushUiRect(
-                    uiVerts_,
-                    sx + static_cast<f32>(c) * cw,
-                    sy + static_cast<f32>(r) * ch,
-                    cw + 0.5f,
-                    ch + 0.5f,
-                    ((r + c) % 2 == 0) ? kChkA : kChkB);
-            }
-        }
-        // Subtle crisp red-white diagonal erase slash across checkerboard
-        pushUiThickSegment(
-            uiVerts_,
-            glm::vec2{sx + 3.0f, sy + sh - 3.0f},
-            glm::vec2{sx + sw - 3.0f, sy + 3.0f},
-            1.8f,
-            glm::vec4{0.92f, 0.24f, 0.24f, 0.92f});
-    };
-
-    // Active Paintbrush compact HUD badge above hotbar (shows live swatch, opacity, mode & [R] shortcut)
-    if (pauseOverlay.mode == MenuScreenMode::None &&
-        !pauseOverlay.hideHud &&
-        !pauseOverlay.paintMenuOpen &&
-        !pauseOverlay.radialWheelOpen &&
-        !pauseOverlay.worldMapOpen &&
-        !pauseOverlay.topDownArchitectActive &&
-        playerState.heldItem.isTool() &&
-        playerState.heldItem.tool == ToolKind::Paintbrush) {
-        const std::size_t colIdx = static_cast<std::size_t>(
-            std::clamp(pauseOverlay.paintColorIndex, 0, static_cast<i32>(kPaintPaletteCount) - 1));
-        const PaintSwatch& sw = kPaintPalette[colIdx];
-        const f32 op = std::clamp(pauseOverlay.paintOpacity, 0.10f, 1.0f);
-        const i32 opPct = static_cast<i32>(std::lround(op * 100.0f));
-        char brushHud[144]{};
-        if (sw.isEraser()) {
-            std::snprintf(
-                brushHud,
-                sizeof(brushHud),
-                "%s  |  SIZE: %s  |  [R] PALETTE",
-                sw.name,
-                paintBrushModeName(pauseOverlay.paintBrushMode));
-        } else {
-            std::snprintf(
-                brushHud,
-                sizeof(brushHud),
-                "%s %d%%  |  SIZE: %s  |  [R] PALETTE",
-                sw.name,
-                opPct,
-                paintBrushModeName(pauseOverlay.paintBrushMode));
-        }
-        constexpr f32 kBScale = 1.35f;
-        const f32 txtW = measureUiTextWidth(brushHud, kBScale);
-        constexpr f32 kSwBox = 16.0f;
-        const f32 pillW = txtW + kSwBox + 30.0f;
-        constexpr f32 kPillH = 26.0f;
-        const HotbarLayout hb = computeHotbarLayout(framebufferWidth, framebufferHeight);
-        const f32 px = cx - pillW * 0.5f;
-        const f32 py = hb.bar.y - kPillH - 36.0f;
-        pushUiRect(uiVerts_, px, py, pillW, kPillH, kUiBg);
-        pushUiBorderRect(uiVerts_, px, py, pillW, kPillH, 1.0f, kUiBorder);
-        const f32 sx = px + 8.0f;
-        const f32 sy = py + (kPillH - kSwBox) * 0.5f;
-        if (sw.isEraser()) {
-            drawCheckerSwatch(sx, sy, kSwBox, kSwBox);
-        } else {
-            if (op < 0.99f) {
-                drawCheckerSwatch(sx, sy, kSwBox, kSwBox);
-            }
-            const glm::vec4 c = sw.toVec4();
-            pushUiRect(uiVerts_, sx, sy, kSwBox, kSwBox, glm::vec4{c.r, c.g, c.b, op});
-        }
-        pushUiBorderRect(uiVerts_, sx, sy, kSwBox, kSwBox, 1.0f, glm::vec4{1.0f, 1.0f, 1.0f, 0.55f});
-        pushUiText(uiVerts_, sx + kSwBox + 9.0f, py + 8.0f, kBScale, brushHud, kUiText);
-    }
-
-    // [R] Paintbrush Size, Opacity & Color Palette Studio Overlay (unified monochrome theme)
-    if (pauseOverlay.mode == MenuScreenMode::None && pauseOverlay.paintMenuOpen) {
-        constexpr glm::vec4 kDimBackdrop{0.01f, 0.01f, 0.02f, 0.42f};
-        constexpr glm::vec4 kBtnDef{0.09f, 0.09f, 0.11f, 0.80f};
-        constexpr glm::vec4 kBtnHov{0.22f, 0.22f, 0.25f, 0.92f};
-        constexpr glm::vec4 kBtnAct{0.26f, 0.26f, 0.30f, 0.96f};
-        constexpr glm::vec4 kBdrAct{1.0f, 1.0f, 1.0f, 0.92f};
-
-        pushUiRect(
-            uiVerts_,
-            0.0f,
-            0.0f,
-            static_cast<f32>(framebufferWidth),
-            static_cast<f32>(framebufferHeight),
-            kDimBackdrop);
-
-        const PaintMenuLayout pm = computePaintMenuLayout(framebufferWidth, framebufferHeight);
-        pushUiRect(uiVerts_, pm.panel.x, pm.panel.y, pm.panel.w, pm.panel.h, kUiBg);
-        pushUiBorderRect(uiVerts_, pm.panel.x, pm.panel.y, pm.panel.w, pm.panel.h, 1.2f, kUiBorder);
-
-        pushUiText(uiVerts_, pm.panel.x + 18.0f, pm.panel.y + 15.0f, 1.75f, "PAINTBRUSH PALETTE", kUiText);
-
-        // Close [X] button
-        const bool closeHov = pm.closeBtn.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
-        pushUiRect(uiVerts_, pm.closeBtn.x, pm.closeBtn.y, pm.closeBtn.w, pm.closeBtn.h, closeHov ? kBtnHov : kBtnDef);
-        pushUiBorderRect(uiVerts_, pm.closeBtn.x, pm.closeBtn.y, pm.closeBtn.w, pm.closeBtn.h, 1.0f, closeHov ? kBdrAct : kUiBorder);
-        const f32 xw = measureUiTextWidth("X", 1.5f);
-        pushUiText(uiVerts_, pm.closeBtn.x + (pm.closeBtn.w - xw) * 0.5f, pm.closeBtn.y + 6.0f, 1.5f, "X", kUiText);
-
-        // Section 1: Brush Size selector (1 PX / 2 PX / 4 PX / FACE / BLOCK)
-        pushUiText(uiVerts_, pm.panel.x + 18.0f, pm.panel.y + 44.0f, 1.25f, "BRUSH SIZE", kUiTextSub);
-        for (i32 i = 0; i < kPaintBrushModeCount; ++i) {
-            const UiRect& r = pm.sizeBtns[static_cast<std::size_t>(i)];
-            const bool active = (static_cast<i32>(pauseOverlay.paintBrushMode) == i);
-            const bool hov = r.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
-            pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, active ? kBtnAct : (hov ? kBtnHov : kBtnDef));
-            pushUiBorderRect(uiVerts_, r.x, r.y, r.w, r.h, active ? 1.6f : 1.0f, active ? kBdrAct : (hov ? kBdrAct : kUiBorder));
-            const char* lbl = paintBrushModeName(static_cast<PaintBrushMode>(i));
-            const f32 lw = measureUiTextWidth(lbl, 1.40f);
-            pushUiText(uiVerts_, r.x + (r.w - lw) * 0.5f, r.y + 10.0f, 1.40f, lbl, (active || hov) ? kUiText : kUiTextSub);
-        }
-
-        // Section 2: Opacity Slider (10% .. 100%, lets underlying block texture shine through!)
-        const f32 op = std::clamp(pauseOverlay.paintOpacity, 0.10f, 1.0f);
-        const i32 opPct = static_cast<i32>(std::lround(op * 100.0f));
-        char opLbl[48]{};
-        std::snprintf(opLbl, sizeof(opLbl), "OPACITY: %d%%", opPct);
-        pushUiText(uiVerts_, pm.panel.x + 18.0f, pm.panel.y + 104.0f, 1.25f, opLbl, kUiText);
-        {
-            const UiRect& tr = pm.opacityTrack;
-            const f32 frac = std::clamp((op - 0.10f) / 0.90f, 0.0f, 1.0f);
-            const bool trHov = tr.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
-            pushUiRect(uiVerts_, tr.x, tr.y + 5.0f, tr.w, 8.0f, kBtnDef);
-            pushUiRect(uiVerts_, tr.x, tr.y + 5.0f, tr.w * frac, 8.0f, glm::vec4{0.84f, 0.84f, 0.88f, 0.90f});
-            pushUiBorderRect(uiVerts_, tr.x, tr.y + 5.0f, tr.w, 8.0f, 1.0f, trHov ? kBdrAct : kUiBorder);
-            const f32 knobX = tr.x + tr.w * frac - 6.0f;
-            pushUiRect(uiVerts_, knobX, tr.y + 1.0f, 12.0f, 16.0f, kUiText);
-            pushUiBorderRect(uiVerts_, knobX, tr.y + 1.0f, 12.0f, 16.0f, 1.0f, glm::vec4{0.05f, 0.05f, 0.07f, 0.92f});
-        }
-
-        // Section 3: 32-Swatch Color Palette (Index 0 = Transparent Eraser)
-        pushUiText(uiVerts_, pm.panel.x + 18.0f, pm.panel.y + 150.0f, 1.25f, "COLOR PALETTE  (FIRST SWATCH = CLEAR / ERASE)", kUiTextSub);
-        const i32 selColorIdx = std::clamp(pauseOverlay.paintColorIndex, 0, static_cast<i32>(kPaintPaletteCount) - 1);
-        i32 hoveredSwatch = -1;
-        for (std::size_t i = 0U; i < kPaintPaletteCount; ++i) {
-            const UiRect& r = pm.colorSwatches[i];
-            const PaintSwatch& sw = kPaintPalette[i];
-            const bool active = (static_cast<i32>(i) == selColorIdx);
-            const bool hov = r.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
-            if (hov) {
-                hoveredSwatch = static_cast<i32>(i);
-            }
-            if (sw.isEraser()) {
-                drawCheckerSwatch(r.x + 2.0f, r.y + 2.0f, r.w - 4.0f, r.h - 4.0f);
-            } else {
-                pushUiRect(uiVerts_, r.x + 2.0f, r.y + 2.0f, r.w - 4.0f, r.h - 4.0f, sw.toVec4());
-            }
-            pushUiBorderRect(
-                uiVerts_,
-                r.x,
-                r.y,
-                r.w,
-                r.h,
-                active ? 2.4f : (hov ? 1.8f : 1.0f),
-                active ? kBdrAct : (hov ? glm::vec4{1.0f, 1.0f, 1.0f, 0.72f} : kUiBorder));
-        }
-
-        // Footer: Live translucent preview swatch (over checkerboard!) + name + controls guide
-        const std::size_t shownIdx = static_cast<std::size_t>((hoveredSwatch >= 0) ? hoveredSwatch : selColorIdx);
-        const PaintSwatch& shownSw = kPaintPalette[shownIdx];
-        const f32 footY = pm.panel.y + pm.panel.h - 46.0f;
-        const f32 swBox = 24.0f;
-        if (shownSw.isEraser()) {
-            drawCheckerSwatch(pm.panel.x + 18.0f, footY + 4.0f, swBox, swBox);
-        } else {
-            if (op < 0.99f) {
-                drawCheckerSwatch(pm.panel.x + 18.0f, footY + 4.0f, swBox, swBox);
-            }
-            const glm::vec4 c = shownSw.toVec4();
-            pushUiRect(uiVerts_, pm.panel.x + 18.0f, footY + 4.0f, swBox, swBox, glm::vec4{c.r, c.g, c.b, op});
-        }
-        pushUiBorderRect(uiVerts_, pm.panel.x + 18.0f, footY + 4.0f, swBox, swBox, 1.2f, kBdrAct);
-
-        char footTitle[112]{};
-        if (shownSw.isEraser()) {
-            std::snprintf(
-                footTitle,
-                sizeof(footTitle),
-                "%s  |  SIZE: %s",
-                shownSw.name,
-                paintBrushModeName(pauseOverlay.paintBrushMode));
-        } else {
-            std::snprintf(
-                footTitle,
-                sizeof(footTitle),
-                "%s  (%d%%)  |  SIZE: %s",
-                shownSw.name,
-                opPct,
-                paintBrushModeName(pauseOverlay.paintBrushMode));
-        }
-        pushUiText(uiVerts_, pm.panel.x + 52.0f, footY + 4.0f, 1.40f, footTitle, kUiText);
-        pushUiText(
-            uiVerts_,
-            pm.panel.x + 52.0f,
-            footY + 21.0f,
-            1.15f,
-            "LMB: PAINT/ERASE  |  RMB: PICK COLOR  |  [R] OR ESC: CLOSE",
-            kUiTextSub);
-    }
-
-    // Pause Overlay (when ESC is pressed during gameplay)
-    if (pauseOverlay.mode == MenuScreenMode::Paused) {
-        constexpr glm::vec4 kDimBackdrop{0.01f, 0.01f, 0.02f, 0.56f};
-        constexpr glm::vec4 kBtnDef{0.09f, 0.09f, 0.11f, 0.80f};
-        constexpr glm::vec4 kBtnHov{0.22f, 0.22f, 0.25f, 0.92f};
-        constexpr glm::vec4 kBtnBorderHov{1.0f, 1.0f, 1.0f, 0.65f};
-
-        pushUiRect(
-            uiVerts_,
-            0.0f,
-            0.0f,
-            static_cast<f32>(framebufferWidth),
-            static_cast<f32>(framebufferHeight),
-            kDimBackdrop);
-
-        const PauseMenuLayout layout = computePauseMenuLayout(framebufferWidth, framebufferHeight);
-        const UiRect& p = layout.panel;
-        pushUiRect(uiVerts_, p.x, p.y, p.w, p.h, kUiBg);
-        pushUiBorderRect(uiVerts_, p.x, p.y, p.w, p.h, 1.0f, kUiBorder);
-
-        constexpr f32 kTitleScale = 2.5f;
-        const std::string_view title = "PAUSED";
-        const f32 titleW = measureUiTextWidth(title, kTitleScale);
-        pushUiText(uiVerts_, p.x + (p.w - titleW) * 0.5f, p.y + 32.0f, kTitleScale, title, kUiText);
-
-        auto drawPauseBtn = [&](const UiRect& r, std::string_view label) {
-            const bool hovered = r.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
-            pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, hovered ? kBtnHov : kBtnDef);
-            pushUiBorderRect(uiVerts_, r.x, r.y, r.w, r.h, 1.0f, hovered ? kBtnBorderHov : kUiBorder);
-            constexpr f32 kScale = 2.0f;
-            const f32 tw = measureUiTextWidth(label, kScale);
-            const f32 th = 7.0f * kScale;
-            pushUiText(uiVerts_, r.x + (r.w - tw) * 0.5f, r.y + (r.h - th) * 0.5f, kScale, label, kUiText);
-        };
-
-        drawPauseBtn(layout.resumeBtn, "RESUME");
-        drawPauseBtn(layout.optionsBtn, "OPTIONS");
-        drawPauseBtn(layout.mainMenuBtn, pauseOverlay.hasSavedWorld ? "SAVE & MAIN MENU" : "MAIN MENU");
-        drawPauseBtn(layout.exitBtn, "EXIT");
-    }
-
-    // Live Graphics Options Overlay (when ESC -> OPTIONS is open over the live 3D world!)
-    if (pauseOverlay.mode == MenuScreenMode::Options) {
-        drawOptionsMenuPanel(framebufferWidth, framebufferHeight, pauseOverlay, true);
-    }
-
-    // Survival Death & Respawn Overlay
-    if (pauseOverlay.mode == MenuScreenMode::DeadRespawn) {
-        constexpr glm::vec4 kDeathDim{0.08f, 0.01f, 0.01f, 0.62f};
-        constexpr glm::vec4 kBtnDef{0.09f, 0.09f, 0.11f, 0.84f};
-        constexpr glm::vec4 kBtnHov{0.22f, 0.22f, 0.25f, 0.94f};
-        constexpr glm::vec4 kBtnBorderHov{1.0f, 1.0f, 1.0f, 0.72f};
-
-        pushUiRect(uiVerts_, 0.0f, 0.0f, static_cast<f32>(framebufferWidth), static_cast<f32>(framebufferHeight), kDeathDim);
-        const RespawnOverlayLayout rl = computeRespawnOverlayLayout(framebufferWidth, framebufferHeight);
-        pushUiRect(uiVerts_, rl.panel.x, rl.panel.y, rl.panel.w, rl.panel.h, kUiBg);
-        pushUiBorderRect(uiVerts_, rl.panel.x, rl.panel.y, rl.panel.w, rl.panel.h, 1.0f, kUiBorder);
-
-        const std::string_view diedTitle = "YOU DIED";
-        pushUiText(uiVerts_, rl.panel.x + (rl.panel.w - measureUiTextWidth(diedTitle, 2.6f)) * 0.5f, rl.panel.y + 28.0f, 2.6f, diedTitle, kUiText);
-
-        const std::string_view reasonStr = (pauseOverlay.deathReason != nullptr) ? pauseOverlay.deathReason : "SURVIVAL ENDED";
-        pushUiText(uiVerts_, rl.panel.x + (rl.panel.w - measureUiTextWidth(reasonStr, 1.35f)) * 0.5f, rl.panel.y + 70.0f, 1.35f, reasonStr, kUiTextSub);
-
-        auto drawDeathBtn = [&](const UiRect& r, std::string_view label) {
-            const bool hov = r.contains(pauseOverlay.mouseX, pauseOverlay.mouseY);
-            pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, hov ? kBtnHov : kBtnDef);
-            pushUiBorderRect(uiVerts_, r.x, r.y, r.w, r.h, 1.0f, hov ? kBtnBorderHov : kUiBorder);
-            const f32 tw = measureUiTextWidth(label, 1.85f);
-            pushUiText(uiVerts_, r.x + (r.w - tw) * 0.5f, r.y + (r.h - 13.0f) * 0.5f, 1.85f, label, kUiText);
-        };
-        drawDeathBtn(rl.respawnBtn, "RESPAWN");
-        drawDeathBtn(rl.mainMenuBtn, pauseOverlay.hasSavedWorld ? "SAVE & MAIN MENU" : "MAIN MENU");
-    }
-
-    // In-Game Monochrome Command Console ([/] or [Enter]) + recent command log
-    if (pauseOverlay.mode == MenuScreenMode::None &&
-        (pauseOverlay.consoleOpen || (!pauseOverlay.consoleLog.empty() && pauseOverlay.consoleLogVisibleSec > 0.05f))) {
-        constexpr f32 kConW = 540.0f;
-        constexpr f32 kInputH = 30.0f;
-        const f32 conX = 16.0f;
-        const f32 inputY = static_cast<f32>(framebufferHeight) - 118.0f;
-
-        // Recent console log lines above the input bar
-        if (!pauseOverlay.consoleLog.empty()) {
-            const f32 lineH = 18.0f;
-            const std::size_t maxLines = pauseOverlay.consoleOpen ? 6U : 3U;
-            const std::size_t count = std::min(pauseOverlay.consoleLog.size(), maxLines);
-            const f32 logH = static_cast<f32>(count) * lineH + 10.0f;
-            const f32 logY = inputY - logH - 6.0f;
-            const f32 fade = pauseOverlay.consoleOpen
-                ? 1.0f
-                : std::clamp(pauseOverlay.consoleLogVisibleSec / 1.5f, 0.0f, 1.0f);
-            pushUiRect(uiVerts_, conX, logY, kConW, logH, glm::vec4{kUiBg.r, kUiBg.g, kUiBg.b, kUiBg.a * fade});
-            pushUiBorderRect(uiVerts_, conX, logY, kConW, logH, 1.0f, glm::vec4{kUiBorder.r, kUiBorder.g, kUiBorder.b, kUiBorder.a * fade});
-            const std::size_t startI = pauseOverlay.consoleLog.size() - count;
-            for (std::size_t i = 0U; i < count; ++i) {
-                pushUiText(
-                    uiVerts_,
-                    conX + 8.0f,
-                    logY + 6.0f + static_cast<f32>(i) * lineH,
-                    1.15f,
-                    pauseOverlay.consoleLog[startI + i],
-                    glm::vec4{kUiText.r, kUiText.g, kUiText.b, kUiText.a * fade});
-            }
-        }
-
-        // Active command input box
-        if (pauseOverlay.consoleOpen) {
-            pushUiRect(uiVerts_, conX, inputY, kConW, kInputH, kUiBg);
-            pushUiBorderRect(uiVerts_, conX, inputY, kConW, kInputH, 1.2f, glm::vec4{1.0f, 1.0f, 1.0f, 0.56f});
-            const bool blinkOn = (std::fmod(pauseOverlay.timeSec, 0.9f) < 0.5f);
-            char cmdLine[128]{};
-            std::snprintf(
-                cmdLine,
-                sizeof(cmdLine),
-                "> %.*s%s",
-                static_cast<int>(std::min<std::size_t>(pauseOverlay.consoleInput.size(), 96U)),
-                pauseOverlay.consoleInput.data(),
-                blinkOn ? "_" : "");
-            pushUiText(uiVerts_, conX + 8.0f, inputY + 8.0f, 1.35f, cmdLine, kUiText);
-            pushUiText(
-                uiVerts_,
-                conX + 4.0f,
-                inputY + kInputH + 5.0f,
-                1.05f,
-                "ENTER: RUN   TAB: AUTOCOMPLETE   ESC: CLOSE   EX: summon skeleton_warrior",
-                kUiTextSub);
-        }
-    }
-
-    flushUiVerts(framebufferWidth, framebufferHeight);
-
-    // Fullscreen Monochrome World Map Overlay ([M])
-    if (pauseOverlay.mode == MenuScreenMode::None && pauseOverlay.worldMapOpen) {
-        const f32 fbW = static_cast<f32>(framebufferWidth);
-        const f32 fbH = static_cast<f32>(framebufferHeight);
-        const f32 mapSize = std::clamp(std::min(fbW - 100.0f, fbH - 130.0f), 260.0f, 680.0f);
-        const f32 pad = 16.0f;
-        const f32 headerH = 34.0f;
-        const f32 footerH = 26.0f;
-        const f32 panelW = mapSize + pad * 2.0f;
-        const f32 panelH = mapSize + headerH + footerH + pad * 2.0f;
-        const f32 panelX = std::floor((fbW - panelW) * 0.5f);
-        const f32 panelY = std::floor((fbH - panelH) * 0.5f);
-        const f32 mapX = panelX + pad;
-        const f32 mapY = panelY + pad + headerH;
-
-        // 1) Backdrop dim + outer monochrome panel
-        uiVerts_.clear();
-        pushUiRect(uiVerts_, 0.0f, 0.0f, fbW, fbH, glm::vec4{0.0f, 0.0f, 0.0f, 0.42f});
-        pushUiRect(uiVerts_, panelX, panelY, panelW, panelH, kUiBg);
-        pushUiBorderRect(uiVerts_, panelX, panelY, panelW, panelH, 1.0f, kUiBorder);
-        pushUiRect(uiVerts_, mapX, mapY, mapSize, mapSize, glm::vec4{0.04f, 0.05f, 0.06f, 0.96f});
-        flushUiVerts(framebufferWidth, framebufferHeight);
-
-        // 2) Upload & render terrain hillshade texture if ready
-        const i32 cells = pauseOverlay.worldMapCells;
-        const std::size_t expectedPx = (cells > 0)
-            ? static_cast<std::size_t>(cells) * static_cast<std::size_t>(cells)
-            : 0U;
-        if (cells > 0 && pauseOverlay.worldMapColors.size() == expectedPx) {
-            if (worldMapTex_.id() == 0U || worldMapTexCells_ != cells) {
-                worldMapTex_ = gl::createTexture(GL_TEXTURE_2D);
-                glTextureStorage2D(worldMapTex_.id(), 1, GL_RGBA8, cells, cells);
-                glTextureParameteri(worldMapTex_.id(), GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-                glTextureParameteri(worldMapTex_.id(), GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-                glTextureParameteri(worldMapTex_.id(), GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                glTextureParameteri(worldMapTex_.id(), GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-                worldMapTexCells_ = cells;
-                worldMapUploadedData_ = nullptr;
-            }
-            const bool needsUpload =
-                (worldMapUploadedData_ != pauseOverlay.worldMapColors.data()) ||
-                (worldMapUploadedOrigin_ != pauseOverlay.worldMapOriginXZ) ||
-                (worldMapUploadedBpc_ != pauseOverlay.worldMapBlocksPerCell);
-            if (needsUpload) {
-                worldMapRgbaScratch_.resize(expectedPx * 4U);
-                for (std::size_t i = 0U; i < expectedPx; ++i) {
-                    const glm::vec4& c = pauseOverlay.worldMapColors[i];
-                    worldMapRgbaScratch_[i * 4U + 0U] = static_cast<u8>(std::clamp(c.r, 0.0f, 1.0f) * 255.0f + 0.5f);
-                    worldMapRgbaScratch_[i * 4U + 1U] = static_cast<u8>(std::clamp(c.g, 0.0f, 1.0f) * 255.0f + 0.5f);
-                    worldMapRgbaScratch_[i * 4U + 2U] = static_cast<u8>(std::clamp(c.b, 0.0f, 1.0f) * 255.0f + 0.5f);
-                    worldMapRgbaScratch_[i * 4U + 3U] = 255U;
-                }
-                glTextureSubImage2D(
-                    worldMapTex_.id(),
-                    0,
-                    0,
-                    0,
-                    cells,
-                    cells,
-                    GL_RGBA,
-                    GL_UNSIGNED_BYTE,
-                    worldMapRgbaScratch_.data());
-                worldMapUploadedData_ = pauseOverlay.worldMapColors.data();
-                worldMapUploadedOrigin_ = pauseOverlay.worldMapOriginXZ;
-                worldMapUploadedBpc_ = pauseOverlay.worldMapBlocksPerCell;
-            }
-
-            uiVerts_.clear();
-            pushUiTexturedQuad(
-                uiVerts_,
-                glm::vec2{mapX, mapY},
-                glm::vec2{mapX + mapSize, mapY},
-                glm::vec2{mapX + mapSize, mapY + mapSize},
-                glm::vec2{mapX, mapY + mapSize},
-                glm::vec2{0.0f, 0.0f},
-                glm::vec2{1.0f, 0.0f},
-                glm::vec2{1.0f, 1.0f},
-                glm::vec2{0.0f, 1.0f},
-                glm::vec4{1.0f, 1.0f, 1.0f, 1.0f});
-            flushUiVerts(framebufferWidth, framebufferHeight, worldMapTex_.id());
-        }
-
-        // 3) Crisp map frame, subtle grid, compass labels, player heading marker, header & footer
-        uiVerts_.clear();
-        pushUiBorderRect(uiVerts_, mapX, mapY, mapSize, mapSize, 1.0f, kUiBorder);
-
-        // Subtle 4x4 grid lines over the map
-        const glm::vec4 gridCol{1.0f, 1.0f, 1.0f, 0.10f};
-        for (i32 g = 1; g < 4; ++g) {
-            const f32 frac = static_cast<f32>(g) * 0.25f;
-            pushUiRect(uiVerts_, mapX + mapSize * frac, mapY, 1.0f, mapSize, gridCol);
-            pushUiRect(uiVerts_, mapX, mapY + mapSize * frac, mapSize, 1.0f, gridCol);
-        }
-
-        // Cardinal compass labels inside map rim
-        pushUiText(uiVerts_, mapX + mapSize * 0.5f - 4.0f, mapY + 6.0f, 1.35f, "N", kUiText);
-        pushUiText(uiVerts_, mapX + mapSize * 0.5f - 4.0f, mapY + mapSize - 16.0f, 1.35f, "S", kUiTextSub);
-        pushUiText(uiVerts_, mapX + 7.0f, mapY + mapSize * 0.5f - 5.0f, 1.35f, "W", kUiTextSub);
-        pushUiText(uiVerts_, mapX + mapSize - 15.0f, mapY + mapSize * 0.5f - 5.0f, 1.35f, "E", kUiTextSub);
-
-        // Player position & look direction arrow (+X right, +Z down)
-        if (cells > 0 && pauseOverlay.worldMapBlocksPerCell > 0.0f) {
-            const f32 spanMeters = static_cast<f32>(cells) * pauseOverlay.worldMapBlocksPerCell;
-            const glm::vec2 uv = (pauseOverlay.worldMapPlayerXZ - pauseOverlay.worldMapOriginXZ) / spanMeters;
-            if (uv.x >= 0.0f && uv.x <= 1.0f && uv.y >= 0.0f && uv.y <= 1.0f) {
-                const glm::vec2 p{mapX + uv.x * mapSize, mapY + uv.y * mapSize};
-                const f32 yawRad = glm::radians(pauseOverlay.worldMapPlayerYawDeg);
-                const glm::vec2 dir{std::cos(yawRad), std::sin(yawRad)};
-                const glm::vec2 perp{-dir.y, dir.x};
-                const glm::vec2 tip = p + dir * 9.5f;
-                const glm::vec2 tailL = p - dir * 5.5f - perp * 5.5f;
-                const glm::vec2 tailR = p - dir * 5.5f + perp * 5.5f;
-                const glm::vec2 notch = p - dir * 2.2f;
-                // Dark outline + crisp white chevron
-                const glm::vec4 outlineCol{0.02f, 0.02f, 0.03f, 0.92f};
-                pushUiThickSegment(uiVerts_, tip, tailL, 3.0f, outlineCol);
-                pushUiThickSegment(uiVerts_, tip, tailR, 3.0f, outlineCol);
-                pushUiThickSegment(uiVerts_, tailL, notch, 2.5f, outlineCol);
-                pushUiThickSegment(uiVerts_, tailR, notch, 2.5f, outlineCol);
-                uiVerts_.push_back(UiVertex{tip, kUiText});
-                uiVerts_.push_back(UiVertex{tailL, kUiText});
-                uiVerts_.push_back(UiVertex{notch, kUiText});
-                uiVerts_.push_back(UiVertex{tip, kUiText});
-                uiVerts_.push_back(UiVertex{notch, kUiText});
-                uiVerts_.push_back(UiVertex{tailR, kUiText});
-            }
-        }
-
-        // Header bar: Title + Player Coordinates + Scale span
-        pushUiText(uiVerts_, mapX, panelY + pad + 8.0f, 1.80f, "WORLD MAP", kUiText);
-        const f32 activeBpc = (pauseOverlay.worldMapViewBlocksPerCell > 0.0f)
-            ? pauseOverlay.worldMapViewBlocksPerCell
-            : 8.0f;
-        const i32 viewSpanM = static_cast<i32>(std::lround(192.0f * activeBpc));
-        char spanBuf[24]{};
-        if (viewSpanM >= 10000) {
-            std::snprintf(spanBuf, sizeof(spanBuf), "%.1f KM", static_cast<f32>(viewSpanM) / 1000.0f);
-        } else {
-            std::snprintf(spanBuf, sizeof(spanBuf), "%dM", viewSpanM);
-        }
-        char mapInfo[128]{};
-        std::snprintf(
-            mapInfo,
-            sizeof(mapInfo),
-            "X: %.0f  Z: %.0f  |  %s  |  %s%s",
-            pauseOverlay.worldMapPlayerXZ.x,
-            pauseOverlay.worldMapPlayerXZ.y,
-            biomeName(hudBiome),
-            spanBuf,
-            pauseOverlay.worldMapBuilding ? "  (SCANNING...)" : "");
-        const f32 infoW = measureUiTextWidth(mapInfo, 1.15f);
-        pushUiText(uiVerts_, mapX + mapSize - infoW, panelY + pad + 11.0f, 1.15f, mapInfo, kUiTextSub);
-
-        // Footer bar: Controls hint + Scale bar
-        const f32 footerY = mapY + mapSize + 10.0f;
-        pushUiText(uiVerts_, mapX, footerY, 1.15f, "[SCROLL] ZOOM   [M / ESC] CLOSE", kUiTextSub);
-
-        // 1/4-map scale bar on bottom-right
-        const f32 barPx = mapSize * 0.25f;
-        const i32 barMeters = static_cast<i32>(std::lround(static_cast<f32>(viewSpanM) * 0.25f));
-        char scaleBuf[32]{};
-        if (barMeters >= 3000) {
-            std::snprintf(scaleBuf, sizeof(scaleBuf), "%.1f KM", static_cast<f32>(barMeters) / 1000.0f);
-        } else {
-            std::snprintf(scaleBuf, sizeof(scaleBuf), "%d M", barMeters);
-        }
-        const f32 scaleTextW = measureUiTextWidth(scaleBuf, 1.10f);
-        const f32 barX = mapX + mapSize - barPx;
-        const f32 barY = footerY + 5.0f;
-        pushUiRect(uiVerts_, barX, barY, barPx, 2.0f, kUiText);
-        pushUiRect(uiVerts_, barX, barY - 3.0f, 2.0f, 8.0f, kUiText);
-        pushUiRect(uiVerts_, barX + barPx - 2.0f, barY - 3.0f, 2.0f, 8.0f, kUiText);
-        pushUiText(uiVerts_, barX - scaleTextW - 8.0f, footerY + 1.0f, 1.10f, scaleBuf, kUiTextSub);
-
-        flushUiVerts(framebufferWidth, framebufferHeight);
-    }
-
-    // Floating 3D tool / resource / scaffold icon attached to cursor on top of everything when dragging
-    if ((pauseOverlay.mode == MenuScreenMode::CreativeInventory ||
-         pauseOverlay.mode == MenuScreenMode::SurvivalInventory) &&
-        pauseOverlay.mouseX >= 0.0f) {
-        if (pauseOverlay.cursorItem.isTool() || pauseOverlay.cursorItem.isResource()) {
-            const std::array<UiToolIconDraw, 1> cursorTool{{
-                UiToolIconDraw{
-                    glm::vec2{pauseOverlay.mouseX, pauseOverlay.mouseY},
-                    pauseOverlay.cursorItem.isResource() ? 17.5f : 19.0f,
-                    pauseOverlay.cursorItem.tool,
-                    pauseOverlay.cursorItem.metal,
-                    false,
-                },
-            }};
-            renderUiToolIcons(framebufferWidth, framebufferHeight, cursorTool);
-        } else if (pauseOverlay.cursorItem.isBlock() &&
-                   isScaffold(pauseOverlay.cursorItem.block) &&
-                   scaffoldIconModel_.handleMesh.indexCount > 0U) {
-            const std::array<UiToolIconDraw, 1> cursorScaff{{
-                UiToolIconDraw{
-                    glm::vec2{pauseOverlay.mouseX, pauseOverlay.mouseY},
-                    18.0f,
-                    ToolKind::None,
-                    MetalType::Flint,
-                    true,
-                },
-            }};
-            renderUiToolIcons(framebufferWidth, framebufferHeight, cursorScaff);
-        }
-        if (pauseOverlay.mode == MenuScreenMode::SurvivalInventory &&
-            (pauseOverlay.cursorItem.isResource() ||
-             (pauseOverlay.cursorItem.isBlock() && isScaffold(pauseOverlay.cursorItem.block))) &&
-            pauseOverlay.cursorItem.count > 1U) {
-            uiVerts_.clear();
-            char qtyBuf[12]{};
-            std::snprintf(qtyBuf, sizeof(qtyBuf), "%u", static_cast<unsigned>(pauseOverlay.cursorItem.count));
-            pushUiText(uiVerts_, pauseOverlay.mouseX + 10.0f, pauseOverlay.mouseY + 8.0f, 1.30f, qtyBuf, kUiText);
-            flushUiVerts(framebufferWidth, framebufferHeight);
-        }
-    }
+    UiBackendBadgeInfo badge{};
+    badge.backendName = backendDisplayName();
+    badge.deviceName = gpuDeviceName_;
+    badge.gpuTimeMs = lastGpuTimeMs_;
+    badge.hasScaffoldModel = (scaffoldIconModel_.handleMesh.indexCount > 0U);
+    UiComposer::composeHud(
+        uiFont_,
+        framebufferWidth,
+        framebufferHeight,
+        cameraPos,
+        cameraForward,
+        viewProj,
+        perfStats,
+        sky,
+        hudWaterSample,
+        hudWind,
+        hudThermo,
+        hotbar,
+        hudBiome,
+        targetedBlock,
+        targetedSoil,
+        playerState,
+        pauseOverlay,
+        skeletons,
+        floatingCombatTexts,
+        badge,
+        uiFrame_);
+    renderUiFrame(framebufferWidth, framebufferHeight, uiFrame_);
 }
 
-void Renderer::drawOptionsMenuPanel(
-    int framebufferWidth,
-    int framebufferHeight,
-    const MenuUiState& menu,
-    bool dimBackdrop) {
-    // Unified monochrome UI palette (AGENTS.md Section 6)
-    constexpr glm::vec4 kDimBg{0.01f, 0.01f, 0.02f, 0.52f};
-    constexpr glm::vec4 kUiBg{0.02f, 0.02f, 0.03f, 0.82f};
-    constexpr glm::vec4 kUiBorder{1.0f, 1.0f, 1.0f, 0.24f};
-    constexpr glm::vec4 kBtnDef{0.09f, 0.09f, 0.11f, 0.80f};
-    constexpr glm::vec4 kBtnHov{0.22f, 0.22f, 0.25f, 0.92f};
-    constexpr glm::vec4 kBtnAct{0.26f, 0.26f, 0.30f, 0.95f};
-    constexpr glm::vec4 kBtnBorderHov{1.0f, 1.0f, 1.0f, 0.65f};
-    constexpr glm::vec4 kBtnBorderAct{1.0f, 1.0f, 1.0f, 0.92f};
-    constexpr glm::vec4 kUiText{1.0f, 1.0f, 1.0f, 0.96f};
-    constexpr glm::vec4 kUiTextSub{0.76f, 0.76f, 0.78f, 0.88f};
-    constexpr glm::vec4 kUiTextDim{0.52f, 0.52f, 0.55f, 0.68f};
+void Renderer::warmupShadersAndCaches() {
+    // Force OpenGL GPU driver (especially AMD Windows OpenGL) to finish lazy shader ISA microcode compilation
+    // and page all core texture arrays / 3D noise textures into VRAM during the Loading Screen!
+    gl::Framebuffer tmpFbo = gl::createFramebuffer();
+    gl::Texture tmpColor = gl::createTexture(GL_TEXTURE_2D);
+    gl::Texture tmpDepth = gl::createTexture(GL_TEXTURE_2D);
+    gl::VertexArray tmpVao = gl::createVertexArray();
+    gl::Buffer tmpVbo = gl::createBuffer();
 
-    if (dimBackdrop) {
-        pushUiRect(
-            uiVerts_,
-            0.0f,
-            0.0f,
-            static_cast<f32>(framebufferWidth),
-            static_cast<f32>(framebufferHeight),
-            kDimBg);
+    glTextureStorage2D(tmpColor.id(), 1, GL_RGBA8, 4, 4);
+    glTextureStorage2D(tmpDepth.id(), 1, GL_DEPTH_COMPONENT24, 4, 4);
+    glNamedFramebufferTexture(tmpFbo.id(), GL_COLOR_ATTACHMENT0, tmpColor.id(), 0);
+    glNamedFramebufferTexture(tmpFbo.id(), GL_DEPTH_ATTACHMENT, tmpDepth.id(), 0);
+
+    std::array<f32, 128> zeroVerts{};
+    glNamedBufferStorage(tmpVbo.id(), static_cast<GLsizeiptr>(zeroVerts.size() * sizeof(f32)), zeroVerts.data(), 0);
+    glVertexArrayVertexBuffer(tmpVao.id(), 0, tmpVbo.id(), 0, static_cast<GLsizei>(16U * sizeof(f32)));
+    for (GLuint loc = 0U; loc < 7U; ++loc) {
+        glEnableVertexArrayAttrib(tmpVao.id(), loc);
+        glVertexArrayAttribFormat(tmpVao.id(), loc, 4, GL_FLOAT, GL_FALSE, 0U);
+        glVertexArrayAttribBinding(tmpVao.id(), loc, 0U);
     }
 
-    const OptionsMenuLayout L = computeOptionsMenuLayout(framebufferWidth, framebufferHeight);
-    const GraphicsSettings& gs = menu.graphicsSettings;
-    const UiRect& p = L.panel;
+    GLint prevViewport[4]{0, 0, 1280, 720};
+    glGetIntegerv(GL_VIEWPORT, prevViewport);
 
-    pushUiRect(uiVerts_, p.x, p.y, p.w, p.h, kUiBg);
-    pushUiBorderRect(uiVerts_, p.x, p.y, p.w, p.h, 1.0f, kUiBorder);
+    glBindFramebuffer(GL_FRAMEBUFFER, tmpFbo.id());
+    glViewport(0, 0, 4, 4);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glDepthMask(GL_FALSE);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
 
-    // Header Title + Live Status Badge
-    pushUiText(uiVerts_, p.x + 24.0f, p.y + 20.0f, 2.35f, "OPTIONS", kUiText);
-    const std::string presetBadge = std::string("PRESET: ") + std::string(graphicsPresetLabel(gs.preset));
-    const f32 badgeW = measureUiTextWidth(presetBadge, 1.25f);
-    pushUiText(uiVerts_, p.x + p.w - 24.0f - badgeW, p.y + 28.0f, 1.25f, presetBadge, kUiTextSub);
+    // Bind valid matching-target textures across all shared texture units (0..7)
+    if (blockAtlas_) glBindTextureUnit(0, blockAtlas_.id());
+    if (loadedColumnMaskTex_) glBindTextureUnit(1, loadedColumnMaskTex_.id());
+    if (foliageArrayTex_) glBindTextureUnit(2, foliageArrayTex_.id());
+    if (grassArrayTex_) glBindTextureUnit(3, grassArrayTex_.id());
+    if (shadowDepthTex_) glBindTextureUnit(4, shadowDepthTex_.id());
+    if (skyNoise3DTex_) glBindTextureUnit(5, skyNoise3DTex_.id());
+    if (skyVoronoi3DTex_) glBindTextureUnit(6, skyVoronoi3DTex_.id());
+    if (auroraColorTex_) glBindTextureUnit(7, auroraColorTex_.id());
 
-    // Helper: sleek monochrome button
-    auto drawOptBtn = [&](const UiRect& r, std::string_view label, bool active = false, bool enabled = true, f32 scale = 1.45f) {
-        const bool hov = enabled && r.contains(menu.mouseX, menu.mouseY);
-        const glm::vec4 fill = !enabled
-            ? glm::vec4{0.05f, 0.05f, 0.06f, 0.55f}
-            : (active ? kBtnAct : (hov ? kBtnHov : kBtnDef));
-        const glm::vec4 bdr = !enabled
-            ? glm::vec4{1.0f, 1.0f, 1.0f, 0.12f}
-            : (active ? kBtnBorderAct : (hov ? kBtnBorderHov : kUiBorder));
-        pushUiRect(uiVerts_, r.x, r.y, r.w, r.h, fill);
-        pushUiBorderRect(uiVerts_, r.x, r.y, r.w, r.h, active ? 1.6f : 1.0f, bdr);
-        const f32 tw = measureUiTextWidth(label, scale);
-        const f32 th = 7.0f * scale;
-        pushUiText(uiVerts_, r.x + (r.w - tw) * 0.5f, r.y + (r.h - th) * 0.5f, scale, label, enabled ? kUiText : kUiTextDim);
+    auto warmDraw = [&](const gl::Program& prog, GLuint vaoId) {
+        if (!prog || vaoId == 0U) return;
+        glUseProgram(prog.id());
+        glBindVertexArray(vaoId);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
     };
 
-    // Category tabs (Graphics active; Controls & Audio planned)
-    drawOptBtn(L.graphicsTab, "GRAPHICS", true, true, 1.35f);
-    drawOptBtn(L.controlsTab, "CONTROLS", false, false, 1.35f);
-    drawOptBtn(L.audioTab, "AUDIO", false, false, 1.35f);
+    warmDraw(skyProgram_, skyVao_.id());
+    warmDraw(blockProgram_, tmpVao.id());
+    warmDraw(leafProgram_, tmpVao.id());
+    warmDraw(lodProgram_, tmpVao.id());
+    warmDraw(treeProgram_, tmpVao.id());
+    warmDraw(grassProgram_, tmpVao.id());
+    if (lilyArrayTex_) glBindTextureUnit(3, lilyArrayTex_.id());
+    warmDraw(lilyProgram_, tmpVao.id());
+    if (fishArrayTex_) glBindTextureUnit(3, fishArrayTex_.id());
+    warmDraw(fishProgram_, tmpVao.id());
+    if (birdArrayTex_) glBindTextureUnit(3, birdArrayTex_.id());
+    warmDraw(birdProgram_, tmpVao.id());
+    if (grassArrayTex_) glBindTextureUnit(3, grassArrayTex_.id());
+    warmDraw(waterProgram_, tmpVao.id());
+    warmDraw(paintOverlayProgram_, tmpVao.id());
+    warmDraw(propProgram_, tmpVao.id());
+    warmDraw(groundPropProgram_, tmpVao.id());
+    warmDraw(thermalCubeProgram_, tmpVao.id());
+    warmDraw(outlineProgram_, tmpVao.id());
+    warmDraw(debugLineProgram_, tmpVao.id());
+    warmDraw(uiProgram_, tmpVao.id());
 
-    // Thin divider below tabs
-    pushUiRect(uiVerts_, p.x + 24.0f, p.y + 94.0f, p.w - 48.0f, 1.0f, glm::vec4{1.0f, 1.0f, 1.0f, 0.16f});
-
-    // Preset row
-    pushUiText(uiVerts_, p.x + 24.0f, p.y + 113.0f, 1.35f, "QUALITY PRESET", kUiTextSub);
-    constexpr std::array<GraphicsPreset, 4U> kPresetVals{{
-        GraphicsPreset::Low, GraphicsPreset::Medium, GraphicsPreset::High, GraphicsPreset::Ultra
-    }};
-    for (std::size_t i = 0U; i < OptionsMenuLayout::kPresetCount; ++i) {
-        drawOptBtn(
-            L.presetBtns[i],
-            graphicsPresetLabel(kPresetVals[i]),
-            gs.preset == kPresetVals[i],
-            true,
-            1.35f);
+    // Depth-only shadow programs
+    if (shadowFbo_) {
+        glBindFramebuffer(GL_FRAMEBUFFER, shadowFbo_.id());
+        glViewport(0, 0, 4, 4);
+        warmDraw(shadowBlockProgram_, tmpVao.id());
+        warmDraw(shadowTreeProgram_, tmpVao.id());
+        warmDraw(shadowGrassProgram_, tmpVao.id());
     }
 
-    // Section captions above the 2 columns
-    pushUiText(uiVerts_, L.renderDistTrack.x, p.y + 148.0f, 1.20f, "WORLD & DISTANT LOD", kUiTextSub);
-    pushUiText(uiVerts_, L.shadowQualityBtn.x, p.y + 148.0f, 1.20f, "QUALITY & DISPLAY", kUiTextSub);
-    pushUiRect(uiVerts_, L.renderDistTrack.x, p.y + 161.0f, L.renderDistTrack.w, 1.0f, glm::vec4{1.0f, 1.0f, 1.0f, 0.14f});
-    pushUiRect(uiVerts_, L.shadowQualityBtn.x, p.y + 161.0f, L.shadowQualityBtn.w, 1.0f, glm::vec4{1.0f, 1.0f, 1.0f, 0.14f});
-
-    // Helper: Monochrome horizontal slider (label top-left, value top-right, track + fill + crisp thumb)
-    auto drawSlider = [&](const UiRect& track, std::string_view label, std::string_view valueStr, f32 frac01, bool enabled = true) {
-        const f32 labelY = track.y - 16.0f;
-        pushUiText(uiVerts_, track.x, labelY, 1.20f, label, enabled ? kUiTextSub : kUiTextDim);
-        const f32 vw = measureUiTextWidth(valueStr, 1.20f);
-        pushUiText(uiVerts_, track.x + track.w - vw, labelY, 1.20f, valueStr, enabled ? kUiText : kUiTextDim);
-
-        const bool hov = enabled && track.contains(menu.mouseX, menu.mouseY);
-        const f32 barY = track.y + (track.h - 10.0f) * 0.5f;
-        pushUiRect(uiVerts_, track.x, barY, track.w, 10.0f, kBtnDef);
-        pushUiBorderRect(uiVerts_, track.x, barY, track.w, 10.0f, 1.0f, hov ? kBtnBorderHov : kUiBorder);
-
-        const f32 t = std::clamp(frac01, 0.0f, 1.0f);
-        const f32 fillW = std::max(0.0f, (track.w - 2.0f) * t);
-        if (fillW > 0.5f) {
-            const glm::vec4 fillCol = enabled
-                ? (hov ? glm::vec4{0.92f, 0.92f, 0.96f, 0.92f} : glm::vec4{0.76f, 0.78f, 0.82f, 0.86f})
-                : glm::vec4{0.35f, 0.35f, 0.38f, 0.55f};
-            pushUiRect(uiVerts_, track.x + 1.0f, barY + 1.0f, fillW, 8.0f, fillCol);
-        }
-        // Crisp vertical thumb handle
-        constexpr f32 kThumbW = 10.0f;
-        constexpr f32 kThumbH = 18.0f;
-        const f32 thumbX = track.x + t * (track.w - kThumbW);
-        const f32 thumbY = track.y + (track.h - kThumbH) * 0.5f;
-        pushUiRect(uiVerts_, thumbX, thumbY, kThumbW, kThumbH, enabled ? kUiText : kUiTextDim);
-        pushUiBorderRect(uiVerts_, thumbX, thumbY, kThumbW, kThumbH, 1.0f, glm::vec4{0.05f, 0.05f, 0.07f, 0.90f});
-    };
-
-    // Helper: Monochrome labeled cycle/toggle button
-    auto drawCycleRow = [&](const UiRect& r, std::string_view label, std::string_view valueStr, bool active = false, bool enabled = true) {
-        const f32 labelY = r.y - 14.0f;
-        pushUiText(uiVerts_, r.x, labelY, 1.20f, label, enabled ? kUiTextSub : kUiTextDim);
-        drawOptBtn(r, valueStr, active, enabled, 1.35f);
-    };
-
-    char valBuf[48]{};
-
-    // --- Left Column: World & Distant LOD ---
-    std::snprintf(valBuf, sizeof(valBuf), "%d CHUNKS (%d M)", gs.renderDistanceChunks, gs.renderDistanceChunks * kChunkSize);
-    drawSlider(
-        L.renderDistTrack,
-        "RENDER DISTANCE",
-        valBuf,
-        static_cast<f32>(gs.renderDistanceChunks - 8) / 16.0f);
-
-    drawCycleRow(
-        L.lodToggleBtn,
-        "DISTANT LOD SYSTEM",
-        gs.lodEnabled ? "ENABLED" : "DISABLED",
-        gs.lodEnabled);
-
-    std::snprintf(valBuf, sizeof(valBuf), "%.1f KM", static_cast<double>(gs.lodDistanceKm));
-    drawSlider(
-        L.lodHorizonTrack,
-        "LOD HORIZON DISTANCE",
-        valBuf,
-        (gs.lodDistanceKm - 1.5f) / 8.5f,
-        gs.lodEnabled);
-
-    drawCycleRow(
-        L.lodStyleBtn,
-        "LOD TERRAIN STYLE",
-        lodStyleLabel(gs.lodStyle),
-        false,
-        gs.lodEnabled);
-
-    drawCycleRow(
-        L.lodTreesBtn,
-        "DISTANT LOD TREES",
-        lodTreeQualityLabel(gs.lodTreeQuality),
-        false,
-        gs.lodEnabled);
-
-    // --- Right Column: Quality & Display ---
-    drawCycleRow(L.shadowQualityBtn, "SUN SHADOW QUALITY", shadowQualityLabel(gs.shadowQuality));
-
-    std::snprintf(valBuf, sizeof(valBuf), "%.0f M", static_cast<double>(gs.grassDistanceM));
-    drawSlider(
-        L.grassDistTrack,
-        "GRASS & FLORA DISTANCE",
-        valBuf,
-        (gs.grassDistanceM - 80.0f) / 360.0f);
-
-    std::snprintf(valBuf, sizeof(valBuf), "%.0f DEG", static_cast<double>(gs.fovDeg));
-    drawSlider(
-        L.fovTrack,
-        "FIELD OF VIEW (FOV)",
-        valBuf,
-        (gs.fovDeg - 55.0f) / 50.0f);
-
-    drawCycleRow(L.fogDensityBtn, "ATMOSPHERIC FOG & MIST", fogDensityLabel(gs.fogDensity));
-    drawCycleRow(L.vsyncBtn, "VSYNC", vsyncModeLabel(gs.vsync));
-    drawCycleRow(L.displayModeBtn, "DISPLAY MODE", displayModeLabel(gs.displayMode));
-
-    // Footer bar + auto-save note
-    pushUiRect(uiVerts_, p.x + 24.0f, L.resetBtn.y - 12.0f, p.w - 48.0f, 1.0f, glm::vec4{1.0f, 1.0f, 1.0f, 0.16f});
-    drawOptBtn(L.resetBtn, "RESET DEFAULTS", false, true, 1.40f);
-    const std::string_view savedNote = "CHANGES APPLY LIVE & SAVE TO SETTINGS.JSON";
-    const f32 noteW = measureUiTextWidth(savedNote, 1.05f);
-    pushUiText(uiVerts_, p.x + (p.w - noteW) * 0.5f, L.resetBtn.y + 15.0f, 1.05f, savedNote, kUiTextDim);
-    drawOptBtn(L.backBtn, "BACK", false, true, 1.50f);
+    glUseProgram(0);
+    glBindVertexArray(0);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDepthMask(GL_TRUE);
+    glEnable(GL_DEPTH_TEST);
+    glFinish();
 }
 
 } // namespace voxel

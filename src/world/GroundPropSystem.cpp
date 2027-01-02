@@ -58,26 +58,44 @@ constexpr f32 kTwoPi = 6.28318530718f;
     switch (biome) {
         case BiomeId::Ocean:
         case BiomeId::DeepOcean:
+        case BiomeId::CoralReef:
+        case BiomeId::FrozenOcean:
         case BiomeId::Lake:
+        case BiomeId::SaltFlats:
+        case BiomeId::GlacierIceSheet:
             return 0.0f;
         case BiomeId::RockyCoast:
+        case BiomeId::VolcanicWasteland:
+        case BiomeId::GeothermalSprings:
+        case BiomeId::KarstPeaks:
             base = 0.036f;
             break;
         case BiomeId::Beach:
+        case BiomeId::ChalkCliffs:
         case BiomeId::AlpineTundra:
+        case BiomeId::PolarTundra:
         case BiomeId::HighlandMoor:
         case BiomeId::Badlands:
+        case BiomeId::RedDesert:
             base = 0.024f;
             break;
         case BiomeId::Meadow:
         case BiomeId::FlowerValley:
+        case BiomeId::CherryBlossomGrove:
         case BiomeId::Savanna:
+        case BiomeId::MediterraneanChaparral:
+        case BiomeId::SteppePrairie:
         case BiomeId::Desert:
+        case BiomeId::DesertOasis:
             base = 0.015f;
             break;
         case BiomeId::TemperateForest:
+        case BiomeId::BirchForest:
         case BiomeId::AutumnForest:
         case BiomeId::RedwoodForest:
+        case BiomeId::TropicalRainforest:
+        case BiomeId::BambooForest:
+        case BiomeId::MangroveSwamp:
         case BiomeId::Taiga:
         case BiomeId::Swamp:
             base = 0.011f;
@@ -377,8 +395,9 @@ ColumnGroundPropResult generateColumnGroundProps(
             const BiomeId biome = column.biome[idx];
             const bool isSalt = (column.waterPoolType[idx] == WaterPoolType::SaltWater) ||
                                 biome == BiomeId::Ocean || biome == BiomeId::DeepOcean ||
+                                biome == BiomeId::CoralReef || biome == BiomeId::FrozenOcean ||
                                 biome == BiomeId::Beach || biome == BiomeId::RockyCoast;
-            if (!isSalt) {
+            if (!isSalt || biome == BiomeId::FrozenOcean) {
                 continue;
             }
             const f32 topY = static_cast<f32>(column.surfaceY[idx]) + (column.surfaceIsSlab[idx] != 0U ? 0.5f : 1.0f) - 0.03f;
@@ -389,7 +408,8 @@ ColumnGroundPropResult generateColumnGroundProps(
                                      column.surfaceBlock[idx] == BlockId::Slate ||
                                      column.surfaceBlock[idx] == BlockId::Stone ||
                                      column.surfaceBlock[idx] == BlockId::Gravel);
-            const f32 minBenthosDepth = isRockyBed ? 1.85f : 3.20f;
+            const bool isDedicatedReef = (biome == BiomeId::CoralReef);
+            const f32 minBenthosDepth = isDedicatedReef ? 1.25f : (isRockyBed ? 1.85f : 3.20f);
             // Keep shallow sandy beach surf zones clean rippled sand — NO corals, sponges or urchins right in breaking waves!
             if (biome == BiomeId::Beach || depth < minBenthosDepth || depth > 22.0f || sl > 1.10f) {
                 continue;
@@ -402,8 +422,13 @@ ColumnGroundPropResult generateColumnGroundProps(
             const i32 wzInt = originZ + lz;
             const f32 temp = column.temperature[idx];
             const f32 reefPatch = valueNoise2DProp(reefSeed, static_cast<f32>(wxInt) * 0.017f, static_cast<f32>(wzInt) * 0.017f);
-            const bool inWarmReef = (temp > 0.36f && depth >= 3.80f && depth <= 15.5f && reefPatch > 0.45f);
-            const f32 reefStrength = inWarmReef ? std::clamp((reefPatch - 0.45f) / 0.34f, 0.0f, 1.0f) : 0.0f;
+            const bool inWarmReef = isDedicatedReef
+                ? (depth >= 1.35f && depth <= 19.0f && reefPatch > 0.22f)
+                : (temp > 0.36f && depth >= 3.80f && depth <= 15.5f && reefPatch > 0.45f);
+            const f32 reefStrength = inWarmReef
+                ? (isDedicatedReef ? std::clamp((reefPatch - 0.22f) / 0.35f, 0.35f, 1.0f)
+                                   : std::clamp((reefPatch - 0.45f) / 0.34f, 0.0f, 1.0f))
+                : 0.0f;
 
             const u64 cellKey = splitMix64(
                 (static_cast<u64>(static_cast<u32>(wxInt)) << 32U) ^

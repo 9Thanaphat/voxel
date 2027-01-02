@@ -37,7 +37,7 @@ import FishModal from './components/FishModal';
 
 const NAV_TABS = [
   { id: 'overview', label: 'ภาพรวมโลก', icon: Compass },
-  { id: 'biomes', label: 'ไบโอมทั้งหมด (18)', icon: Globe2 },
+  { id: 'biomes', label: 'ไบโอมทั้งหมด (36)', icon: Globe2 },
   { id: 'monsters', label: 'มอนสเตอร์ & การต่อสู้', icon: Skull },
   { id: 'wildlife', label: 'สัตว์ป่า & พืชพรรณ', icon: PawPrint },
   { id: 'survival', label: 'คู่มือเอาชีวิตรอด', icon: Flame },
@@ -167,7 +167,7 @@ export default function App() {
               <div className="font-display flex items-center gap-2 text-sm font-bold tracking-[0.14em] text-white uppercase">
                 VOXEL ENGINE WIKI
                 <span className="font-mono-tech border border-white/20 px-1.5 py-0.5 text-[10px] font-medium text-zinc-300">
-                  C++20 / GL 4.6
+                  C++20 / VK 1.3 + GL 4.6
                 </span>
               </div>
               <p className="text-[11px] text-zinc-400">
@@ -243,8 +243,8 @@ export default function App() {
                       สารานุกรมโลก Voxel Open-World
                     </h1>
                     <p className="text-sm leading-relaxed text-zinc-300 sm:text-base">
-                      สำรวจฐานข้อมูลจริงจากเอนจินเกม C++20 / OpenGL 4.6 — ครบทั้ง 18 ไบโอมพร้อมภาพถ่ายจริงจากในเกม
-                      ระบบมอนสเตอร์และการต่อสู้ประชิดแบบ Melee FSM แผนที่ระบบนิเวศสัตว์ป่า พันธุ์ไม้ 10 ชนิด และคู่มือเอาชีวิตรอด
+                      สำรวจฐานข้อมูลจริงจากเอนจินเกม C++20 / Vulkan 1.3 &amp; OpenGL 4.6 — ครบทั้ง 36 ไบโอมโลกจริงพร้อมภาพถ่ายใหม่ล่าสุดจากในเกม
+                      ระบบมอนสเตอร์และการต่อสู้ประชิดแบบ Melee FSM แผนที่ระบบนิเวศสัตว์ป่า พันธุ์ไม้ 14 ชนิด และคู่มือเอาชีวิตรอด
                     </p>
                     <div className="flex flex-wrap gap-3 pt-1">
                       <button
@@ -253,7 +253,7 @@ export default function App() {
                         className="inline-flex items-center gap-2 border border-white bg-white px-5 py-2.5 text-sm font-semibold text-black transition hover:bg-zinc-200"
                       >
                         <Globe2 className="h-4 w-4" />
-                        ชมภาพถ่ายทั้ง 18 ไบโอม
+                        ชมภาพถ่ายทั้ง 36 ไบโอม
                       </button>
                       <button
                         type="button"
@@ -271,9 +271,9 @@ export default function App() {
               {/* Engine Telemetry Stats Strip */}
               <div className="grid grid-cols-2 divide-x divide-y divide-white/10 border-t border-white/14 bg-black/80 sm:grid-cols-4 sm:divide-y-0">
                 {[
-                  { label: 'BIOMES PHOTOGRAPHED', value: '18', sub: 'ทะเล · ป่า · ภูเขา · ทะเลทราย' },
-                  { label: 'PROCEDURAL TREES', value: '10', sub: 'Space Colonization + Pipe Model' },
-                  { label: 'BLOCK MATERIALS', value: '44 × 7', sub: '44 วัสดุ · 7 รูปทรง + Half-Y Slab' },
+                  { label: 'BIOMES PHOTOGRAPHED', value: '36', sub: 'ทะเล · ป่าดงดิบ · ขั้วโลก · ภูเขาไฟ' },
+                  { label: 'PROCEDURAL TREES', value: '14', sub: 'Space Colonization + Pipe Model' },
+                  { label: 'BLOCK MATERIALS', value: '60 × 7', sub: '60 วัสดุ · 7 รูปทรง + Half-Y Slab' },
                   { label: 'COMBAT & SURVIVAL', value: '8-STATE', sub: 'Parry · Wall Clank · 3D Diving' },
                 ].map((stat) => (
                   <div key={stat.label} className="p-4 sm:p-5">
@@ -303,13 +303,13 @@ export default function App() {
                   onClick={() => setActiveTab('biomes')}
                   className="font-mono-tech inline-flex items-center gap-1.5 text-xs text-zinc-300 transition hover:text-white"
                 >
-                  ดูไบโอมทั้งหมด 18 แห่ง
+                  ดูไบโอมทั้งหมด 36 แห่ง
                   <ArrowUpRight className="h-4 w-4" />
                 </button>
               </div>
 
               <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
-                {['flower-valley', 'autumn-forest', 'taiga', 'swamp', 'rocky-coast', 'badlands']
+                {['cherry-blossom-grove', 'tropical-rainforest', 'coral-reef', 'glacier-ice-sheet', 'volcanic-wasteland', 'karst-peaks']
                   .map((id) => BIOMES.find((b) => b.id === id))
                   .filter(Boolean)
                   .map((biome) => (
@@ -376,7 +376,7 @@ export default function App() {
                   ปลา 24 ชนิด · นก 12 ชนิด (3D) & พันธุ์ไม้
                 </h3>
                 <p className="mt-2 text-sm leading-relaxed text-zinc-400">
-                  ชมภาพและหมุนดูโมเดล 3D จริงของปลา 24 ชนิดและนก 12 ชนิด (เกาะต้นไม้, ร่อนรับลม, เป็ดลอยน้ำ, นกฮูกกลางคืน) คู่กับพันธุ์ไม้ 10 ชนิด
+                  ชมภาพและหมุนดูโมเดล 3D จริงของปลา 24 ชนิดและนก 12 ชนิด (เกาะต้นไม้, ร่อนรับลม, เป็ดลอยน้ำ, นกฮูกกลางคืน) คู่กับพันธุ์ไม้ 14 ชนิด
                 </p>
               </div>
 
@@ -401,13 +401,13 @@ export default function App() {
           </div>
         )}
 
-        {/* ================= BIOMES TAB (ALL 18 BIOMES) ================= */}
+        {/* ================= BIOMES TAB (ALL 36 BIOMES) ================= */}
         {activeTab === 'biomes' && (
           <div className="space-y-6">
             <div className="flex flex-col justify-between gap-4 border-b border-white/12 pb-6 md:flex-row md:items-end">
               <div>
                 <p className="font-mono-tech text-xs tracking-[0.2em] text-zinc-400 uppercase">
-                  WORLD BIOME ATLAS · 18 IN-GAME PHOTOGRAPHS
+                  WORLD BIOME ATLAS · 36 IN-GAME PHOTOGRAPHS
                 </p>
                 <h1 className="font-display mt-1 text-3xl font-bold text-white">
                   ไบโอมทั้งหมดในโลกเกม
@@ -945,16 +945,16 @@ export default function App() {
               </div>
             </section>
 
-            {/* 10 Procedural Tree Species (LIVE IN-GAME) */}
+            {/* 14 Procedural Tree Species (LIVE IN-GAME) */}
             <section className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <p className="font-mono-tech text-xs tracking-[0.2em] text-emerald-300 uppercase">
-                    LIVE IN-GAME · 10 SPECIES
+                    LIVE IN-GAME · 14 SPECIES
                   </p>
                   <h2 className="font-display mt-1 flex items-center gap-2 text-2xl font-bold text-white">
                     <Trees className="h-6 w-6 text-white" />
-                    พันธุ์ไม้ทั้ง 10 ชนิด (Space Colonization)
+                    พันธุ์ไม้ทั้ง 14 ชนิด (Space Colonization)
                   </h2>
                 </div>
                 <span className="font-mono-tech border border-white/18 bg-black/60 px-3 py-1 text-xs text-zinc-300">

@@ -3,6 +3,12 @@
 #include "core/ToolItem.hpp"
 #include "core/Types.hpp"
 #include "gfx/BbModel.hpp"
+#include "gfx/GpuMeshToken.hpp"
+#include "gfx/UiGeometryBuilder.hpp"
+#include "gfx/vk/DeferredDeletionQueue.hpp"
+#include "gfx/vk/VkShaderData.hpp"
+#include "gfx/vk/VkSubAllocator.hpp"
+#include "world/BiomeClassifier.hpp"
 #include "world/BirdSystem.hpp"
 #include "world/Blueprint.hpp"
 #include "world/CharacterProfile.hpp"
@@ -15,6 +21,7 @@
 #include "world/FishingSystem.hpp"
 #include "world/GrassSystem.hpp"
 #include "world/GroundPropSystem.hpp"
+#include "world/GroundStorageSystem.hpp"
 #include "world/OreDepositSystem.hpp"
 #include "world/PaintOverlaySystem.hpp"
 #include "world/ProceduralStructure.hpp"
@@ -29,6 +36,7 @@
 #include "world/TreeSystem.hpp"
 #include "world/VoronoiFracture.hpp"
 #include "world/WaterMesher.hpp"
+#include "world/WeatherSystem.hpp"
 #include "world/WindSystem.hpp"
 #include "world/WorldStorage.hpp"
 #include "world/MeleeCombat.hpp"
@@ -189,31 +197,43 @@ int main() {
     std::size_t shortGrassCount = 0;
     std::size_t tallGrassCount = 0;
     std::size_t aquaticPlantCount = 0;
+    auto inspectGrassColumn = [&](i32 gx, i32 gz) {
+        const SurfaceColumn gCol = gen.generateSurfaceColumn(ColumnCoord{gx, gz});
+        const ColumnGrassResult gRes = generateColumnGrass(1337, gCol, 0);
+        for (const GrassInstanceData& gi : gRes.instances) {
+            const f32 h = gi.heightYawVar.x;
+            const i32 layer = static_cast<i32>(std::lround(gi.heightYawVar.z));
+            const i32 lx = std::clamp(static_cast<i32>(std::floor(gi.posAndScale.x)) - gx * kChunkSize, 0, kChunkSize - 1);
+            const i32 lz = std::clamp(static_cast<i32>(std::floor(gi.posAndScale.z)) - gz * kChunkSize, 0, kChunkSize - 1);
+            const std::size_t cIdx = SurfaceColumn::indexOf(lx, lz);
+            if (layer >= 4) {
+                ++aquaticPlantCount;
+                if ((layer == 6 || layer == 8 || layer == 9) && gCol.hasWater[cIdx] != 0U) {
+                    // Submerged aquatic plants must stay below water surface
+                    CHECK(gi.posAndScale.y + h <= gCol.waterSurfaceY[cIdx] + 0.15f);
+                }
+            } else {
+                if (h < 1.2f) ++shortGrassCount;
+                else if (h >= 1.4f) ++tallGrassCount;
+                CHECK(gCol.hasWater[cIdx] == 0U);
+            }
+        }
+        aquaticPlantCount += gRes.lilyPads.size();
+    };
     for (i32 dz = -6; dz <= 6; ++dz) {
         for (i32 dx = -6; dx <= 6; ++dx) {
-            const i32 gx = grassCx + dx;
-            const i32 gz = grassCz + dz;
-            const SurfaceColumn gCol = gen.generateSurfaceColumn(ColumnCoord{gx, gz});
-            const ColumnGrassResult gRes = generateColumnGrass(1337, gCol, 0);
-            for (const GrassInstanceData& gi : gRes.instances) {
-                const f32 h = gi.heightYawVar.x;
-                const i32 layer = static_cast<i32>(std::lround(gi.heightYawVar.z));
-                const i32 lx = std::clamp(static_cast<i32>(std::floor(gi.posAndScale.x)) - gx * kChunkSize, 0, kChunkSize - 1);
-                const i32 lz = std::clamp(static_cast<i32>(std::floor(gi.posAndScale.z)) - gz * kChunkSize, 0, kChunkSize - 1);
-                const std::size_t cIdx = SurfaceColumn::indexOf(lx, lz);
-                if (layer >= 4) {
-                    ++aquaticPlantCount;
-                    if ((layer == 6 || layer == 8 || layer == 9) && gCol.hasWater[cIdx] != 0U) {
-                        // Submerged aquatic plants must stay below water surface
-                        CHECK(gi.posAndScale.y + h <= gCol.waterSurfaceY[cIdx] + 0.15f);
-                    }
-                } else {
-                    if (h < 1.2f) ++shortGrassCount;
-                    else if (h >= 1.4f) ++tallGrassCount;
-                    CHECK(gCol.hasWater[cIdx] == 0U);
+            inspectGrassColumn(grassCx + dx, grassCz + dz);
+        }
+    }
+    // If scenic spawn sits inside a shaded forest/conifer belt, also verify an open sunlit Meadow/FlowerValley patch
+    if (tallGrassCount == 0U) {
+        for (i32 bz = -3000; bz <= 3000 && tallGrassCount == 0U; bz += 160) {
+            for (i32 bx = -3000; bx <= 3000 && tallGrassCount == 0U; bx += 160) {
+                const BiomeId b = gen.sampleBiomeAt(static_cast<f32>(bx), static_cast<f32>(bz));
+                if (b == BiomeId::Meadow || b == BiomeId::FlowerValley || b == BiomeId::SteppePrairie) {
+                    inspectGrassColumn(floorDiv(bx, kChunkSize), floorDiv(bz, kChunkSize));
                 }
             }
-            aquaticPlantCount += gRes.lilyPads.size();
         }
     }
     CHECK(shortGrassCount > 0U);
@@ -4022,6 +4042,620 @@ int main() {
 
         std::printf("Paintbrush & 16x16 Pixel Overlay test passed (blockVerts=%zu, blockTris=%zu).\n",
                     mb.vertices.size(), mb.indices.size() / 3U);
+    }
+
+    // 60. Phase 0 Vulkan Decoupling: Backend-Agnostic GpuMeshToken RAII & Shared UiGeometryBuilder
+    {
+        struct MockGpuPool final : GpuMeshPool {
+            std::vector<u64> released;
+            void releaseMesh(u64 meshId) noexcept override { released.push_back(meshId); }
+        };
+        MockGpuPool pool{};
+        {
+            GpuMeshToken t1{&pool, 101ULL};
+            CHECK(static_cast<bool>(t1) && t1.id() == 101ULL);
+            GpuMeshToken t2 = std::move(t1);
+            CHECK(!static_cast<bool>(t1) && t1.id() == 0ULL);
+            CHECK(static_cast<bool>(t2) && t2.id() == 101ULL);
+            CHECK(pool.released.empty());
+            t2 = GpuMeshToken{&pool, 202ULL}; // Move-assign releases 101 immediately!
+            CHECK(pool.released.size() == 1U && pool.released[0] == 101ULL);
+        }
+        CHECK(pool.released.size() == 2U && pool.released[1] == 202ULL);
+
+        // Shared Pure-CPU UI geometry builder (reused by both OpenGL 4.6 & Vulkan 1.3 renderers!)
+        std::vector<UiVertex> uiVerts;
+        pushUiRect(uiVerts, 10.0f, 20.0f, 100.0f, 40.0f, glm::vec4{1.0f});
+        pushUiText(uiVerts, 12.0f, 24.0f, 2.0f, "VULKAN", glm::vec4{1.0f});
+        pushUiIsometricBlockIcon(uiVerts, glm::vec2{50.0f, 50.0f}, 16.0f, makeRoof(BlockId::Basalt, BlockShape::RoofNorth));
+        CHECK(uiVerts.size() > 60U);
+        CHECK(measureUiTextWidth("VULKAN", 2.0f) > 50.0f);
+        CHECK(std::strcmp(graphicsBackendName(GraphicsBackend::Vulkan), "VULKAN 1.3") == 0);
+        CHECK(std::strcmp(graphicsBackendName(GraphicsBackend::OpenGL), "OPENGL 4.6") == 0);
+        std::printf("Phase 0 GpuMeshToken RAII & UiGeometryBuilder test passed (uiVerts=%zu).\n", uiVerts.size());
+    }
+
+    // 61. Phase 1 Vulkan Infrastructure: DeferredDeletionQueue Retirement & LIFO Ordering
+    {
+        std::vector<int> destroyedOrder;
+        {
+            vk::DeferredDeletionQueue q(2U);
+            CHECK(q.framesInFlight() == 2U && q.pendingCount() == 0U);
+            q.enqueue(0U, [&]() { destroyedOrder.push_back(1); });
+            q.enqueue(0U, [&]() { destroyedOrder.push_back(2); });
+            q.enqueue(1U, [&]() { destroyedOrder.push_back(3); });
+            CHECK(q.pendingCount() == 3U);
+
+            // Frame 1 completed -> frame 0 entries retire at frame 0 + 2 = 2, so nothing runs yet.
+            CHECK(q.flushCompleted(1U) == 0U);
+            CHECK(destroyedOrder.empty());
+
+            // Frame 2 completed -> frame 0 entries retire in LIFO order (2 then 1); frame 1 entry stays queued.
+            CHECK(q.flushCompleted(2U) == 2U);
+            CHECK(destroyedOrder.size() == 2U && destroyedOrder[0] == 2 && destroyedOrder[1] == 1);
+            CHECK(q.pendingCount() == 1U);
+
+            // Move-construct transfers ownership cleanly without double-running.
+            vk::DeferredDeletionQueue qMoved = std::move(q);
+            CHECK(q.pendingCount() == 0U && qMoved.pendingCount() == 1U);
+        }
+        // Destructor flushes remaining frame 1 entry (3).
+        CHECK(destroyedOrder.size() == 3U && destroyedOrder[2] == 3);
+        std::printf("Phase 1 DeferredDeletionQueue test passed.\n");
+    }
+
+    // 62. Phase 2 Vulkan Shader Data: FrameGlobalUBO std140 & [0..1] Projection Depth Math
+    {
+        const glm::mat4 proj = vk::perspectiveVk(glm::radians(75.0f), 16.0f / 9.0f, 0.1f, 1000.0f);
+        const glm::vec4 nearClip = proj * glm::vec4{0.0f, 0.0f, -0.1f, 1.0f};
+        const glm::vec4 farClip = proj * glm::vec4{0.0f, 0.0f, -1000.0f, 1.0f};
+        const f32 nearNdcZ = nearClip.z / nearClip.w;
+        const f32 farNdcZ = farClip.z / farClip.w;
+        CHECK(std::abs(nearNdcZ - 0.0f) < 1e-4f);
+        CHECK(std::abs(farNdcZ - 1.0f) < 1e-4f);
+
+        const glm::mat4 ortho = vk::orthoVk(-50.0f, 50.0f, -50.0f, 50.0f, 1.0f, 201.0f);
+        const glm::vec4 oNear = ortho * glm::vec4{0.0f, 0.0f, -1.0f, 1.0f};
+        const glm::vec4 oMid = ortho * glm::vec4{0.0f, 0.0f, -101.0f, 1.0f};
+        const glm::vec4 oFar = ortho * glm::vec4{0.0f, 0.0f, -201.0f, 1.0f};
+        CHECK(std::abs(oNear.z - 0.0f) < 1e-4f);
+        CHECK(std::abs(oMid.z - 0.5f) < 1e-4f);
+        CHECK(std::abs(oFar.z - 1.0f) < 1e-4f);
+
+        vk::FrameGlobalUBO ubo{};
+        ubo.viewProj = proj;
+        ubo.intParams = glm::ivec4{10, 20, 3, 5};
+        CHECK(ubo.intParams.z == 3 && ubo.intParams.w == 5);
+        std::printf("Phase 2 Vulkan [0..1] Projection & FrameGlobalUBO test passed.\n");
+    }
+
+    // 63. Phase 5 Vulkan Mega-Buffer: VkSubAllocator Best-Fit, Alignment & Coalescing
+    {
+        vk::VkSubAllocator alloc(1024U);
+        CHECK(alloc.capacity() == 1024U && alloc.used() == 0U && alloc.freeBlockCount() == 1U);
+
+        const auto a = alloc.allocate(200U);
+        const auto b = alloc.allocate(300U);
+        const auto c = alloc.allocate(500U);
+        CHECK(a.has_value() && b.has_value() && c.has_value());
+        CHECK(a->offset == 0U && b->offset == 200U && c->offset == 500U);
+        CHECK(alloc.used() == 1000U && alloc.freeTotal() == 24U);
+
+        // Request exceeding remaining free block fails cleanly without corrupting state
+        CHECK(!alloc.allocate(64U).has_value());
+
+        // Free middle (b) -> creates 2 free blocks; allocate aligned slice inside it
+        alloc.free(*b);
+        CHECK(alloc.freeBlockCount() == 2U);
+        const auto bAligned = alloc.allocate(128U, 64U);
+        CHECK(bAligned.has_value() && (bAligned->offset % 64U) == 0U);
+
+        // Free everything -> coalesces back into a single contiguous 1024-element block!
+        alloc.free(*a);
+        alloc.free(*bAligned);
+        alloc.free(*c);
+        CHECK(alloc.used() == 0U && alloc.freeTotal() == 1024U && alloc.freeBlockCount() == 1U);
+        std::printf("Phase 5 VkSubAllocator coalescing test passed.\n");
+    }
+
+    // 64. Dynamic Weather (Temp-Gated Rain/Sleet/Snow) & Soil/Crop Rain Moisture Hydration
+    {
+        CHECK(WeatherSystem::resolveLocalPrecip(BiomeId::TemperateForest, 14.0f, 0.8f) == LocalPrecipKind::Rain);
+        CHECK(WeatherSystem::resolveLocalPrecip(BiomeId::Taiga, 1.0f, 0.8f) == LocalPrecipKind::Sleet);
+        CHECK(WeatherSystem::resolveLocalPrecip(BiomeId::SnowPeaks, -6.0f, 0.8f) == LocalPrecipKind::Snow);
+        CHECK(WeatherSystem::resolveLocalPrecip(BiomeId::Desert, 26.0f, 1.0f) == LocalPrecipKind::None);
+        CHECK(WeatherSystem::resolveLocalPrecip(BiomeId::TemperateForest, 14.0f, 0.02f) == LocalPrecipKind::None);
+        CHECK(WeatherSystem::parseWeatherToken("storm") == WeatherKind::Storm);
+        CHECK(WeatherSystem::parseWeatherToken("snow") == WeatherKind::HeavyPrecip);
+        CHECK(WeatherSystem::parseWeatherToken("clear") == WeatherKind::Clear);
+
+        WeatherSystem weather;
+        SeasonSystem season;
+        const SeasonFrameState stSpring = season.evaluate();
+        weather.setManualWeather(WeatherKind::HeavyPrecip, false);
+        for (int i = 0; i < 60; ++i) {
+            weather.update(0.5f, stSpring, BiomeId::TemperateForest, 15.0f);
+        }
+        CHECK(weather.state().precipIntensity01 > 0.70f);
+        CHECK(weather.state().cloudCover01 > 0.75f);
+        CHECK(weather.state().wetness01 > 0.50f);
+
+        // SoilSystem rain moisture: open sky hydrates significantly, sheltered under roof stays dry!
+        SoilSystem soilSys;
+        const SoilData drySoil = soilSys.getSoil(12, 20, 8, BlockId::Dirt, BiomeId::Meadow, false, true);
+        soilSys.setRainWetness01(0.95f);
+        const SoilData wetOpenSoil = soilSys.getSoil(12, 20, 8, BlockId::Dirt, BiomeId::Meadow, false, true);
+        const SoilData shelteredSoil = soilSys.getSoil(12, 20, 8, BlockId::Dirt, BiomeId::Meadow, false, false);
+        CHECK(wetOpenSoil.moisture > drySoil.moisture + 25.0f);
+        CHECK(std::abs(shelteredSoil.moisture - drySoil.moisture) < 0.01f);
+
+        // CropSystem rain hydration hydrates open-sky Farmland while sheltered Farmland loses/keeps moisture
+        CropSystem crops;
+        const glm::ivec3 openFarm{4, 10, 4};
+        const glm::ivec3 roofFarm{8, 10, 4};
+        soilSys.setRainWetness01(0.0f);
+        soilSys.setSoil(openFarm, 65.0f, 65.0f, 65.0f, 6.6f, 25.0f);
+        soilSys.setSoil(roofFarm, 65.0f, 65.0f, 65.0f, 6.6f, 25.0f);
+        CHECK(crops.plantRice(openFarm, 0U));
+        CHECK(crops.plantRice(roofFarm, 0U));
+        for (int i = 0; i < 10; ++i) {
+            crops.step(
+                1.0f,
+                0.7f,
+                soilSys,
+                [](i32, i32, i32) { return BlockId::Farmland; },
+                [](f32, f32) { return BiomeId::Meadow; },
+                [](i32, i32, i32) { return false; },
+                [](const glm::vec3&) { return 20.0f; },
+                1.0f,
+                0.90f,
+                [&](i32 wx, i32, i32) { return wx == openFarm.x; });
+        }
+        const SoilData openAfter = soilSys.getSoil(openFarm.x, openFarm.y, openFarm.z, BlockId::Farmland, BiomeId::Meadow, false, false);
+        const SoilData roofAfter = soilSys.getSoil(roofFarm.x, roofFarm.y, roofFarm.z, BlockId::Farmland, BiomeId::Meadow, false, false);
+        CHECK(openAfter.moisture > 60.0f);
+        CHECK(roofAfter.moisture < 26.0f);
+        std::printf("WeatherSystem & Soil/Crop rain hydration test passed.\n");
+    }
+
+    // 65. Chunk Lazy SnowPad Storage (Zero-Overhead Default, COW Deep Copy, Auto-Free)
+    {
+        Chunk c;
+        CHECK(!c.hasAnySnowPads());
+        CHECK(c.getSnowLevel(3, 5, 7) == 0U);
+        c.set(3, 5, 7, BlockId::Granite);
+        c.setSnowLevel(3, 5, 7, 4U);
+        CHECK(c.hasAnySnowPads());
+        CHECK(c.getSnowLevel(3, 5, 7) == 4U);
+
+        // Clamp to Chunk::kMaxSnowLevel (10)
+        c.setSnowLevel(3, 5, 7, 99U);
+        CHECK(c.getSnowLevel(3, 5, 7) == Chunk::kMaxSnowLevel);
+
+        // Deep copy (COW independence for meshing workers)
+        Chunk cCopy = c;
+        CHECK(cCopy.hasAnySnowPads() && cCopy.getSnowLevel(3, 5, 7) == Chunk::kMaxSnowLevel);
+        cCopy.setSnowLevel(3, 5, 7, 2U);
+        CHECK(c.getSnowLevel(3, 5, 7) == Chunk::kMaxSnowLevel);
+        CHECK(cCopy.getSnowLevel(3, 5, 7) == 2U);
+
+        // Auto-clear when block becomes Air & auto-free when count drops to 0
+        cCopy.set(3, 5, 7, BlockId::Air);
+        CHECK(cCopy.getSnowLevel(3, 5, 7) == 0U);
+        CHECK(!cCopy.hasAnySnowPads());
+        std::printf("Chunk lazy SnowPad COW & auto-free test passed.\n");
+    }
+
+    // 66. Shape-Conforming SnowPad Meshing (Full, Slab, Stair, Roof, Wall, Pillar, Farmland)
+    {
+        auto maxVertexY = [](const ChunkMeshData& m) -> f32 {
+            f32 best = -1e9f;
+            for (const auto& v : m.vertices) {
+                best = std::max(best, v.pos.y);
+            }
+            return best;
+        };
+
+        const std::array<BlockId, 7> shapes = {
+            BlockId::Granite,
+            makeSlab(BlockId::OakPlanks),
+            makeStair(BlockId::Basalt, BlockShape::StairNorth),
+            makeRoof(BlockId::Sandstone, BlockShape::RoofNorth),
+            makeWall(BlockId::Limestone, false),
+            makePillar(BlockId::Stone),
+            BlockId::Farmland,
+        };
+        const std::array<f32, 7> baseTops = {
+            6.0f, // Full block at y=5 -> top 6.0
+            5.5f, // SlabBottom at y=5 -> top 5.5
+            6.0f, // Stair at y=5 -> upper step top 6.0
+            6.0f, // 4-Tier Roof at y=5 -> ridge tier top 6.0
+            6.0f, // Wall at y=5 -> top 6.0
+            6.0f, // Pillar at y=5 -> top 6.0
+            5.9375f, // Farmland at y=5 -> top 5.9375
+        };
+
+        ChunkNeighbors emptyNbrs{};
+        for (std::size_t si = 0U; si < shapes.size(); ++si) {
+            Chunk cBase;
+            cBase.set(6, 5, 6, shapes[si]);
+            const ChunkMeshData baseMesh = buildChunkMesh(cBase, ChunkCoord{}, emptyNbrs);
+
+            for (const u8 lvl : {u8{1U}, u8{5U}, u8{10U}}) {
+                Chunk cSnow;
+                cSnow.set(6, 5, 6, shapes[si]);
+                cSnow.setSnowLevel(6, 5, 6, lvl);
+                const ChunkMeshData snowMesh = buildChunkMesh(cSnow, ChunkCoord{}, emptyNbrs);
+                CHECK(snowMesh.vertices.size() > baseMesh.vertices.size());
+                const f32 expectedMaxY = baseTops[si] + static_cast<f32>(lvl) * 0.10f;
+                const f32 actualMaxY = maxVertexY(snowMesh);
+                CHECK(std::abs(actualMaxY - expectedMaxY) < 0.02f);
+            }
+        }
+        std::printf("Shape-conforming SnowPad meshing test passed across all 7 shapes (10%% / 50%% / 100%%).\n");
+    }
+
+    // 67. WorldStorage SavedSnowPad Save/Load Round-Trip
+    {
+        const std::filesystem::path tmpDir =
+            std::filesystem::temp_directory_path() / "voxel_snowpad_storage_test";
+        std::error_code ec;
+        std::filesystem::remove_all(tmpDir, ec);
+        if (auto rec = createWorldRecord(tmpDir, "SnowPad Test", GameMode::Creative, false, 4242); rec.has_value()) {
+            WorldEditDelta delta{};
+            delta.snowPads.push_back(SavedSnowPad{12, 34, -56, 3U});
+            delta.snowPads.push_back(SavedSnowPad{13, 34, -56, 10U});
+            CHECK(saveWorldState(tmpDir, *rec, delta));
+
+            const WorldEditDelta loaded = loadWorldEdits(tmpDir, rec->id);
+            CHECK(loaded.snowPads.size() == 2U);
+            if (loaded.snowPads.size() == 2U) {
+                CHECK(loaded.snowPads[0].x == 12 && loaded.snowPads[0].y == 34 && loaded.snowPads[0].z == -56 && loaded.snowPads[0].level == 3U);
+                CHECK(loaded.snowPads[1].x == 13 && loaded.snowPads[1].y == 34 && loaded.snowPads[1].z == -56 && loaded.snowPads[1].level == 10U);
+            }
+        }
+        std::filesystem::remove_all(tmpDir, ec);
+        std::printf("WorldStorage SavedSnowPad persistence test passed.\n");
+    }
+
+    // 68. DynamicWaterSystem Flush Highland Lake Canal, Macro Seam Culling & Shoreline Slab Feed
+    {
+        DynamicWaterSystem dwLake;
+        constexpr f32 kLakeSurfY = 16.35f;
+        // Lake occupies x >= 0 (with a submerged shoreline slab at x = 0, y = 15); dry bank at x < 0
+        // Dug 2-block-deep canal at (-1, 15, 0), (-1, 16, 0), (-2, 16, 0)
+        auto blkFn = [](i32 x, i32 y, i32 z) -> BlockId {
+            if (x == 0 && y == 15 && z == 0) return makeSlab(BlockId::Sand); // Flooded shoreline slab!
+            if (x >= 0 && y >= 15) return BlockId::Air;
+            if ((x == -1 || x == -2) && z == 0 && (y == 15 || y == 16)) return BlockId::Air;
+            return BlockId::Dirt;
+        };
+        auto macroFn = [](f32 wx, f32) -> WaterForceSample {
+            WaterForceSample ws{};
+            if (wx >= 0.0f) {
+                ws.hasWater = true;
+                ws.isInlandLake = true;
+                ws.waterSurfaceY = kLakeSurfY;
+                ws.depth = 2.0f;
+            }
+            return ws;
+        };
+
+        dwLake.onBlockBroken({-1, 16, 0}, blkFn, macroFn);
+        dwLake.onBlockBroken({-1, 15, 0}, blkFn, macroFn);
+        for (int i = 0; i < 20; ++i) {
+            dwLake.step(0.15f, blkFn, macroFn, 0);
+        }
+        CHECK(dwLake.levelAt({-1, 16, 0}) == 8U);
+        CHECK(dwLake.levelAt({-2, 16, 0}) == 8U);
+        CHECK(dwLake.levelAt({-1, 15, 0}) == 8U);
+
+        const WaterMeshData wm = dwLake.buildMesh(blkFn, macroFn);
+        CHECK(!wm.empty());
+        // 1) Water surface MUST match kLakeSurfY (16.35f) flush — NEVER protrude up to 16.92f!
+        CHECK(std::abs(wm.boundsMax.y - kLakeSurfY) < 0.02f);
+        // 2) ZERO vertical side curtains emitted facing into the Macro Lake (+X) or between calm basin cells!
+        u32 verticalVerts = 0U;
+        for (const WaterVertex& v : wm.vertices) {
+            if (std::abs(v.normal.y) < 0.5f) {
+                ++verticalVerts;
+            }
+        }
+        CHECK(verticalVerts == 0U);
+        std::printf("DynamicWaterSystem flush lake canal & seam-culling test passed (maxY=%.2f, vertSide=%u).\n",
+                    static_cast<double>(wm.boundsMax.y), verticalVerts);
+
+        // 3) SulfideAcid shallow rim over-the-lip spill into a dug hole preserves acid chartreuse-lime tint!
+        DynamicWaterSystem dwAcid;
+        auto acidBlkFn = [](i32 x, i32 y, i32 z) -> BlockId {
+            // Acid pool rests at y=24 (surfY=24.35) over solid floor y=23 at x >= 0.
+            // Player dug pit at (-1, 23, 0) while (-1, 24, 0) is open air.
+            if (y >= 24) return BlockId::Air;
+            if (x == -1 && y == 23 && z == 0) return BlockId::Air;
+            return BlockId::Travertine;
+        };
+        auto acidMacroFn = [](f32 wx, f32) -> WaterForceSample {
+            WaterForceSample ws{};
+            if (wx >= 0.0f) {
+                ws.hasWater = true;
+                ws.waterSurfaceY = 24.35f;
+                ws.poolType = WaterPoolType::SulfideAcid;
+                ws.depth = 0.35f;
+            }
+            return ws;
+        };
+        dwAcid.onBlockBroken({-1, 23, 0}, acidBlkFn, acidMacroFn);
+        for (int i = 0; i < 12; ++i) {
+            dwAcid.step(0.15f, acidBlkFn, acidMacroFn, 0);
+        }
+        CHECK(dwAcid.levelAt({-1, 23, 0}) == 8U);
+        const WaterMeshData acidMesh = dwAcid.buildMesh(acidBlkFn, acidMacroFn);
+        CHECK(!acidMesh.empty());
+        CHECK(acidMesh.vertices[0].waterTint.g > acidMesh.vertices[0].waterTint.b + 0.30f);
+        std::printf("DynamicWaterSystem SulfideAcid over-lip spill & tint test passed.\n");
+    }
+
+    // 69. Creative Catalog Category Partitioning
+    {
+        const std::vector<HotbarItem> allItems = buildAllCreativeItems();
+        std::array<std::size_t, kCreativeCategoryCount> counts{};
+        for (const HotbarItem& it : allItems) {
+            const CreativeCategory cat = creativeCategoryOf(it);
+            CHECK(cat != CreativeCategory::All);
+            ++counts[static_cast<std::size_t>(cat)];
+        }
+        for (std::size_t i = 1U; i < kCreativeCategoryCount; ++i) {
+            CHECK(counts[i] > 0U);
+        }
+        CHECK(counts[1] + counts[2] + counts[3] + counts[4] + counts[5] == allItems.size());
+        CHECK(creativeCategoryOf(HotbarItem::fromTool(ToolKind::Paintbrush, MetalType::Flint)) == CreativeCategory::Tools);
+        CHECK(creativeCategoryOf(HotbarItem::fromBlock(BlockId::OakPlanks)) == CreativeCategory::Building);
+        CHECK(creativeCategoryOf(HotbarItem::fromBlock(BlockId::Granite)) == CreativeCategory::Stone);
+        CHECK(creativeCategoryOf(HotbarItem::fromBlock(BlockId::Grass)) == CreativeCategory::Nature);
+        CHECK(creativeCategoryOf(HotbarItem::fromResource(ToolKind::RawFish, 1U)) == CreativeCategory::Items);
+        std::printf("Creative Catalog category partitioning test passed (%zu total items across 5 categories).\n", allItems.size());
+    }
+
+    // 70. Vintage Story Ground Storage (2x2 Quadrants, 16-Stack Resource Piles, Wall-Leaning Tools, Support Cascade & Persistence)
+    {
+        GroundStorageSystem gs;
+        auto blkFn = [](i32 x, i32 y, i32 z) -> BlockId {
+            if (y == 0) return BlockId::OakPlanks;          // Solid floor everywhere at y=0
+            if (x == 5 && y == 1 && z == 0) return BlockId::StoneBrick; // Vertical wall block at (5,1,0)
+            if (x == 8 && y == 3 && z == 0) return BlockId::StoneBrick; // Floating wall block with NO floor below!
+            return BlockId::Air;
+        };
+        auto topYFn = [](const glm::ivec3& bp, BlockId blk) -> f32 {
+            return static_cast<f32>(bp.y) + blockLocalBounds(blk).maxY;
+        };
+
+        // A) 2x2 Floor Quadrants: place 4 distinct tools/items in the 4 corners of block (2,0,0), 5th rejected
+        const std::array<glm::vec3, 4> quadHits{{
+            {2.20f, 1.0f, 0.20f},
+            {2.80f, 1.0f, 0.20f},
+            {2.20f, 1.0f, 0.80f},
+            {2.80f, 1.0f, 0.80f},
+        }};
+        const std::array<HotbarItem, 4> quadItems{{
+            HotbarItem::fromTool(ToolKind::FlintKnife, MetalType::Flint),
+            HotbarItem::fromTool(ToolKind::MetalAxe, MetalType::Iron),
+            HotbarItem::fromTool(ToolKind::Paintbrush, MetalType::Flint),
+            HotbarItem::fromResource(ToolKind::RawFish, 1U),
+        }};
+        for (std::size_t q = 0U; q < 4U; ++q) {
+            BlockHit floorHit{{2, 0, 0}, {0, 1, 0}, BlockId::OakPlanks, {2, 0, 0}, {3, 1, 1}, 2.0f};
+            const GroundPlacementPreview pv = gs.resolvePlacement(floorHit, quadHits[q], quadItems[q], 0.0f, blkFn, topYFn);
+            CHECK(pv.valid && pv.mode == GroundPlacementMode::FloorQuadrant);
+            CHECK(gs.placeFromPreview(pv, quadItems[q], glm::vec3{0.8f, 0.1f, 0.1f}) != 0ULL);
+        }
+        {
+            BlockHit floorHit{{2, 0, 0}, {0, 1, 0}, BlockId::OakPlanks, {2, 0, 0}, {3, 1, 1}, 2.0f};
+            const GroundPlacementPreview pvFull = gs.resolvePlacement(
+                floorHit, {2.5f, 1.0f, 0.5f}, HotbarItem::fromTool(ToolKind::MetalSword, MetalType::Steel), 0.0f, blkFn, topYFn);
+            CHECK(!pvFull.valid);
+        }
+
+        // B) Wall-Leaning Tools: lean 2 tools side-by-side against wall (5,1,0) on -X face (into cell 4,1,0), 3rd rejected
+        BlockHit wallHit{{5, 1, 0}, {-1, 0, 0}, BlockId::StoneBrick, {5, 1, 0}, {6, 2, 1}, 2.0f};
+        const HotbarItem ironAxe = HotbarItem::fromTool(ToolKind::MetalAxe, MetalType::Iron);
+        const HotbarItem steelShovel = HotbarItem::fromTool(ToolKind::MetalShovel, MetalType::Steel);
+        const GroundPlacementPreview pvL = gs.resolvePlacement(wallHit, {5.0f, 1.5f, 0.25f}, ironAxe, 0.0f, blkFn, topYFn);
+        const GroundPlacementPreview pvR = gs.resolvePlacement(wallHit, {5.0f, 1.5f, 0.75f}, steelShovel, 0.0f, blkFn, topYFn);
+        CHECK(pvL.valid && pvL.mode == GroundPlacementMode::WallLean && pvL.slotIndex == 0U);
+        CHECK(pvR.valid && pvR.mode == GroundPlacementMode::WallLean && pvR.slotIndex == 1U);
+        const u64 idL = gs.placeFromPreview(pvL, ironAxe, glm::vec3{1.0f});
+        const u64 idR = gs.placeFromPreview(pvR, steelShovel, glm::vec3{1.0f});
+        CHECK(idL != 0ULL && idR != 0ULL);
+        // 3rd lean on same wall face rejected
+        const GroundPlacementPreview pvWallFull = gs.resolvePlacement(wallHit, {5.0f, 1.5f, 0.5f}, ironAxe, 0.0f, blkFn, topYFn);
+        CHECK(!pvWallFull.valid);
+        // Leaning on floating wall (8,3,0) with no floor underneath rejected!
+        BlockHit floatWallHit{{8, 3, 0}, {-1, 0, 0}, BlockId::StoneBrick, {8, 3, 0}, {9, 4, 1}, 2.0f};
+        const GroundPlacementPreview pvNoFloor = gs.resolvePlacement(floatWallHit, {8.0f, 3.5f, 0.5f}, ironAxe, 0.0f, blkFn, topYFn);
+        CHECK(!pvNoFloor.valid);
+
+        // Raycast discriminates left leaned axe from right leaned shovel
+        const auto hitLeft = gs.raycast(glm::vec3{3.0f, 1.45f, pvL.worldPos.z}, glm::vec3{1.0f, 0.0f, 0.0f}, 5.0f);
+        CHECK(hitLeft.has_value() && hitLeft->id == idL);
+
+        // C) 3D Resource Pile Stacking (up to 16 Sticks in cell 0,1,0) + single & takeAll pickup
+        const HotbarItem stick = HotbarItem::fromResource(ToolKind::Stick, 1U);
+        u64 pileId = 0ULL;
+        for (int s = 0; s < 16; ++s) {
+            BlockHit pileHit{{0, 0, 0}, {0, 1, 0}, BlockId::OakPlanks, {0, 0, 0}, {1, 1, 1}, 2.0f};
+            const GroundPlacementPreview pvP = gs.resolvePlacement(pileHit, {0.5f, 1.0f, 0.5f}, stick, 0.0f, blkFn, topYFn);
+            CHECK(pvP.valid && pvP.mode == GroundPlacementMode::FloorPile);
+            pileId = gs.placeFromPreview(pvP, stick, glm::vec3{1.0f});
+            CHECK(pileId != 0ULL);
+        }
+        CHECK(gs.findById(pileId) != nullptr && gs.findById(pileId)->item.count == 16U);
+        const auto oneStick = gs.takeOneById(pileId);
+        CHECK(oneStick.has_value() && oneStick->count == 1U && gs.findById(pileId)->item.count == 15U);
+        const auto restSticks = gs.takeAllById(pileId);
+        CHECK(restSticks.has_value() && restSticks->count == 15U && gs.findById(pileId) == nullptr);
+
+        // D) Breaking supporting wall (5,1,0) detaches both leaned tools cleanly!
+        const std::vector<HotbarItem> detachedWall = gs.removeUnsupportedByBlock({5, 1, 0});
+        CHECK(detachedWall.size() == 2U);
+        CHECK(gs.findById(idL) == nullptr && gs.findById(idR) == nullptr);
+
+        // E) WorldStorage SavedGroundItem round-trip persistence
+        const std::filesystem::path tmpGs =
+            std::filesystem::temp_directory_path() / "voxel_ground_storage_test";
+        std::error_code ec;
+        std::filesystem::remove_all(tmpGs, ec);
+        if (auto rec = createWorldRecord(tmpGs, "Ground Storage Test", GameMode::Survival, false, 9001); rec.has_value()) {
+            WorldEditDelta delta{};
+            delta.groundItems.push_back(SavedGroundItem{
+                {4, 1, 0}, {5, 1, 0}, {4, 0, 0}, {-1, 0, 0},
+                {4.79f, 1.0f, 0.28f}, -1.57f, 0U, static_cast<u8>(GroundPlacementMode::WallLean),
+                ToolKind::MetalAxe, MetalType::Iron, 1U, {0.82f, 0.14f, 0.14f},
+            });
+            delta.groundItems.push_back(SavedGroundItem{
+                {0, 1, 0}, {0, 0, 0}, {0, 0, 0}, {0, 1, 0},
+                {0.5f, 1.0f, 0.5f}, 0.0f, 0U, static_cast<u8>(GroundPlacementMode::FloorPile),
+                ToolKind::Stick, MetalType::Flint, 12U, {0.82f, 0.14f, 0.14f},
+            });
+            CHECK(saveWorldState(tmpGs, *rec, delta));
+            const WorldEditDelta loaded = loadWorldEdits(tmpGs, rec->id);
+            CHECK(loaded.groundItems.size() == 2U);
+            if (loaded.groundItems.size() == 2U) {
+                CHECK(loaded.groundItems[0].tool == ToolKind::MetalAxe && loaded.groundItems[0].metal == MetalType::Iron);
+                CHECK(loaded.groundItems[0].mode == static_cast<u8>(GroundPlacementMode::WallLean));
+                CHECK(loaded.groundItems[1].tool == ToolKind::Stick && loaded.groundItems[1].count == 12U);
+            }
+        }
+        std::filesystem::remove_all(tmpGs, ec);
+        std::printf("Vintage Story GroundStorageSystem & persistence test passed.\n");
+    }
+
+    // 71. 36 Real-World Biomes Completeness, 4 New Procedural Tree Species & 4 New Blocks
+    {
+        CHECK(kBiomeCount == 36U);
+        CHECK(kMaxBlockId == 59U);
+        CHECK(kTreeSpeciesCount == 14U);
+
+        // Every single BiomeId has a non-empty name, finite ambient temperature, valid soil, and valid bird/fish queries
+        for (std::size_t bi = 0U; bi < kBiomeCount; ++bi) {
+            const BiomeId b = static_cast<BiomeId>(bi);
+            const char* nm = biomeName(b);
+            CHECK(nm != nullptr && nm[0] != '\0');
+            const f32 amb = ThermoSystem::sampleAmbientTempC(glm::vec3{0.0f, 10.0f, 0.0f}, b, 0.35f, 0.8f, 10.0f, false, 0.0f);
+            CHECK(std::isfinite(amb) && amb > -45.0f && amb < 55.0f);
+            const SoilData sd = SoilSystem::sampleNaturalSoil(0, 10, 0, BlockId::Dirt, b, false);
+            CHECK(std::isfinite(sd.moisture) && std::isfinite(sd.ph));
+        }
+
+        // Verify the 4 new procedural tree species produce valid finite non-empty skeletons
+        for (const TreeSpecies sp : {TreeSpecies::JungleGiant, TreeSpecies::Bamboo, TreeSpecies::Palm, TreeSpecies::Mangrove}) {
+            const TreeSkeleton skel = buildDynamicTreeSkeleton(sp, 1337U, 1.0f, 1.0f);
+            CHECK(!skel.branches.empty());
+            CHECK(!skel.foliage.empty());
+            CHECK(skel.trunkColliderRadius > 0.05f && skel.trunkColliderHeight > 1.0f);
+            CHECK(std::isfinite(skel.localBoundsMin.y) && std::isfinite(skel.localBoundsMax.y));
+        }
+
+        // Verify 4 new blocks are properly classified and meshable
+        CHECK(isLogBlock(BlockId::JungleLog) && isLogBlock(BlockId::PalmLog));
+        CHECK(isStoneMaterialBlock(BlockId::SaltCrust));
+        CHECK(isSoftEarthMaterialBlock(BlockId::VolcanicAsh));
+        CHECK(creativeCategoryOf(HotbarItem::fromBlock(BlockId::SaltCrust)) == CreativeCategory::Stone);
+        CHECK(creativeCategoryOf(HotbarItem::fromBlock(BlockId::JungleLog)) == CreativeCategory::Building);
+        std::printf("36 Real-World Biomes, 4 new tree species & 4 new blocks test passed.\n");
+    }
+
+    // 72. Next-Gen BiomeClassifier: Stratovolcano & Caldera Tectonics, Soft Ecotones & Scorched Tree Buffer
+    {
+        // 72a. Verify volcanic hotspots are strictly suppressed near starter spawn sanctuary (< 1.5 km)
+        const VolcanicProvinceSample spawnVolc = evaluateVolcanicProvince(120.0f, -240.0f, 500.0f, 1337U);
+        CHECK(spawnVolc.heightDeltaM == 0.0f && spawnVolc.coreIntensity01 == 0.0f && spawnVolc.scorchFactor01 == 0.0f);
+
+        // 72b. Verify Stratovolcano hotspots occur on continental tectonic land with real elevation lift,
+        //      geothermal foothills, AND a wide gradual scorched buffer (never a 0->1 knife-edge!)
+        bool foundVolcCore = false;
+        bool foundVolcGeo = false;
+        bool foundVolcBuffer = false;
+        f32 maxVolcLift = 0.0f;
+        for (i32 gz = -22000; gz <= 22000; gz += 450) {
+            for (i32 gx = -22000; gx <= 22000; gx += 450) {
+                const VolcanicProvinceSample vp = evaluateVolcanicProvince(
+                    static_cast<f32>(gx), static_cast<f32>(gz), 400.0f, 1337U);
+                maxVolcLift = std::max(maxVolcLift, vp.heightDeltaM);
+                if (vp.coreIntensity01 > 0.72f) foundVolcCore = true;
+                if (vp.geothermal01 > 0.45f) foundVolcGeo = true;
+                if (vp.scorchFactor01 > 0.18f && vp.scorchFactor01 < 0.52f && vp.coreIntensity01 < 0.15f) {
+                    foundVolcBuffer = true;
+                }
+            }
+        }
+        CHECK(foundVolcCore);
+        CHECK(foundVolcGeo);
+        CHECK(foundVolcBuffer);
+        CHECK(maxVolcLift >= 40.0f); // Genuine sculpted Stratovolcano height!
+
+        // 72c. Verify 6D Multi-Axis Classifier outputs continuous ecotoneBlend01 in [0, 0.5] across borders
+        bool foundSoftEcotone = false;
+        for (i32 i = 0; i <= 40; ++i) {
+            const f32 frac = static_cast<f32>(i) / 40.0f;
+            BiomeQueryInput bq{};
+            bq.wx = 3000.0f + frac * 400.0f;
+            bq.wz = -2400.0f;
+            bq.worldSeed = 1337U;
+            bq.elevAboveSea = 22.0f;
+            bq.coastSignedM = 600.0f;
+            bq.rawTemp01 = 0.48f;
+            bq.rawMoist01 = 0.52f;
+            bq.lapseTemp01 = 0.48f;
+            bq.ripMoist01 = 0.52f;
+            bq.forest01 = 0.65f;
+            bq.volcCore01 = frac; // Smoothly walk from pure forest into volcanic core
+            bq.scorchFactor01 = std::min(1.0f, frac * 1.35f);
+            const BiomeClassification bc = classifyEarthBiome(bq);
+            CHECK(bc.ecotoneBlend01 >= 0.0f && bc.ecotoneBlend01 <= 0.501f);
+            if (bc.ecotoneBlend01 > 0.12f && bc.primaryBiome != bc.secondaryBiome) {
+                foundSoftEcotone = true;
+            }
+        }
+        CHECK(foundSoftEcotone);
+
+        // 72d. Verify TreeSystem smoothly thins forest and chars trees into Deadwood inside scorch buffer
+        SurfaceColumn healthyCol{};
+        healthyCol.coord = ColumnCoord{10, 10};
+        healthyCol.surfaceY.fill(24);
+        healthyCol.surfaceFloatY.fill(24.0f);
+        healthyCol.temperature.fill(0.50f);
+        healthyCol.moisture.fill(0.55f);
+        healthyCol.forestDensity.fill(0.85f);
+        healthyCol.biome.fill(BiomeId::TemperateForest);
+        healthyCol.secondaryBiome.fill(BiomeId::TemperateForest);
+        healthyCol.ecotoneBlend.fill(0.0f);
+        healthyCol.scorchFactor.fill(0.0f);
+        healthyCol.surfaceBlock.fill(BlockId::Grass);
+
+        SurfaceColumn scorchedCol = healthyCol;
+        scorchedCol.secondaryBiome.fill(BiomeId::VolcanicWasteland);
+        scorchedCol.ecotoneBlend.fill(0.35f);
+        scorchedCol.scorchFactor.fill(0.55f);
+
+        std::size_t healthyTrees = 0U;
+        std::size_t scorchedTrees = 0U;
+        std::size_t scorchedDeadwood = 0U;
+        for (i32 cz = 0; cz < 6; ++cz) {
+            for (i32 cx = 0; cx < 6; ++cx) {
+                healthyCol.coord = ColumnCoord{10 + cx, 10 + cz};
+                scorchedCol.coord = ColumnCoord{10 + cx, 10 + cz};
+                healthyTrees += generateColumnTrees(1337, healthyCol, 0, 140).size();
+                const auto sTrees = generateColumnTrees(1337, scorchedCol, 0, 140);
+                scorchedTrees += sTrees.size();
+                for (const TreePlacement& tp : sTrees) {
+                    if (tp.species == TreeSpecies::Deadwood) ++scorchedDeadwood;
+                }
+            }
+        }
+        CHECK(healthyTrees > scorchedTrees);
+        CHECK(scorchedDeadwood > 0U);
+        std::printf("Next-Gen BiomeClassifier, Volcanic Caldera & Soft Ecotone test passed (healthy=%zu, scorched=%zu, deadwood=%zu).\n",
+                    healthyTrees, scorchedTrees, scorchedDeadwood);
     }
 
     std::printf(

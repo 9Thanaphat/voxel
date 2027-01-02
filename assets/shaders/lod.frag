@@ -159,22 +159,23 @@ void main() {
         vec3 bodyCol = mix(shallowBed, waterBody, baseAlpha);
 
         float ndotv = max(dot(wn, viewDir), 0.0);
-        float fresnel = 0.03 + 0.97 * pow(1.0 - ndotv, 4.4);
+        float fresnel = 0.04 + 0.96 * pow(1.0 - ndotv, 3.8);
         vec3 reflDir = reflect(-viewDir, wn);
         vec3 skySample = evalSkyGradient(vec3(reflDir.x, abs(reflDir.y), reflDir.z));
-        vec3 skyRefl = mix(skySample * 0.72, skySample * 1.00, wavePattern) * mix(0.76, 1.04, shadow);
-        vec3 reflCol = mix(bodyCol * (u_AmbientSky * 1.42 + 0.26), skyRefl, clamp(fresnel * 0.78, 0.0, 0.88));
+        vec3 skyRefl = mix(skySample * 0.84, skySample * 1.06, wavePattern) * mix(0.76, 1.04, shadow);
+        vec3 reflCol = mix(bodyCol * (u_AmbientSky * 1.38 + 0.26), skyRefl, clamp(fresnel * 0.84, 0.0, 0.90));
 
         vec3 halfVec = normalize(sunDir + viewDir);
         float ndoth = max(dot(wn, halfVec), 0.0);
-        float specSharp = pow(ndoth, 160.0) * 1.20 * (0.35 + 0.65 * distCalm);
-        float specBroad = pow(ndoth, 28.0) * 0.16;
+        float specSharp = pow(ndoth, 160.0) * 1.25 * (0.35 + 0.65 * distCalm);
+        float specBroad = pow(ndoth, 26.0) * 0.18;
         reflCol += u_SunColor * (specSharp + specBroad) * shadow;
 
-        vec3 baseFoamTint = mix(vec3(0.92, 0.95, 0.97), vec3(0.86, 0.90, 0.36), acidMask);
-        vec3 foamCol = baseFoamTint * (u_AmbientSky * 1.10 + u_SunColor * 0.40) * mix(0.68, 1.05, shadow);
-        float qFoam = smoothstep(0.36, 0.72, foam * (0.55 + 0.45 * wavePattern));
-        lit = filmicTone(mix(reflCol, foamCol, qFoam * 0.82) * 1.05);
+        vec3 baseFoamTint = mix(vec3(0.95, 0.96, 0.97), vec3(0.86, 0.90, 0.36), acidMask);
+        vec3 horizonSky = evalSkyGradient(vec3(0.0, 0.16, 0.0));
+        vec3 foamCol = baseFoamTint * (u_AmbientSky * 0.56 + horizonSky * 0.44 + u_SunColor * 0.56) * mix(0.68, 1.04, shadow);
+        float qFoam = smoothstep(0.42, 0.78, foam * (0.48 + 0.52 * wavePattern));
+        lit = filmicTone(mix(reflCol, foamCol, qFoam * 0.58) * 1.05);
     } else {
         // High-Craft Sculpted Distant Terrain:
         // - Precision-safe macro landscape patches + rock strata bands on steep mountain cliffs

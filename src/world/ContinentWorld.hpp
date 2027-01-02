@@ -48,6 +48,10 @@ struct ContinentColumnSample {
     f32 forest01 = 0.4f;
     f32 weirdness = 0.0f;
     BiomeId primaryBiome = BiomeId::Ocean;
+    BiomeId secondaryBiome = BiomeId::Ocean;
+    f32 ecotoneBlend01 = 0.0f;   // 0.0 = pure primary interior, up to 0.5 = exact ecotone border
+    f32 scorchFactor01 = 0.0f;   // 0.0 = healthy flora, 1.0 = scorched volcanic core
+    f32 geothermal01 = 0.0f;     // 0.0..1.0 volcanic foothill / caldera hot-spring affinity
     LandformKind primaryLandform = LandformKind::Standard;
     f32 chalkWeight = 0.0f;
     f32 canyonWeight = 0.0f;

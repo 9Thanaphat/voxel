@@ -455,6 +455,22 @@ bool saveWorldState(
             << t.attachNormal.x << ' ' << t.attachNormal.y << ' ' << t.attachNormal.z << ' '
             << (t.lit ? 1 : 0) << "\n";
     }
+    oss << "SNOWPADS " << delta.snowPads.size() << "\n";
+    for (const SavedSnowPad& sp : delta.snowPads) {
+        oss << sp.x << ' ' << sp.y << ' ' << sp.z << ' ' << static_cast<unsigned>(sp.level) << "\n";
+    }
+    oss << "GROUND_ITEMS " << delta.groundItems.size() << "\n";
+    for (const SavedGroundItem& gi : delta.groundItems) {
+        oss << gi.cellPos.x << ' ' << gi.cellPos.y << ' ' << gi.cellPos.z << ' '
+            << gi.supportPos.x << ' ' << gi.supportPos.y << ' ' << gi.supportPos.z << ' '
+            << gi.floorSupportPos.x << ' ' << gi.floorSupportPos.y << ' ' << gi.floorSupportPos.z << ' '
+            << gi.wallNormal.x << ' ' << gi.wallNormal.y << ' ' << gi.wallNormal.z << ' '
+            << gi.worldPos.x << ' ' << gi.worldPos.y << ' ' << gi.worldPos.z << ' '
+            << gi.yawRad << ' ' << static_cast<unsigned>(gi.slotIndex) << ' ' << static_cast<unsigned>(gi.mode) << ' '
+            << static_cast<unsigned>(gi.tool) << ' ' << static_cast<unsigned>(gi.metal) << ' '
+            << static_cast<unsigned>(gi.count) << ' '
+            << gi.paintTipColor.r << ' ' << gi.paintTipColor.g << ' ' << gi.paintTipColor.b << "\n";
+    }
 
     if (!writeFileAtomic(worldDir / "edits.dat", oss.str())) {
         return false;
@@ -569,6 +585,39 @@ WorldEditDelta loadWorldEdits(
                          >> litInt)) break;
                 t.lit = (litInt != 0);
                 out.torches.push_back(t);
+            }
+        } else if (section == "SNOWPADS") {
+            out.snowPads.reserve(std::min<std::size_t>(count, 1000000U));
+            for (std::size_t i = 0; i < count; ++i) {
+                i32 x = 0, y = 0, z = 0;
+                unsigned lvl = 0U;
+                if (!(in >> x >> y >> z >> lvl)) break;
+                if (lvl >= 1U && lvl <= 10U) {
+                    out.snowPads.push_back(SavedSnowPad{x, y, z, static_cast<u8>(lvl)});
+                }
+            }
+        } else if (section == "GROUND_ITEMS") {
+            out.groundItems.reserve(std::min<std::size_t>(count, 65536U));
+            for (std::size_t i = 0; i < count; ++i) {
+                SavedGroundItem gi{};
+                unsigned slotU = 0U, modeU = 0U, toolU = 0U, metalU = 0U, countU = 1U;
+                if (!(in >> gi.cellPos.x >> gi.cellPos.y >> gi.cellPos.z
+                         >> gi.supportPos.x >> gi.supportPos.y >> gi.supportPos.z
+                         >> gi.floorSupportPos.x >> gi.floorSupportPos.y >> gi.floorSupportPos.z
+                         >> gi.wallNormal.x >> gi.wallNormal.y >> gi.wallNormal.z
+                         >> gi.worldPos.x >> gi.worldPos.y >> gi.worldPos.z
+                         >> gi.yawRad >> slotU >> modeU >> toolU >> metalU >> countU
+                         >> gi.paintTipColor.r >> gi.paintTipColor.g >> gi.paintTipColor.b)) {
+                    break;
+                }
+                if (toolU >= 1U && toolU <= kMaxToolKind) {
+                    gi.slotIndex = static_cast<u8>(slotU);
+                    gi.mode = static_cast<u8>(std::min(modeU, 2U));
+                    gi.tool = static_cast<ToolKind>(toolU);
+                    gi.metal = static_cast<MetalType>(std::min(metalU, 7U));
+                    gi.count = static_cast<u16>(std::clamp(countU, 1U, 16U));
+                    out.groundItems.push_back(gi);
+                }
             }
         } else {
             break;

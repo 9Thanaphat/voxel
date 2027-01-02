@@ -466,7 +466,8 @@ WaterMeshData buildColumnWaterMesh(const SurfaceColumn& column) {
 
             auto boostSlopeFoam = [](f32 baseFoam, const glm::vec3& n) noexcept -> f32 {
                 const f32 slopeAmt = std::clamp(1.0f - n.y, 0.0f, 1.0f);
-                return std::clamp(baseFoam + slopeAmt * 1.35f, 0.0f, 0.90f);
+                const f32 rapidSlope = std::max(0.0f, slopeAmt - 0.032f);
+                return std::clamp(baseFoam + rapidSlope * 0.95f, 0.0f, 0.82f);
             };
             pushWaterQuad(
                 mesh,

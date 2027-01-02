@@ -65,6 +65,7 @@ public:
     using BiomeQueryFn = std::function<BiomeId(f32, f32)>;
     using NearWaterQueryFn = std::function<bool(i32, i32, i32)>;
     using TempQueryFn = std::function<f32(const glm::vec3&)>;
+    using SkyExposedQueryFn = std::function<bool(i32, i32, i32)>;
 
     /// Plants a Rice crop on top of `soilPos` (starting at `initialStage` in [0..9]).
     [[nodiscard]] bool plantRice(const glm::ivec3& soilPos, u8 initialStage = 0U);
@@ -75,7 +76,7 @@ public:
     /// Returns pointer to planted crop on `soilPos` (or nullptr if none).
     [[nodiscard]] const CropInstance* findAt(const glm::ivec3& soilPos) const noexcept;
 
-    /// Advances all planted crops + updates underlying Farmland moisture (irrigation vs evaporation).
+    /// Advances all planted crops + updates underlying Farmland moisture (irrigation & rain vs evaporation).
     void step(
         f32 dt,
         f32 sunElev,
@@ -84,7 +85,9 @@ public:
         const BiomeQueryFn& biomeFn,
         const NearWaterQueryFn& nearWaterFn,
         const TempQueryFn& tempFn,
-        f32 seasonGrowthMul = 1.0f);
+        f32 seasonGrowthMul = 1.0f,
+        f32 rainIntensity01 = 0.0f,
+        const SkyExposedQueryFn& skyExposedFn = {});
 
     /// Raycasts against planted crops for HUD inspection & harvesting.
     [[nodiscard]] std::optional<CropHit> raycast(

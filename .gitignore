@@ -2,6 +2,7 @@ build/
 .vs/
 .vscode/
 .cache/
+cache/
 worlds/
 characters/
 settings.json

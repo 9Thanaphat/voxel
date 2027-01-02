@@ -155,8 +155,11 @@ const FishSpeciesDef& fishSpeciesDef(FishSpecies sp) noexcept {
 bool isSaltwaterBiome(BiomeId biome) noexcept {
     return biome == BiomeId::Ocean ||
            biome == BiomeId::DeepOcean ||
+           biome == BiomeId::CoralReef ||
+           biome == BiomeId::FrozenOcean ||
            biome == BiomeId::Beach ||
-           biome == BiomeId::RockyCoast;
+           biome == BiomeId::RockyCoast ||
+           biome == BiomeId::ChalkCliffs;
 }
 
 bool fishCanSpawnInHabitat(

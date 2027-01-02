@@ -132,6 +132,7 @@ ColumnGrassResult generateColumnGrass(
                 const bool isSaltwater =
                     (column.waterPoolType[idx] == WaterPoolType::SaltWater) ||
                     biome == BiomeId::Ocean || biome == BiomeId::DeepOcean ||
+                    biome == BiomeId::CoralReef || biome == BiomeId::FrozenOcean ||
                     biome == BiomeId::Beach || biome == BiomeId::RockyCoast;
 
                 // =============================================================
@@ -195,13 +196,18 @@ ColumnGrassResult generateColumnGrass(
                         continue;
                     }
 
-                    // 1S-c. Warm/Temperate Offshore Coral Reef Gardens (STRICTLY past the sandy beach surf zone >= 3.8m deep!)
-                    const bool inReefZone = (biome != BiomeId::Beach && temp > 0.36f &&
-                                             actualClearance >= 3.20f && waterDepth >= 3.80f && waterDepth <= 15.5f &&
-                                             reefPatch > 0.45f);
+                    // 1S-c. Warm/Temperate Offshore Coral Reef Gardens (Dedicated CoralReef lagoon gets 3x-4x denser reef flora!)
+                    const bool isDedicatedReef = (biome == BiomeId::CoralReef);
+                    const bool inReefZone = isDedicatedReef
+                        ? (actualClearance >= 1.15f && waterDepth >= 1.35f && waterDepth <= 19.0f && reefPatch > 0.22f)
+                        : (biome != BiomeId::Beach && biome != BiomeId::FrozenOcean && temp > 0.36f &&
+                           actualClearance >= 3.20f && waterDepth >= 3.80f && waterDepth <= 15.5f &&
+                           reefPatch > 0.45f);
                     if (inReefZone) {
-                        const f32 reefIntensity = std::clamp((reefPatch - 0.45f) / 0.34f, 0.0f, 1.0f);
-                        const f32 coralChance = 0.28f * reefIntensity;
+                        const f32 reefIntensity = isDedicatedReef
+                            ? std::clamp((reefPatch - 0.22f) / 0.40f, 0.25f, 1.0f)
+                            : std::clamp((reefPatch - 0.45f) / 0.34f, 0.0f, 1.0f);
+                        const f32 coralChance = (isDedicatedReef ? 0.62f : 0.28f) * reefIntensity;
                         if (next01(rng) < coralChance) {
                             const f32 ox = 0.16f + next01(rng) * 0.68f;
                             const f32 oz = 0.16f + next01(rng) * 0.68f;
@@ -564,9 +570,12 @@ ColumnGrassResult generateColumnGrass(
                 continue;
             }
             if (column.isSulfideRim[idx] != 0U ||
-                biome == BiomeId::Ocean || biome == BiomeId::DeepOcean || biome == BiomeId::Beach ||
-                biome == BiomeId::Lake || biome == BiomeId::Desert ||
-                biome == BiomeId::Badlands || biome == BiomeId::SnowPeaks) {
+                biome == BiomeId::Ocean || biome == BiomeId::DeepOcean || biome == BiomeId::CoralReef ||
+                biome == BiomeId::FrozenOcean || biome == BiomeId::Beach ||
+                biome == BiomeId::Lake || biome == BiomeId::Desert || biome == BiomeId::RedDesert ||
+                biome == BiomeId::Badlands || biome == BiomeId::SaltFlats ||
+                biome == BiomeId::SnowPeaks || biome == BiomeId::GlacierIceSheet ||
+                biome == BiomeId::VolcanicWasteland || biome == BiomeId::GeothermalSprings) {
                 continue;
             }
             if (slope > 0.98f) {

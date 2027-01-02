@@ -927,6 +927,32 @@ void evaluateBbPose(
         damp("arm_lower_l", 0.90f);
     }
 
+    // Stabilize right arm alone (e.g. steady torch carry) while keeping legs, torso & left arm animating naturally
+    if (input.rightArmDampen01 > 1e-3f && input.swingProgress01 <= 0.0f) {
+        const f32 rd = std::clamp(input.rightArmDampen01, 0.0f, 1.0f);
+        const i32 armUpR = model.findBone("arm_upper_r");
+        const i32 armLowR = model.findBone("arm_lower_r");
+        const i32 torsoIdx = model.findBone("torso");
+        const i32 pelvisIdx = model.findBone("pelvis");
+        if (armUpR >= 0) {
+            const std::size_t bi = static_cast<std::size_t>(armUpR);
+            rotDeg[bi] *= (1.0f - rd);
+            posPx[bi] *= (1.0f - rd);
+            // Counter-compensate torso & pelvis walk/run twist so a carried torch stays rock-steady
+            glm::vec3 parentRot{0.0f};
+            if (torsoIdx >= 0) parentRot += rotDeg[static_cast<std::size_t>(torsoIdx)];
+            if (pelvisIdx >= 0) parentRot += rotDeg[static_cast<std::size_t>(pelvisIdx)];
+            rotDeg[bi].x -= parentRot.x * (0.85f * rd);
+            rotDeg[bi].y -= parentRot.y * rd;
+            rotDeg[bi].z -= parentRot.z * rd;
+        }
+        if (armLowR >= 0) {
+            const std::size_t bi = static_cast<std::size_t>(armLowR);
+            rotDeg[bi] *= (1.0f - rd);
+            posPx[bi] *= (1.0f - rd);
+        }
+    }
+
     // Procedural overrides (e.g. head look pitch/yaw, True-FPS arm positioning, continuous combat pose)
     for (const BbPoseOverride& ov : input.overrides) {
         const i32 bi = model.findBone(ov.boneName);

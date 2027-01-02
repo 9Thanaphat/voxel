@@ -4,6 +4,7 @@
 
 #include <glm/vec3.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <unordered_map>
 
@@ -95,22 +96,33 @@ public:
     [[nodiscard]] static const char* moistureLabelFor(f32 moisture) noexcept;
 
     /// Tier 1: Deterministic natural soil chemistry for an untouched soil voxel (0 bytes RAM).
+    /// Applies live sky-exposed `rainWetness01` bonus when raining/damp so open ground wets naturally!
     [[nodiscard]] static SoilData sampleNaturalSoil(
         i32 wx,
         i32 wy,
         i32 wz,
         BlockId blockId,
         BiomeId biome,
-        bool nearWater) noexcept;
+        bool nearWater,
+        f32 rainWetness01 = 0.0f,
+        bool skyExposed = true) noexcept;
 
     /// Queries soil chemistry at (wx, wy, wz): returns Tier 2 override if modified, otherwise Tier 1 natural baseline.
+    /// Open-sky blocks receive dynamic rain moisture hydration from `rainWetness01_`.
     [[nodiscard]] SoilData getSoil(
         i32 wx,
         i32 wy,
         i32 wz,
         BlockId blockId,
         BiomeId biome,
-        bool nearWater) const noexcept;
+        bool nearWater,
+        bool skyExposed = true) const noexcept;
+
+    /// Sets live global rain wetness [0..1] (synced from WeatherSystem each tick; 0 in freezing snow).
+    void setRainWetness01(f32 wetness01) noexcept {
+        rainWetness01_ = std::clamp(wetness01, 0.0f, 1.0f);
+    }
+    [[nodiscard]] f32 rainWetness01() const noexcept { return rainWetness01_; }
 
     /// Explicitly sets soil chemistry & moisture for a voxel (stores in Tier 2 sparse override map).
     void setSoil(const glm::ivec3& pos, f32 n, f32 p, f32 k, f32 ph, f32 moisture = 50.0f);
@@ -134,6 +146,7 @@ public:
 
 private:
     std::unordered_map<glm::ivec3, CompactSoilData, SoilPosHash> overrides_;
+    f32 rainWetness01_ = 0.0f;
 };
 
 } // namespace voxel

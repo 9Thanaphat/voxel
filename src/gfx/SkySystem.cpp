@@ -229,9 +229,12 @@ void SkyCycle::toggleDayNight() noexcept {
     }
 }
 
-SkyFrameState SkyCycle::evaluate(const SeasonFrameState& season) const noexcept {
+SkyFrameState SkyCycle::evaluate(
+    const SeasonFrameState& season,
+    const glm::vec4& weatherParams) const noexcept {
     SkyFrameState s{};
     s.season = season;
+    s.weatherParams = weatherParams;
     const f32 pct = settings_.timePercent(timeSec_);
     s.timeOfDay01 = pct;
 
@@ -286,6 +289,25 @@ SkyFrameState SkyCycle::evaluate(const SeasonFrameState& season) const noexcept 
     const glm::vec3 goldenAmbSky{0.48f, 0.34f, 0.36f};
     s.ambientGround = glm::mix(nightAmbGround, dayAmbGround, dayFactor);
     s.ambientSky = glm::mix(nightAmbSky, glm::mix(dayAmbSky, goldenAmbSky, goldenFactor * 0.65f), dayFactor);
+
+    // Weather atmospheric coupling: overcast cloud blanket dims sun, shifts sky to slate-silver, thunder flashes!
+    const f32 cloudCover = std::clamp(weatherParams.x, 0.0f, 1.0f);
+    const f32 precip = std::clamp(weatherParams.y, 0.0f, 1.0f);
+    const f32 thunder = std::clamp(weatherParams.w, 0.0f, 1.0f);
+    if (cloudCover > 0.005f || thunder > 0.005f) {
+        const glm::vec3 stormSkyDay = glm::mix(glm::vec3{0.46f, 0.51f, 0.57f}, glm::vec3{0.26f, 0.30f, 0.36f}, precip);
+        const glm::vec3 stormSkyNight = glm::vec3{0.05f, 0.06f, 0.10f};
+        const glm::vec3 stormSky = glm::mix(stormSkyNight, stormSkyDay, dayFactor);
+        for (std::size_t i = 0; i < 4U; ++i) {
+            s.colorStops[i] = glm::mix(s.colorStops[i], stormSky * (0.88f + 0.05f * static_cast<f32>(i)), cloudCover * 0.78f);
+            s.colorStops[i] += glm::vec3{0.42f, 0.46f, 0.56f} * thunder;
+        }
+        s.sunDiskStrength *= (1.0f - cloudCover * 0.88f);
+        s.directLightColor *= (1.0f - cloudCover * 0.62f - precip * 0.14f);
+        s.directLightColor += glm::vec3{0.48f, 0.52f, 0.64f} * thunder;
+        s.ambientSky = glm::mix(s.ambientSky, stormSky * 0.92f, cloudCover * 0.68f) + glm::vec3{0.18f, 0.20f, 0.26f} * thunder;
+        s.ambientGround = glm::mix(s.ambientGround, stormSky * 0.44f, cloudCover * 0.52f);
+    }
 
     // Horizon fog color (viewDir.y = 0 -> t = 0.50 -> interpolated between stop 1 (0.47) and stop 2 (0.61))
     const f32 hT = (0.50f - s.stopPositions.y) / (s.stopPositions.z - s.stopPositions.y);

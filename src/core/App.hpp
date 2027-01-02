@@ -5,7 +5,7 @@
 #include "core/PerfMonitor.hpp"
 #include "core/SdlContext.hpp"
 #include "core/Types.hpp"
-#include "gfx/Renderer.hpp"
+#include "gfx/IRenderer.hpp"
 #include "gfx/SkySystem.hpp"
 #include "world/BirdSystem.hpp"
 #include "world/ChunkWorld.hpp"
@@ -13,6 +13,7 @@
 #include "world/DynamicWaterSystem.hpp"
 #include "world/FishSystem.hpp"
 #include "world/FishingSystem.hpp"
+#include "world/GroundStorageSystem.hpp"
 #include "world/LodWorld.hpp"
 #include "world/PaintOverlaySystem.hpp"
 #include "world/ProceduralStructure.hpp"
@@ -22,6 +23,7 @@
 #include "world/ThermoSystem.hpp"
 #include "world/VoronoiFracture.hpp"
 #include "world/SeasonSystem.hpp"
+#include "world/WeatherSystem.hpp"
 #include "world/WindSystem.hpp"
 #include "world/WorldStorage.hpp"
 #include "world/MeleeCombat.hpp"
@@ -40,6 +42,7 @@ namespace voxel {
 
 struct AppConfig {
     bool smokeTest = false;
+    GraphicsBackend backend = GraphicsBackend::Auto;
     std::string captureWikiDir{};
     std::string captureFishDir{};
     std::string captureBirdDir{};
@@ -271,7 +274,7 @@ private:
     };
 
     struct SeasonalParticle {
-        enum class Kind : u8 { SakuraPetal = 0, AutumnLeaf = 1, Snowflake = 2, WindLeaf = 3 };
+        enum class Kind : u8 { SakuraPetal = 0, AutumnLeaf = 1, Snowflake = 2, WindLeaf = 3, RainSplash = 4 };
         Kind kind = Kind::SakuraPetal;
         glm::vec3 pos{0.0f};
         glm::vec3 vel{0.0f};
@@ -280,6 +283,13 @@ private:
         f32 maxAge = 6.0f;
         f32 size = 0.08f;
         f32 phase = 0.0f;
+    };
+
+    struct RainDropParticle {
+        glm::vec3 pos{0.0f};
+        glm::vec3 vel{0.0f, -18.0f, 0.0f};
+        f32 age = 0.0f;
+        f32 maxAge = 1.6f;
     };
 
     struct PlayerWaterSample {
@@ -380,7 +390,7 @@ private:
     [[nodiscard]] u8 holsterShoulderForSlot(std::size_t slotIdx) const noexcept;
     [[nodiscard]] const WeaponMeleeConfig* activePlayerMeleeWeapon() const noexcept;
     [[nodiscard]] const ShieldConfig* activePlayerCombatShield() const noexcept;
-    void syncChunkMeshes();
+    void syncChunkMeshes(bool loadingBurst = false);
     void applyImmediateChunkMeshes(const std::vector<CompletedChunkMesh>& meshes);
     [[nodiscard]] std::optional<PlantHit> raycastPlant(
         const glm::vec3& origin,
@@ -394,6 +404,9 @@ private:
         const glm::vec3& origin,
         const glm::vec3& dir,
         f32 maxDistance) const noexcept;
+    [[nodiscard]] GroundPlacementPreview evalHeldGroundPlacementPreview() const;
+    bool tryPlaceHeldItemInWorld(bool showFailToast = true);
+    bool tryPickupPlacedGroundItem(u64 id, bool takeAll);
     void updateFireStartSession(f32 dt, const WindSample& hudWind);
     [[nodiscard]] std::optional<LogPileHit> raycastLogPile(
         const glm::vec3& origin,
@@ -426,7 +439,9 @@ private:
     bool tryPickupGroundItem();
     void updateFallingTrees(f32 dt);
     void updateCampfireParticles(f32 dt, const WindSample& localWind);
-    void updateSeasonalParticles(f32 dt, const SeasonFrameState& season, const WindSample& localWind, BiomeId hudBiome);
+    void updateSeasonalParticles(f32 dt, const SeasonFrameState& season, const WindSample& localWind, BiomeId hudBiome, f32 weatherSnowRate = 0.0f);
+    void updateWeatherPrecipitationAndSnowPads(f32 dt, const WindSample& localWind, BiomeId hudBiome, f32 airTempC);
+    bool tryClearSnowPadAt(const glm::ivec3& blockPos, const glm::ivec3& faceNormal, bool withShovel);
     void removePlant(const PlantHit& hit) noexcept;
     [[nodiscard]] bool isSoilNearWater(i32 wx, i32 wy, i32 wz) const noexcept;
     void clearPlantsInCell(const glm::ivec3& blockPos, f32 minY, f32 maxY) noexcept;
@@ -438,14 +453,14 @@ private:
 
     AppConfig config_{};
 
-    // Strict destruction order: GPU/ECS owners declared AFTER UniqueGlContext
-    // so they are destroyed BEFORE the OpenGL context is torn down.
+    // Strict destruction order:
+    // 1. world_/lodWorld_ stop background worker threads first.
+    // 2. registry_ destroys all ECS GpuMeshTokens while renderer_ (GpuMeshPool + GPU context) is STILL ALIVE.
+    // 3. renderer_ tears down all GPU resources & graphics context before window_ and sdl_.
     SdlSession sdl_;
     UniqueWindow window_;
-    UniqueGlContext glContext_;
-
+    std::unique_ptr<IRenderer> renderer_;
     entt::registry registry_;
-    std::unique_ptr<Renderer> renderer_;
     std::unique_ptr<ChunkWorld> world_;
     std::unique_ptr<LodWorld> lodWorld_;
     std::unordered_map<ChunkCoord, entt::entity, ChunkCoordHash> chunkEntities_;
@@ -460,6 +475,7 @@ private:
     entt::entity cameraEntity_{entt::null};
     SkyCycle skyCycle_{};
     SeasonSystem seasonSystem_{};
+    WeatherSystem weatherSystem_{};
     WindSystem windSystem_{};
     ThermoSystem thermoSystem_{};
     SoilSystem soilSystem_{};
@@ -512,6 +528,9 @@ private:
     f32 mouseFbY_ = -1.0f;
     f32 loadingProgress_ = 0.0f;
     f32 loadingElapsedSec_ = 0.0f;
+    f32 loadingStreamElapsedSec_ = 0.0f;
+    i32 loadingWarmupFrames_ = 0;
+    bool gpuShadersWarmed_ = false;
     std::string loadingTitle_{"GENERATING WORLD"};
     std::string loadingSubtitle_{};
     std::string loadingStage_{"INITIALIZING WORLD..."};
@@ -594,6 +613,7 @@ private:
     std::vector<HotbarItem> creativeFiltered_;
     HotbarItem creativeCursorItem_{};
     i32 creativeScrollRow_ = 0;
+    CreativeCategory creativeCategory_ = CreativeCategory::All;
     bool skipInitialEChar_ = false;
     std::vector<DebugLineVertex> debugLines_;
     std::vector<ThermalCubeInstance> thermalCubes_;
@@ -601,6 +621,9 @@ private:
     std::vector<CampfireRenderInstance> campfireRenderList_;
     std::vector<PlacedTorchEntity> placedTorches_;
     std::vector<PlacedTorchRenderInstance> placedTorchRenderList_;
+    GroundStorageSystem groundStorage_{};
+    std::vector<GroundPlacedItemRenderInstance> placedGroundItemRenderList_;
+    std::string groundPlacementPrompt_;
     FishSystem fishSystem_{};
     std::array<std::vector<FishRenderInstance>, kFishArchetypeCount> fishRenderBuckets_{};
     BirdSystem birdSystem_{};
@@ -614,8 +637,13 @@ private:
     std::vector<FireParticle> fireParticles_;
     std::vector<WaterBubble> waterBubbles_;
     std::vector<SeasonalParticle> seasonalParticles_;
+    std::vector<RainDropParticle> rainDrops_;
     f32 seasonalParticleAccum_ = 0.0f;
     f32 windLeafAccum_ = 0.0f;
+    f32 rainDropAccum_ = 0.0f;
+    f32 snowPadTickAccum_ = 0.0f;
+    u64 snowPadRng_ = 0x5A0F12349876ULL;
+    LocalPrecipKind lastLocalPrecipKind_ = LocalPrecipKind::None;
     std::vector<VoronoiShard> fractureShards_;
     std::vector<ShardVertex> fractureRenderVerts_;
     std::vector<GhostBlueprintEntity> ghostBlueprints_;
@@ -786,6 +814,11 @@ private:
     bool consoleOpen_ = false;
     bool consoleIgnoreFirstText_ = false;
     std::string consoleInput_;
+    std::vector<std::string> consoleTabMatches_;
+    std::vector<std::string> consoleTabLabels_;
+    std::size_t consoleTabIdx_ = 0U;
+    bool consoleTabActive_ = false;
+    std::string consoleTabHint_;
     std::vector<std::string> consoleHistory_;
     i32 consoleHistoryIdx_ = -1;
     std::vector<std::string> consoleLog_;

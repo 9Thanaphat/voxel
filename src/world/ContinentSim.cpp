@@ -157,16 +157,17 @@ PlanetaryClimateSample samplePlanetaryField(f32 wx, f32 wz, u32 worldSeed) noexc
     const f32 lithN = erosionFbm2D(wx / 3800.0f, wz / 3800.0f, 3, worldSeed ^ 0x4A2D001U);
     out.hardness = std::clamp(0.48f + 0.36f * lithN + 0.18f * out.uplift01, 0.12f, 0.95f);
 
-    // 5. Coherent World-Space Macro Climate Belts (~22 km temp, ~18 km moisture -> ZERO desert-next-to-glacier!)
-    const f32 tN = erosionFbm2D(qx / 22000.0f + 3.7f, qz / 22000.0f - 14.2f, 3, worldSeed ^ 0xC11A001U);
-    const f32 mN = erosionFbm2D(qx / 18000.0f - 19.1f, qz / 18000.0f + 8.5f, 3, worldSeed ^ 0xC11A002U);
-    const f32 wN = erosionFbm2D(qx / 9500.0f + 27.4f, qz / 9500.0f + 11.8f, 3, worldSeed ^ 0xC11A003U);
-    const f32 spawnClimW = std::exp(-(wx * wx + wz * wz) / (7500.0f * 7500.0f));
-    const f32 rawTemp = std::clamp(0.50f + 0.56f * tN, 0.04f, 0.96f);
-    const f32 rawMoist = std::clamp(0.50f + 0.56f * mN, 0.04f, 0.96f);
-    out.rawTemp01 = rawTemp + (0.48f - rawTemp) * (spawnClimW * 0.60f);
-    out.rawMoist01 = rawMoist + (0.54f - rawMoist) * (spawnClimW * 0.55f);
-    out.weirdness = std::clamp(wN * 1.25f, -1.0f, 1.0f);
+    // 5. Coherent World-Space Macro Climate Belts (~10.5 km temp, ~9.2 km moisture -> rich global climate diversity
+    //    from Polar Ice Sheets to Tropical Rainforests & Coral Reefs with ZERO abrupt borders!)
+    const f32 tN = erosionFbm2D(qx / 10500.0f + 3.7f, qz / 10500.0f - 14.2f, 3, worldSeed ^ 0xC11A001U);
+    const f32 mN = erosionFbm2D(qx / 9200.0f - 19.1f, qz / 9200.0f + 8.5f, 3, worldSeed ^ 0xC11A002U);
+    const f32 wN = erosionFbm2D(qx / 5600.0f + 27.4f, qz / 5600.0f + 11.8f, 3, worldSeed ^ 0xC11A003U);
+    const f32 spawnClimW = std::exp(-(wx * wx + wz * wz) / (4400.0f * 4400.0f));
+    const f32 rawTemp = std::clamp(0.50f + 1.05f * tN, 0.02f, 0.98f);
+    const f32 rawMoist = std::clamp(0.50f + 1.00f * mN, 0.02f, 0.98f);
+    out.rawTemp01 = rawTemp + (0.48f - rawTemp) * (spawnClimW * 0.55f);
+    out.rawMoist01 = rawMoist + (0.54f - rawMoist) * (spawnClimW * 0.50f);
+    out.weirdness = std::clamp(wN * 1.65f, -1.0f, 1.0f);
 
     // 6. Glaciation (cold zones & high mountain ranges) + annual precipitation
     const f32 coldZone = 1.0f - erosionSmoothstep(0.24f, 0.44f, out.rawTemp01);
@@ -240,7 +241,7 @@ std::shared_ptr<const SimulatedContinent> SimulatedContinent::build(
                 ++landCount;
                 const f32 coastTaper = erosionSmoothstep(0.0f, 0.14f, pc.plateCont);
                 const f32 plainUplift = 0.22f + 0.42f * pc.reliefScale;
-                const f32 mountainUplift = 21.5f * std::pow(pc.uplift01, 1.30f);
+                const f32 mountainUplift = 14.5f * std::pow(pc.uplift01, 1.50f);
                 uplift[i] = coastTaper * (plainUplift + mountainUplift);
             }
         }
@@ -281,7 +282,12 @@ std::shared_ptr<const SimulatedContinent> SimulatedContinent::build(
         }
     }
 
-    const std::vector<f32> alpha(len, 0.14f);
+    // Lower hillslope diffusion on uplifted crystalline rock keeps Alpine ridges & horns razor-sharp
+    std::vector<f32> alpha(len, 0.14f);
+    for (std::size_t i = 0U; i < len; ++i) {
+        const f32 ridgeSharp = erosionSmoothstep(2.0f, 9.0f, uplift[i]);
+        alpha[i] = 0.14f - 0.070f * ridgeSharp;
+    }
     std::vector<f32> area(len, 1.0f);
     constexpr u32 kErosionSteps = 38U;
     for (u32 step = 0U; step < kErosionSteps; ++step) {
@@ -338,11 +344,11 @@ std::shared_ptr<const SimulatedContinent> SimulatedContinent::build(
             const f32 dSea = std::isfinite(toSeaInit[i]) ? toSeaInit[i] : 1000.0f;
             const f32 coastTaper = erosionSmoothstep(0.0f, 3.0f, dSea);
             cont->lowland_[i] = sea + 1.0f + 9.0f * erosionSmoothstep(0.0f, 18.0f, dSea);
-            // Smooth asymptotic ceiling (~420m max) preserves razor-sharp Alpine crests with ZERO flat chopped plateaus!
+            // Logarithmic soft-knee above 215m NEVER flattens into a horizontal tabletop plateau!
             const f32 rawH = std::max(0.0f, h[i]);
-            const f32 shapedH = (rawH <= 210.0f)
+            const f32 shapedH = (rawH <= 215.0f)
                 ? rawH
-                : (210.0f + 210.0f * std::tanh((rawH - 210.0f) / 210.0f));
+                : (215.0f + 125.0f * std::log1p((rawH - 215.0f) / 125.0f));
             cont->height_[i] = sea + 1.2f + shapedH * (0.25f + 0.75f * coastTaper);
         }
     }
@@ -710,10 +716,18 @@ std::shared_ptr<const SimulatedContinent> SimulatedContinent::build(
     }
     const std::vector<f32> toLandFinal = distanceFromMask(landFinal, n);
     const std::vector<f32> toRiver = distanceFromMask(cont->river_, n);
+    std::vector<u8> lakeMask(len, 0U);
+    for (std::size_t i = 0U; i < len; ++i) {
+        if (std::isfinite(cont->lake_[i])) {
+            lakeMask[i] = 1U;
+        }
+    }
+    const std::vector<f32> toLake = distanceFromMask(lakeMask, n);
 
     cont->coastDist_.resize(len);
     cont->coastSigned_.resize(len);
     cont->riverDist_.resize(len);
+    cont->lakeDist_.resize(len);
     cont->slope_.resize(len);
 
     for (std::size_t z = 0U; z < n; ++z) {
@@ -724,6 +738,7 @@ std::shared_ptr<const SimulatedContinent> SimulatedContinent::build(
             cont->coastDist_[i] = dToSea;
             cont->coastSigned_[i] = (cont->ocean_[i] == 0U) ? dToSea : (-dToLand);
             cont->riverDist_[i] = std::isfinite(toRiver[i]) ? std::min(toRiver[i] * cell, 10000.0f) : 10000.0f;
+            cont->lakeDist_[i] = std::isfinite(toLake[i]) ? std::min(toLake[i] * cell, 10000.0f) : 10000.0f;
 
             const std::size_t xm = (x > 0U) ? (x - 1U) : x;
             const std::size_t xp = (x + 1U < n) ? (x + 1U) : x;
@@ -884,6 +899,14 @@ f32 SimulatedContinent::sampleLakeSurfaceLocal(f32 lx, f32 lz) const noexcept {
         }
     }
     return bestLvl;
+}
+
+f32 SimulatedContinent::sampleLakeDistLocal(f32 lx, f32 lz) const noexcept {
+    return sampleGridBilinear(lakeDist_, n_, lx / cell_ - 0.5f, lz / cell_ - 0.5f);
+}
+
+f32 SimulatedContinent::sampleLakeZoneLocal(f32 lx, f32 lz) const noexcept {
+    return sampleGridBilinear(lakeZone_, n_, lx / cell_ - 0.5f, lz / cell_ - 0.5f);
 }
 
 f32 SimulatedContinent::sampleCoastSignedLocal(f32 lx, f32 lz) const noexcept {

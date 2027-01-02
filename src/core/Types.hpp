@@ -78,9 +78,13 @@ enum class BlockId : u16 {
     SulfurCrust = 53,    // Crystalline yellow sulfur mineral crust around sulfide acid pools
     Travertine = 54,     // Banded geothermal mineral limestone terrace stone
     BasaltScoria = 55,   // Dark porous volcanic scoria rock around geothermal vents
+    SaltCrust = 56,      // Bright crystalline evaporite salt pan crust (Salt Flats / Salar)
+    VolcanicAsh = 57,    // Fine charcoal volcanic tephra ash (Volcanic Wasteland)
+    JungleLog = 58,      // Moss-streaked mahogany tropical rainforest hardwood trunk
+    PalmLog = 59,        // Warm ringed tropical palm trunk (Desert Oasis / Tropical Beach)
 };
 
-inline constexpr u8 kMaxBlockId = 55U;
+inline constexpr u8 kMaxBlockId = 59U;
 
 /// Distinct hydrological / geochemical water pool classification for shaders, ecosystem & gameplay hooks.
 enum class WaterPoolType : u8 {
@@ -190,6 +194,10 @@ constexpr i32 kPlacementModeCount = 7;
         case BlockId::SulfurCrust:       return "SULFUR CRUST";
         case BlockId::Travertine:        return "TRAVERTINE";
         case BlockId::BasaltScoria:      return "BASALT SCORIA";
+        case BlockId::SaltCrust:         return "SALT CRUST";
+        case BlockId::VolcanicAsh:       return "VOLCANIC ASH";
+        case BlockId::JungleLog:         return "JUNGLE LOG";
+        case BlockId::PalmLog:           return "PALM LOG";
     }
     return "UNKNOWN";
 }
@@ -213,30 +221,67 @@ enum class BiomeId : u8 {
     Savanna = 15,
     Desert = 16,
     Badlands = 17,
+    // 18 New Real-World Earth Biomes (18..35 -> 36 Total Biomes!)
+    TropicalRainforest = 18,
+    BambooForest = 19,
+    MangroveSwamp = 20,
+    CoralReef = 21,
+    CherryBlossomGrove = 22,
+    BirchForest = 23,
+    MediterraneanChaparral = 24,
+    SteppePrairie = 25,
+    PolarTundra = 26,
+    GlacierIceSheet = 27,
+    FrozenOcean = 28,
+    RedDesert = 29,
+    SaltFlats = 30,
+    DesertOasis = 31,
+    VolcanicWasteland = 32,
+    GeothermalSprings = 33,
+    KarstPeaks = 34,
+    ChalkCliffs = 35,
 };
 
-inline constexpr std::size_t kBiomeCount = 18U;
+inline constexpr std::size_t kBiomeCount = 36U;
 
 [[nodiscard]] constexpr const char* biomeName(BiomeId biome) noexcept {
     switch (biome) {
-        case BiomeId::Ocean:           return "OCEAN";
-        case BiomeId::DeepOcean:       return "DEEP OCEAN";
-        case BiomeId::Beach:           return "BEACH";
-        case BiomeId::RockyCoast:      return "ROCKY COAST";
-        case BiomeId::Lake:            return "LAKE";
-        case BiomeId::Swamp:           return "SWAMP";
-        case BiomeId::Meadow:          return "MEADOW";
-        case BiomeId::FlowerValley:    return "FLOWER VALLEY";
-        case BiomeId::TemperateForest: return "TEMPERATE FOREST";
-        case BiomeId::AutumnForest:    return "AUTUMN FOREST";
-        case BiomeId::RedwoodForest:   return "REDWOOD FOREST";
-        case BiomeId::Taiga:           return "TAIGA";
-        case BiomeId::HighlandMoor:    return "HIGHLAND MOOR";
-        case BiomeId::AlpineTundra:    return "ALPINE TUNDRA";
-        case BiomeId::SnowPeaks:       return "SNOW PEAKS";
-        case BiomeId::Savanna:         return "SAVANNA";
-        case BiomeId::Desert:          return "DESERT";
-        case BiomeId::Badlands:        return "BADLANDS";
+        case BiomeId::Ocean:                  return "OCEAN";
+        case BiomeId::DeepOcean:              return "DEEP OCEAN";
+        case BiomeId::Beach:                  return "BEACH";
+        case BiomeId::RockyCoast:             return "ROCKY COAST";
+        case BiomeId::Lake:                   return "LAKE";
+        case BiomeId::Swamp:                  return "SWAMP";
+        case BiomeId::Meadow:                 return "MEADOW";
+        case BiomeId::FlowerValley:           return "FLOWER VALLEY";
+        case BiomeId::TemperateForest:        return "TEMPERATE FOREST";
+        case BiomeId::AutumnForest:           return "AUTUMN FOREST";
+        case BiomeId::RedwoodForest:          return "REDWOOD FOREST";
+        case BiomeId::Taiga:                  return "TAIGA";
+        case BiomeId::HighlandMoor:           return "HIGHLAND MOOR";
+        case BiomeId::AlpineTundra:           return "ALPINE TUNDRA";
+        case BiomeId::SnowPeaks:              return "SNOW PEAKS";
+        case BiomeId::Savanna:                return "SAVANNA";
+        case BiomeId::Desert:                 return "DESERT";
+        case BiomeId::Badlands:               return "BADLANDS";
+        case BiomeId::TropicalRainforest:     return "TROPICAL RAINFOREST";
+        case BiomeId::BambooForest:           return "BAMBOO FOREST";
+        case BiomeId::MangroveSwamp:          return "MANGROVE SWAMP";
+        case BiomeId::CoralReef:              return "CORAL REEF";
+        case BiomeId::CherryBlossomGrove:     return "CHERRY BLOSSOM GROVE";
+        case BiomeId::BirchForest:            return "BIRCH FOREST";
+        case BiomeId::MediterraneanChaparral: return "MEDITERRANEAN HILLS";
+        case BiomeId::SteppePrairie:          return "STEPPE PRAIRIE";
+        case BiomeId::PolarTundra:            return "POLAR TUNDRA";
+        case BiomeId::GlacierIceSheet:        return "GLACIER ICE SHEET";
+        case BiomeId::FrozenOcean:            return "FROZEN OCEAN";
+        case BiomeId::RedDesert:              return "RED DESERT";
+        case BiomeId::SaltFlats:              return "SALT FLATS";
+        case BiomeId::DesertOasis:            return "DESERT OASIS";
+        case BiomeId::VolcanicWasteland:      return "VOLCANIC WASTELAND";
+        case BiomeId::GeothermalSprings:      return "GEOTHERMAL SPRINGS";
+        case BiomeId::KarstPeaks:             return "KARST PEAKS";
+        case BiomeId::ChalkCliffs:            return "CHALK CLIFFS";
     }
     return "MEADOW";
 }
@@ -385,6 +430,17 @@ inline constexpr i32 kFloatingSargassum  = 7;
 inline constexpr std::size_t kCount      = 8U;
 } // namespace LilyLayer
 
+[[nodiscard]] constexpr bool isLeafBlock(BlockId id) noexcept {
+    switch (baseBlock(id)) {
+        case BlockId::OakLeaves:
+        case BlockId::PineLeaves:
+        case BlockId::AutumnLeaves:
+            return true;
+        default:
+            return false;
+    }
+}
+
 [[nodiscard]] constexpr bool isLogBlock(BlockId id) noexcept {
     switch (baseBlock(id)) {
         case BlockId::OakLog:
@@ -397,6 +453,8 @@ inline constexpr std::size_t kCount      = 8U;
         case BlockId::RedwoodLog:
         case BlockId::CypressLog:
         case BlockId::DeadwoodLog:
+        case BlockId::JungleLog:
+        case BlockId::PalmLog:
             return true;
         default:
             return false;

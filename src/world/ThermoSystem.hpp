@@ -92,6 +92,8 @@ public:
             case BlockId::RedwoodLog:
             case BlockId::CypressLog:
             case BlockId::DeadwoodLog:
+            case BlockId::JungleLog:
+            case BlockId::PalmLog:
             case BlockId::OakPlanks:
             case BlockId::PinePlanks:
                 return ThermalMaterial{0.012f, 4.0f, 0.0f, false, false};
